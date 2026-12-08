@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package larkport.proto.frontier;
+
+// Key-value header carried inside a Frontier WebSocket binary frame.
+message ExtendedEntry {
+  string key = 1;
+  string value = 2;
+}
+
+// Outer Frontier WebSocket v2 binary frame (pbbp2).
+message Frame {
+  uint64 seqid = 1;
+  uint64 logid = 2;
+  int32 service = 3;
+  int32 method = 4;
+  repeated ExtendedEntry headers = 5;
+  string payload_encoding = 6;
+  string payload_type = 7;
+  bytes payload = 8;
+}
+
+// Inner payload encoding format for IM gateway & Frontier packets.
+enum PayloadType {
+  PAYLOAD_TYPE_UNSPECIFIED = 0;
+  PAYLOAD_TYPE_PB2 = 1;
+  PAYLOAD_TYPE_JSON = 2;
+}
+
+// Well-known Frontier / IM packet command IDs.
+enum PacketCommand {
+  PACKET_COMMAND_UNSPECIFIED = 0;
+  PACKET_COMMAND_ACK = 1;
+  PACKET_COMMAND_HEARTBEAT = 4;
+  PACKET_COMMAND_PUT_MESSAGE = 5;
+  PACKET_COMMAND_PUSH_MESSAGES = 6;
+  PACKET_COMMAND_PUSH_MESSAGE_FORWARD = 134;
+  PACKET_COMMAND_PUSH_DEFERRED_SID = 6000;
+}
+
+// Inner IM packet transported inside Frame.payload and /im/gateway/ HTTP bodies.
+message Packet {
+  string sid = 1;
+  PayloadType payload_type = 2;
+  int32 cmd = 3;
+  uint32 status = 4;
+  bytes payload = 5;
+  string cid = 6;
+  int32 pipe_entity_type = 7;
+  string pipe_entity_id = 8;
+  int64 version = 9;
+  repeated string compacted_sids = 10;
+  map<string, string> headers = 11;
+}

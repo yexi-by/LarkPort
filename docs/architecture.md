@@ -18,7 +18,7 @@
 
 ### 1.2 工程边界与核心约定
 
-1. **单二进制双模式**：同一个 Rust 编译产物 `larkport` 同时承担服务端（`larkport serve`，运行于 Docker）与本地薄客户端（`larkport <command>`），共享核心 DTO 与事件 Schema，消除前后端协议漂移。
+1. **单二进制双模式与极简本地界面**：同一个 Rust 编译产物 `larkport` 同时承担服务端（`larkport serve`，运行于 Docker）与本地薄客户端（`larkport <command>`），共享核心 DTO 与事件 Schema，消除前后端协议漂移；本地面向 Agent 的交互面严格收敛为薄 CLI（`larkport`）与技能手册（`SKILL.md`），不引入额外协议适配层。
 2. **Clean-room 自研与可维护性**：全部协议层与业务代码独立实现，采用宽松开源协议（MIT / Apache-2.0）。上游 Web 协议字段与命令映射通过独立 TypeScript 抽取流水线自动生成二进制描述符（`FileDescriptorSet`）与路由表，降低飞书发版带来的维护成本。
 3. **基础设施与业务逻辑严格分层**：
    - `LarkPort` 承担全部底层协议与可靠性保障：扫码登录、双区隔离、WS 心跳与 ACK、断线重连、`position` 缺口补拉、富文本/多图/卡片归一化、防回环指纹标记、媒体分块传输、限流退避。
@@ -81,7 +81,7 @@ flowchart LR
 | **核心语言** | Rust `edition = "2024"`（`stable`） | 善用原生 `async fn` trait、`std::sync::LazyLock`、`let` 链；单二进制交付、低内存占用 |
 | **异步运行时** | `tokio` `1.54+` | 全栈真异步，多账号长连接并发与优雅退出 |
 | **Web / SSE 服务端** | `axum` `0.8` + `tower-http` | 轻量、与 `tokio`/`hyper` 原生契合，原生支持 SSE 流式响应与 multipart 上传 |
-| **Protobuf 引擎** | `prost` `0.14` + `prost-reflect` `0.16` | 高频核心帧静态编译，长尾网关 RPC 通过 `FileDescriptorSet` 动态反射与 JSON 互转 |
+| **Protobuf 引擎** | `prost` `0.14` + `prost-reflect` `0.16` + `protox` | 纯 Rust 编译核心 `.proto`（无需系统安装 `protoc`）；高频核心帧静态编译，长尾网关 RPC 通过 `FileDescriptorSet` 动态反射与 JSON 互转 |
 | **HTTP / WS 客户端** | `reqwest`（薄 CLI）+ 可插拔 `Transport`（服务端默认标准 TLS，可选 `wreq` `0.16` BoringSSL 指纹）+ `tokio-tungstenite` `0.30` | CLI 保持零 C 依赖极简交叉编译；服务端支持按需切换浏览器级 TLS/HTTP2 指纹与出口代理 |
 | **嵌入式存储** | `rusqlite` `0.43`（bundled SQLite + WAL） | 零外部数据库部署负担，单文件卷持久化；写路径串行化，读路径并发无阻塞 |
 | **命令行与二维码** | `clap` `4.6` + `qrcode` | 标准子命令体系与本地终端 UTF-8 半块字符二维码渲染 |
@@ -404,15 +404,11 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 ### 7.1 公共约定
 
 - **基础路径**：`/api/v1`
-- **鉴权方式**：所有除 `/api/v1/health` 外的端点强制校验 HTTP Header：
+- **鉴权方式**：所有除 `GET /api/v1/health` 外的 `/api/v1/*` 端点均使用单一 Bearer API 密钥校验 HTTP Header：
   ```http
   Authorization: Bearer <token>
   ```
-  *(禁止在 URL Query 中传递密钥，防止反代日志泄露。)*
-- **权限作用域**：服务端配置支持多 Token，每个 Token 声明 `role`：
-  - `readonly`：仅允许事件流、回放、查会话/历史/搜索、下载媒体；
-  - `readwrite`：包含 `readonly` 及全部消息发/回/撤/转发/表情、上传媒体；
-  - `admin`：包含 `readwrite` 及账号扫码登录、Cookie 导入、账号删除、`raw/rpc` 逃生舱。
+  *(密钥由 `server.auth_token` 或环境变量 `LARKPORT_TOKEN` 指定，不做多 Token / 多角色拆分；禁止在 URL Query 中传递密钥，防止反代日志泄露。)*
 - **幂等控制**：所有写接口支持可选 `Idempotency-Key: <uuid>` Header（服务端缓存 10 分钟），防止本地弱网重试导致消息重发。
 - **统一错误响应**：
   ```json
@@ -431,49 +427,49 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 
 #### A. 系统健康与状态
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
 | `GET /api/v1/health` | 无 | 存活探针（供 Docker `HEALTHCHECK` 与负载均衡调用），返回 `{"ok":true,"version":"..."}` |
-| `GET /api/v1/status` | `readonly` | 返回服务版本、运行时长、最新 `seq_id`、各账号在线摘要 |
+| `GET /api/v1/status` | Bearer | 返回服务版本、运行时长、最新 `seq_id`、各账号在线摘要 |
 
 #### B. 账号管理与远程扫码登录
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `GET /api/v1/accounts` | `readonly` | 列出所有已配置账号及其状态、区域、`user_id`、`user_name` |
-| `POST /api/v1/accounts/{account_id}/qr-login/start` | `admin` | 发起扫码登录。Body: `{"region":"feishu"\|"lark"}`；返回 `{"session_id","qr_content","expires_in"}` |
-| `GET /api/v1/accounts/{account_id}/qr-login/{session_id}` | `admin` | 轮询扫码结果（支持长轮询 `?wait_sec=20`）；返回 `status`: `waiting` \| `scanned` \| `confirmed` \| `expired` \| `canceled` 及完成后的账号摘要 |
-| `POST /api/v1/accounts/{account_id}/cookie-import` | `admin` | 紧急 Cookie 导入兜底。Body: `{"region":"feishu","cookie":"..."}` |
-| `POST /api/v1/accounts/{account_id}/reconnect` | `admin` | 手动触发指定账号重连并执行一次缺口补拉 |
-| `DELETE /api/v1/accounts/{account_id}` | `admin` | 停止监听并清除该账号凭证（可选 `?purge_data=true` 同步清理消息库） |
+| `GET /api/v1/accounts` | Bearer | 列出所有已配置账号及其状态、区域、`user_id`、`user_name` |
+| `POST /api/v1/accounts/{account_id}/qr-login/start` | Bearer | 发起扫码登录。Body: `{"region":"feishu"\|"lark"}`；返回 `{"session_id","qr_content","expires_in"}` |
+| `GET /api/v1/accounts/{account_id}/qr-login/{session_id}` | Bearer | 轮询扫码结果（支持长轮询 `?wait_sec=20`）；返回 `status`: `waiting` \| `scanned` \| `confirmed` \| `expired` \| `canceled` 及完成后的账号摘要 |
+| `POST /api/v1/accounts/{account_id}/cookie-import` | Bearer | 紧急 Cookie 导入兜底。Body: `{"region":"feishu","cookie":"..."}` |
+| `POST /api/v1/accounts/{account_id}/reconnect` | Bearer | 手动触发指定账号重连并执行一次缺口补拉 |
+| `DELETE /api/v1/accounts/{account_id}` | Bearer | 停止监听并清除该账号凭证（可选 `?purge_data=true` 同步清理消息库） |
 
 #### C. 事件流与历史回放
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `GET /api/v1/events/stream` | `readonly` | **SSE 实时事件流**（`Content-Type: text/event-stream`）。<br>Query：`account`（可选，不传则订阅全部账号）、`since_seq`（或 `Last-Event-ID` Header）、`from_now=true`（忽略历史只推连接后新事件）、`include_backfill=true\|false`（默认 `true`）。<br>每帧 `id: <seq_id>`、`event: <event_type>`、`data: <EventEnvelope JSON>`；每 15s 推送一次 `heartbeat` 帧。 |
-| `GET /api/v1/events/replay` | `readonly` | **历史事件回放**（供本地监听脚本干跑测试）。<br>Query：`account`、`chat_id`、`limit`（默认 50，最大 1000）、`since_seq`、`since_ts`、`until_ts`、`format=json\|ndjson`。 |
+| `GET /api/v1/events/stream` | Bearer | **SSE 实时事件流**（`Content-Type: text/event-stream`）。<br>Query：`account`（可选，不传则订阅全部账号）、`since_seq`（或 `Last-Event-ID` Header）、`from_now=true`（忽略历史只推连接后新事件）、`include_backfill=true\|false`（默认 `true`）。<br>每帧 `id: <seq_id>`、`event: <event_type>`、`data: <EventEnvelope JSON>`；每 15s 推送一次 `heartbeat` 帧。 |
+| `GET /api/v1/events/replay` | Bearer | **历史事件回放**（供本地监听脚本干跑测试）。<br>Query：`account`、`chat_id`、`limit`（默认 50，最大 1000）、`since_seq`、`since_ts`、`until_ts`、`format=json\|ndjson`。 |
 
 #### D. 会话、历史与搜索
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `GET /api/v1/chats` | `readonly` | 查询已知/近期活跃会话列表。Query：`account`、`query`（名称模糊匹配）、`limit`、`refresh=true`（从飞书收件箱刷新最新列表） |
-| `GET /api/v1/chats/{chat_id}` | `readonly` | 获取单个会话详情（含 `chat_mode`、群名、本地最大 `position`） |
-| `GET /api/v1/chats/{chat_id}/messages` | `readonly` | 拉取会话上下文历史。Query：`account`、`limit`（默认 20）、`before_position`、`source=local\|remote`（默认优先本地，不足时自动向飞书补拉） |
-| `GET /api/v1/search` | `readonly` | 调用飞书内部搜索接口检索联系人、群组与消息。Query：`account`、`q`、`scope=all\|users\|chats\|messages` |
-| `POST /api/v1/chats/p2p` | `readwrite` | 根据目标 `user_id` 创建或打开单聊并返回 `chat_id`。Body: `{"account_id","user_id"}` |
+| `GET /api/v1/chats` | Bearer | 查询已知/近期活跃会话列表。Query：`account`、`query`（名称模糊匹配）、`limit`、`refresh=true`（从飞书收件箱刷新最新列表） |
+| `GET /api/v1/chats/{chat_id}` | Bearer | 获取单个会话详情（含 `chat_mode`、群名、本地最大 `position`） |
+| `GET /api/v1/chats/{chat_id}/messages` | Bearer | 拉取会话上下文历史。Query：`account`、`limit`（默认 20）、`before_position`、`source=local\|remote`（默认优先本地，不足时自动向飞书补拉） |
+| `GET /api/v1/search` | Bearer | 调用飞书内部搜索接口检索联系人、群组与消息。Query：`account`、`q`、`scope=all\|users\|chats\|messages` |
+| `POST /api/v1/chats/p2p` | Bearer | 根据目标 `user_id` 创建或打开单聊并返回 `chat_id`。Body: `{"account_id","user_id"}` |
 
 #### E. 消息主动操作
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `POST /api/v1/messages/send` | `readwrite` | 统一发送入口（详见下方 Body 契约），支持纯文本、Markdown 富文本、真 `@`、图片、文件、话题回复与引用回复 |
-| `POST /api/v1/messages/{msg_id}/recall` | `readwrite` | 撤回自己发出的消息。Body: `{"account_id"}` |
-| `POST /api/v1/messages/{msg_id}/reactions` | `readwrite` | 添加表情回应（注意：对他人消息点表情会触发飞书服务端标为已读）。Body: `{"account_id","reaction":"OK"}` |
-| `DELETE /api/v1/messages/{msg_id}/reactions/{reaction}` | `readwrite` | 移除表情回应 |
-| `POST /api/v1/messages/forward` | `readwrite` | 逐条或合并转发。Body: `{"account_id","msg_ids":[...],"to_chat_id":"...","merge":false}` |
-| `POST /api/v1/chats/{chat_id}/read` | `readwrite` | 显式标记已读。Body: `{"account_id","max_position":819,"msg_ids":[...]}` |
+| `POST /api/v1/messages/send` | Bearer | 统一发送入口（详见下方 Body 契约），支持纯文本、Markdown 富文本、真 `@`、图片、文件、话题回复与引用回复 |
+| `POST /api/v1/messages/{msg_id}/recall` | Bearer | 撤回自己发出的消息。Body: `{"account_id"}` |
+| `POST /api/v1/messages/{msg_id}/reactions` | Bearer | 添加表情回应（注意：对他人消息点表情会触发飞书服务端标为已读）。Body: `{"account_id","reaction":"OK"}` |
+| `DELETE /api/v1/messages/{msg_id}/reactions/{reaction}` | Bearer | 移除表情回应 |
+| `POST /api/v1/messages/forward` | Bearer | 逐条或合并转发。Body: `{"account_id","msg_ids":[...],"to_chat_id":"...","merge":false}` |
+| `POST /api/v1/chats/{chat_id}/read` | Bearer | 显式标记已读。Body: `{"account_id","max_position":819,"msg_ids":[...]}` |
 
 `POST /api/v1/messages/send` 请求体示例：
 
@@ -502,16 +498,16 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 
 #### F. 媒体中转代理
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `POST /api/v1/media/upload` | `readwrite` | `multipart/form-data` 流式上传本地图片或文件（字段 `account_id`, `kind=image\|file`, `file`）；服务端完成飞书分块 CRC32 校验上传并返回 `{"media_key","filename","size","mime"}` |
-| `GET /api/v1/media/download` | `readonly` | 流式下载消息中的图片/附件。Query：`account_id`、`chat_id`、`msg_id`、`media_key`；服务端支持可配置短期本地磁盘缓存（默认 LRU 512MB / 24h）减少重复向飞书拉取 |
+| `POST /api/v1/media/upload` | Bearer | `multipart/form-data` 流式上传本地图片或文件（字段 `account_id`, `kind=image\|file`, `file`）；服务端完成飞书分块 CRC32 校验上传并返回 `{"media_key","filename","size","mime"}` |
+| `GET /api/v1/media/download` | Bearer | 流式下载消息中的图片/附件。Query：`account_id`、`chat_id`、`msg_id`、`media_key`；服务端支持可配置短期本地磁盘缓存（默认 LRU 512MB / 24h）减少重复向飞书拉取 |
 
 #### G. 动态 RPC 逃生舱（高级扩展）
 
-| 方法与路径 | 权限 | 说明 |
+| 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `POST /api/v1/raw/rpc` | `admin` | 基于 `prost-reflect` 动态描述符直调任意 `/im/gateway/` 命令（如拉群成员、改群公告等尚未封装高层接口的功能）。Body: `{"account_id","command":"chats.PullChatMembersRequest","payload":{...}}` |
+| `POST /api/v1/raw/rpc` | Bearer | 基于 `prost-reflect` 动态描述符直调任意 `/im/gateway/` 命令（如拉群成员、改群公告等尚未封装高层接口的功能）。Body: `{"account_id","command":"chats.PullChatMembersRequest","payload":{...}}` |
 
 ---
 
@@ -526,7 +522,7 @@ default_profile = "prod"
 
 [profiles.prod]
 url = "https://lark.example.com"
-token = "lp_rw_xxxxxxxxxxxxxxxx"
+token = "lp_xxxxxxxxxxxxxxxx"
 default_account = "work"
 timeout_sec = 30
 ```
@@ -611,6 +607,9 @@ timeout_sec = 30
 [server]
 bind = "0.0.0.0:8787"
 data_dir = "/data"
+# 单个 Bearer API 密钥（优先经环境变量 LARKPORT_TOKEN 注入，亦可直接配置 auth_token）
+auth_token_env = "LARKPORT_TOKEN"
+# auth_token = "lp_xxxxxxxxxxxxxxxx"
 # 用于加密落盘的飞书凭证（32 字节 Hex，亦可经环境变量 LARKPORT_MASTER_KEY 注入）
 master_key_env = "LARKPORT_MASTER_KEY"
 
@@ -625,16 +624,6 @@ send_rate_limit_per_min = 30
 send_jitter_ms = [150, 600]
 # 可选出口代理（国内账号部署于海外主机时建议配置）
 # proxy_url = "socks5://user:pass@host:1080"
-
-[[tokens]]
-name = "personal-cli"
-secret_env = "LARKPORT_ADMIN_TOKEN"
-role = "admin"
-
-[[tokens]]
-name = "watcher-readonly"
-secret_env = "LARKPORT_READONLY_TOKEN"
-role = "readonly"
 ```
 
 ### 10.2 `docker-compose.yml` 参考模板
@@ -651,8 +640,7 @@ services:
     environment:
       RUST_LOG: info
       LARKPORT_MASTER_KEY: ${LARKPORT_MASTER_KEY}
-      LARKPORT_ADMIN_TOKEN: ${LARKPORT_ADMIN_TOKEN}
-      LARKPORT_READONLY_TOKEN: ${LARKPORT_READONLY_TOKEN}
+      LARKPORT_TOKEN: ${LARKPORT_TOKEN}
     volumes:
       - ./data:/data
     read_only: true

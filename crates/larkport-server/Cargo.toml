@@ -1,0 +1,33 @@
+[package]
+name = "larkport-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Axum HTTP + SSE server with single-key Bearer authentication for LarkPort"
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+http.workspace = true
+larkport-core.workspace = true
+larkport-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tempfile.workspace = true
+
+# Temporary for skeleton crate; remove once all pre-wired dependencies are used in Wave 2.
+[lints.cargo]
+unused_dependencies = "allow"

@@ -1,0 +1,400 @@
+syntax = "proto3";
+
+package larkport.proto.im;
+
+import "frontier.proto";
+
+// Core IM message types.
+enum MessageType {
+  MESSAGE_TYPE_UNKNOWN = 0;
+  MESSAGE_TYPE_POST = 2;
+  MESSAGE_TYPE_FILE = 3;
+  MESSAGE_TYPE_TEXT = 4;
+  MESSAGE_TYPE_IMAGE = 5;
+  MESSAGE_TYPE_SYSTEM = 6;
+  MESSAGE_TYPE_AUDIO = 7;
+  MESSAGE_TYPE_EMAIL = 8;
+  MESSAGE_TYPE_SHARE_GROUP_CHAT = 9;
+  MESSAGE_TYPE_STICKER = 10;
+  MESSAGE_TYPE_MERGE_FORWARD = 11;
+  MESSAGE_TYPE_CALENDAR = 12;
+  MESSAGE_TYPE_CARD = 14;
+  MESSAGE_TYPE_MEDIA = 15;
+  MESSAGE_TYPE_SHARE_CALENDAR_EVENT = 16;
+  MESSAGE_TYPE_GENERAL_CALENDAR = 17;
+  MESSAGE_TYPE_VIDEO_CHAT = 18;
+  MESSAGE_TYPE_LOCATION = 19;
+  MESSAGE_TYPE_SHARE_USER_CARD = 21;
+  MESSAGE_TYPE_TODO = 22;
+  MESSAGE_TYPE_FOLDER = 23;
+}
+
+enum ChatType {
+  CHAT_TYPE_UNKNOWN = 0;
+  CHAT_TYPE_P2P = 1;
+  CHAT_TYPE_GROUP = 2;
+  CHAT_TYPE_TOPIC_GROUP = 3;
+}
+
+enum ChatterType {
+  CHATTER_TYPE_UNKNOWN = 0;
+  CHATTER_TYPE_USER = 1;
+  CHATTER_TYPE_BOT = 2;
+  CHATTER_TYPE_AI = 3;
+}
+
+enum RichTextElementTag {
+  RICH_TEXT_TAG_UNKNOWN = 0;
+  RICH_TEXT_TAG_TEXT = 1;
+  RICH_TEXT_TAG_IMG = 2;
+  RICH_TEXT_TAG_P = 3;
+  RICH_TEXT_TAG_FIGURE = 4;
+  RICH_TEXT_TAG_AT = 5;
+  RICH_TEXT_TAG_A = 6;
+  RICH_TEXT_TAG_B = 7;
+  RICH_TEXT_TAG_I = 8;
+  RICH_TEXT_TAG_U = 9;
+  RICH_TEXT_TAG_EMOTION = 10;
+  RICH_TEXT_TAG_DIV = 14;
+  RICH_TEXT_TAG_LINK = 17;
+  RICH_TEXT_TAG_MEDIA = 18;
+  RICH_TEXT_TAG_DOCS = 22;
+  RICH_TEXT_TAG_H1 = 23;
+  RICH_TEXT_TAG_H2 = 24;
+  RICH_TEXT_TAG_H3 = 25;
+  RICH_TEXT_TAG_UL = 26;
+  RICH_TEXT_TAG_OL = 27;
+  RICH_TEXT_TAG_LI = 28;
+  RICH_TEXT_TAG_QUOTE = 29;
+  RICH_TEXT_TAG_CODE = 30;
+  RICH_TEXT_TAG_CODE_BLOCK = 31;
+  RICH_TEXT_TAG_HR = 32;
+  RICH_TEXT_TAG_MENTION = 33;
+  RICH_TEXT_TAG_FILE = 34;
+}
+
+message ImageMeta {
+  string key = 1;
+  int32 width = 2;
+  int32 height = 3;
+  string mime = 4;
+  int64 size = 5;
+  repeated string urls = 6;
+}
+
+message ImageSet {
+  string key = 1;
+  ImageMeta origin = 2;
+  ImageMeta thumbnail = 3;
+  ImageMeta middle = 4;
+}
+
+// Element property payloads for RichTextElement.
+message TextProperty {
+  string content = 1;
+}
+
+message AtProperty {
+  string at_content = 1;
+  string user_id = 2;
+  bool is_anonymous = 3;
+  bool is_all = 4;
+}
+
+message ImageProperty {
+  string origin_key = 1;
+  int32 origin_width = 2;
+  int32 origin_height = 3;
+  string mime = 4;
+  int64 size = 5;
+  repeated string urls = 6;
+  string alt = 7;
+}
+
+message MediaProperty {
+  string key = 1;
+  string name = 2;
+  int64 size = 3;
+  string mime = 4;
+  int32 duration_ms = 5;
+  ImageSet cover = 6;
+  bool encrypted = 7;
+}
+
+message AnchorProperty {
+  string href = 1;
+  string content = 2;
+  string text_content = 3;
+}
+
+message EmotionProperty {
+  string key = 1;
+  string description = 2;
+}
+
+message FileProperty {
+  string key = 1;
+  string name = 2;
+  int64 size = 3;
+  string mime = 4;
+  bool encrypted = 5;
+}
+
+message CodeBlockProperty {
+  string language = 1;
+  string content = 2;
+}
+
+// Hierarchical or flat node in a RichText document.
+message RichTextElement {
+  RichTextElementTag tag = 1;
+  map<string, string> style = 2;
+  bytes property = 3;
+  repeated string child_ids = 4;
+  repeated string style_keys = 5;
+
+  // Typed convenience property fields for clean-room static construction/decoding.
+  TextProperty text_property = 10;
+  AtProperty at_property = 11;
+  ImageProperty image_property = 12;
+  MediaProperty media_property = 13;
+  AnchorProperty anchor_property = 14;
+  EmotionProperty emotion_property = 15;
+  FileProperty file_property = 16;
+  CodeBlockProperty code_block_property = 17;
+}
+
+message RichText {
+  repeated string element_ids = 1;
+  string inner_text = 2;
+  map<string, RichTextElement> elements = 3;
+  repeated string image_ids = 4;
+  repeated string at_ids = 5;
+  repeated string anchor_ids = 6;
+  repeated string media_ids = 7;
+  repeated string docs_ids = 8;
+}
+
+// Per-message-type content bodies.
+message TextContent {
+  RichText rich_text = 1;
+  string text = 2;
+}
+
+message PostContent {
+  string title = 1;
+  RichText rich_text = 2;
+  bool is_group_announcement = 3;
+}
+
+message ImageContent {
+  ImageSet image = 1;
+}
+
+message FileContent {
+  string key = 1;
+  string name = 2;
+  int64 size = 3;
+  string mime = 4;
+  int32 source = 5;
+  bool encrypted = 6;
+}
+
+message MediaContent {
+  string key = 1;
+  string name = 2;
+  int64 size = 3;
+  string mime = 4;
+  int32 duration_ms = 5;
+  ImageSet image = 6;
+  bool encrypted = 7;
+}
+
+message AudioContent {
+  string key = 1;
+  int32 duration_ms = 2;
+  string recognized_text = 3;
+  string mime = 4;
+  int64 size = 5;
+}
+
+message StickerContent {
+  string key = 1;
+  string sticker_id = 2;
+  string sticker_set_id = 3;
+  int32 width = 4;
+  int32 height = 5;
+  string description = 6;
+}
+
+message CardContent {
+  string json_payload = 1;
+  string header_title = 2;
+  string summary = 3;
+  int32 card_type = 4;
+  RichText rich_text = 5;
+}
+
+message MergeForwardContent {
+  repeated Message messages = 1;
+  map<string, Chat> chats = 2;
+  map<string, Chatter> chatters = 3;
+  string group_chat_name = 4;
+  string from_thread_id = 5;
+}
+
+// Core IM entities.
+message Chat {
+  string id = 1;
+  ChatType chat_type = 2;
+  string name = 3;
+  int32 last_message_position = 4;
+  bool is_thread_chat = 5;
+  bool is_self_chat = 6;
+  int64 update_time = 7;
+}
+
+message Chatter {
+  string id = 1;
+  string name = 2;
+  ChatterType chatter_type = 3;
+  string avatar_key = 4;
+}
+
+message Message {
+  string id = 1;
+  MessageType message_type = 2;
+  string from_id = 3;
+  int64 create_time = 4;
+  bytes content = 5;
+  string chat_id = 6;
+  int32 position = 7;
+  string root_id = 8;
+  string parent_id = 9;
+  string cid = 10;
+  bool is_recalled = 11;
+  bool is_deleted = 12;
+  string thread_id = 13;
+  int32 thread_position = 14;
+  repeated string at_out_chatter_ids = 15;
+  bool is_at_all = 16;
+  int64 update_time = 17;
+  string recaller_id = 18;
+}
+
+// Push & gateway RPC payloads.
+message PushMessagesRequest {
+  map<string, Message> messages = 1;
+  repeated string message_ids_at_me = 2;
+  map<string, Chat> chats = 3;
+  map<string, Chatter> chatters = 4;
+}
+
+message PushMessageForwardRequest {
+  repeated string message_ids = 1;
+  Message last_message = 2;
+  string chat_id = 3;
+}
+
+message PutMessageRequest {
+  MessageType message_type = 1;
+  bytes content = 2;
+  string chat_id = 3;
+  string root_id = 4;
+  string parent_id = 5;
+  string cid = 6;
+  bool is_anonymous = 7;
+  string thread_id = 8;
+}
+
+message PutMessageResponse {
+  Message message = 1;
+  string cid = 2;
+}
+
+message PullMessagesByIdsRequest {
+  repeated string message_ids = 1;
+}
+
+message PullMessagesByIdsResponse {
+  map<string, Message> messages = 1;
+  map<string, Chat> chats = 2;
+  map<string, Chatter> chatters = 3;
+}
+
+message PullMessagesByPositionsRequest {
+  string chat_id = 1;
+  repeated int32 positions = 2;
+}
+
+message PullMessagesByPositionsResponse {
+  map<string, Message> messages = 1;
+  map<string, Chat> chats = 2;
+  map<string, Chatter> chatters = 3;
+}
+
+message PullPacketsBySidsRequest {
+  repeated string sids = 1;
+}
+
+message PullPacketsBySidsResponse {
+  repeated larkport.proto.frontier.Packet packets = 1;
+}
+
+message PullChatsByIdsRequest {
+  repeated string chat_ids = 1;
+}
+
+message PullChatsByIdsResponse {
+  map<string, Chat> chats = 1;
+}
+
+message PullChattersByIdsRequest {
+  repeated string chatter_ids = 1;
+}
+
+message PullChattersByIdsResponse {
+  map<string, Chatter> chatters = 1;
+}
+
+message RecallMessageRequest {
+  string message_id = 1;
+}
+
+message RecallMessageResponse {
+  bool ok = 1;
+}
+
+message PutReactionRequest {
+  string message_id = 1;
+  string reaction_type = 2;
+}
+
+message DeleteReactionRequest {
+  string message_id = 1;
+  string reaction_type = 2;
+}
+
+message BatchTransmitRequest {
+  repeated string message_ids = 1;
+  repeated string chat_ids = 2;
+  bool is_merge_forward = 3;
+}
+
+message BatchTransmitResponse {
+  repeated string message_ids = 1;
+}
+
+message PutReadMessagesRequest {
+  string chat_id = 1;
+  repeated string message_ids = 2;
+  int32 max_position = 3;
+}
+
+message CreateP2pChatRequest {
+  string chatter_id = 1;
+}
+
+message CreateP2pChatResponse {
+  Chat chat = 1;
+}
