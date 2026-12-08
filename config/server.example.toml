@@ -1,0 +1,36 @@
+# LarkPort 服务端配置示例
+# 复制为 ./data/server.toml 后启动容器
+
+[server]
+# 监听地址与端口
+bind = "0.0.0.0:8787"
+# 持久化数据目录（存放 SQLite 数据库、加密凭证与媒体缓存）
+data_dir = "/data"
+
+# 单密钥 Bearer 鉴权配置（除 GET /api/v1/health 外全部接口共用该密钥）
+# 推荐通过环境变量注入，避免明文密钥进入配置文件：
+auth_token_env = "LARKPORT_TOKEN"
+# 如确需直接在配置文件指定（不推荐提交至版本库），可取消下行注释：
+# auth_token = "replace-with-strong-random-token"
+
+# 飞书登录凭证落盘加密主密钥（32 字节 64 位十六进制字符串）
+# 推荐通过环境变量注入；留空时服务端将在 data_dir 自动生成本地主密钥文件
+master_key_env = "LARKPORT_MASTER_KEY"
+
+[storage]
+# 事件日志保留天数（支持 watch 断点续传与 replay 回放）
+event_retention_days = 30
+# 远端媒体下载本地缓存上限（MB）
+media_cache_max_mb = 512
+# 远端媒体缓存过期时间（小时）
+media_cache_ttl_hours = 24
+
+[feishu]
+# 只读缺口补拉巡检周期（秒）
+backfill_interval_sec = 120
+# 单账号发送限流上限（条/分钟）
+send_rate_limit_per_min = 30
+# 单账号发送前随机抖动区间（毫秒），降低频繁操作风险
+send_jitter_ms = [150, 600]
+# 可选出口代理（国内 feishu.cn 账号部署于海外主机时建议配置固定合规出口）
+# proxy_url = "socks5://user:pass@host:1080"

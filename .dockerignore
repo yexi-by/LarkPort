@@ -1,0 +1,27 @@
+# Version control
+.git
+
+# Rust build artifacts
+target
+
+# Runtime data & local secrets
+data
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.enc
+*.seq
+
+# TypeScript extractor dependencies & build output
+tools/proto-extractor/node_modules
+tools/proto-extractor/dist
+
+# Python caches
+**/__pycache__
+*.pyc
+
+# OS metadata
+.DS_Store
+Thumbs.db

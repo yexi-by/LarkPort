@@ -1,0 +1,32 @@
+services:
+  larkport:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: larkport:latest
+    container_name: larkport
+    restart: unless-stopped
+    command: ["serve", "--config", "/data/server.toml"]
+    ports:
+      # 默认仅绑定本机回环；经内网/Tailscale 或反代暴露时按需调整
+      - "127.0.0.1:8787:8787"
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      LARKPORT_TOKEN: ${LARKPORT_TOKEN:?请在 .env 中配置 LARKPORT_TOKEN}
+      LARKPORT_MASTER_KEY: ${LARKPORT_MASTER_KEY:?请在 .env 中配置 LARKPORT_MASTER_KEY}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/larkport", "health", "--url", "http://127.0.0.1:8787"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
