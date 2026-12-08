@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / TypeScript (tools/proto-extractor)
+node_modules/
+dist/
+.pnpm-store/
+
+# Local runtime data & secrets
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.enc
+.env
+.env.*
+!.env.example
+*.seq
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
