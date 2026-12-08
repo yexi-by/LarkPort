@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 const EMBEDDED_DESCRIPTOR_BIN: &[u8] = include_bytes!("../../../proto/generated/descriptor.bin");
 const EMBEDDED_CMD_MAP_JSON: &str = include_str!("../../../proto/generated/cmd_map.json");
 
-/// Root schema of `proto/generated/cmd_map.json`.
+/// `proto/generated/cmd_map.json` 的根结构定义。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CmdMapFile {
     pub schema_version: u32,
@@ -30,7 +30,7 @@ fn default_descriptor_file() -> String {
     "descriptor.bin".to_owned()
 }
 
-/// Metadata for a single IM Gateway / Frontier command in `cmd_map.json`.
+/// `cmd_map.json` 中单条 IM 网关 / Frontier 命令的元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandSpec {
     pub cmd: i32,
@@ -51,7 +51,7 @@ pub struct CommandSpec {
     pub source: String,
 }
 
-/// Dynamic Protobuf descriptor pool and command router backed by `prost-reflect`.
+/// 基于 `prost-reflect` 的动态 Protobuf 描述符池与命令路由表。
 #[derive(Debug, Clone)]
 pub struct DynamicRegistry {
     pool: DescriptorPool,
@@ -62,23 +62,23 @@ pub struct DynamicRegistry {
 }
 
 impl DynamicRegistry {
-    /// Loads the embedded `proto/generated/descriptor.bin` and `proto/generated/cmd_map.json`.
+    /// 加载编译期内嵌的 `proto/generated/descriptor.bin` 与 `proto/generated/cmd_map.json`。
     pub fn load_embedded() -> Result<Self> {
         Self::load_from_bytes(EMBEDDED_DESCRIPTOR_BIN, EMBEDDED_CMD_MAP_JSON)
     }
 
-    /// Loads `cmd_map.json` and its referenced binary descriptor file from `dir`.
+    /// 从目录 `dir` 加载 `cmd_map.json` 及其引用的二进制描述符文件。
     pub fn load_from_dir(dir: &Path) -> Result<Self> {
         let cmd_map_path = dir.join("cmd_map.json");
         let cmd_map_json = fs::read_to_string(&cmd_map_path).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to read cmd_map.json from '{}': {err}",
+                "从 '{}' 读取 cmd_map.json 失败：{err}",
                 cmd_map_path.display()
             ))
         })?;
         let parsed: CmdMapFile = serde_json::from_str(&cmd_map_json).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to parse cmd_map.json from '{}': {err}",
+                "解析 '{}' 中的 cmd_map.json 失败：{err}",
                 cmd_map_path.display()
             ))
         })?;
@@ -90,49 +90,49 @@ impl DynamicRegistry {
         let descriptor_path = dir.join(descriptor_file);
         let descriptor_bytes = fs::read(&descriptor_path).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to read descriptor from '{}': {err}",
+                "从 '{}' 读取描述符文件失败：{err}",
                 descriptor_path.display()
             ))
         })?;
         Self::from_parts(&descriptor_bytes, parsed)
     }
 
-    /// Loads from explicit descriptor and command-map file paths.
+    /// 按显式指定的描述符与命令映射文件路径加载注册表。
     pub fn load_from_files(descriptor_path: &Path, cmd_map_path: &Path) -> Result<Self> {
         let descriptor_bytes = fs::read(descriptor_path).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to read descriptor '{}': {err}",
+                "读取描述符文件 '{}' 失败：{err}",
                 descriptor_path.display()
             ))
         })?;
         let cmd_map_json = fs::read_to_string(cmd_map_path).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to read cmd_map '{}': {err}",
+                "读取 cmd_map 文件 '{}' 失败：{err}",
                 cmd_map_path.display()
             ))
         })?;
         Self::load_from_bytes(&descriptor_bytes, &cmd_map_json)
     }
 
-    /// Loads directly from raw `FileDescriptorSet` bytes and `cmd_map.json` text.
+    /// 直接从原始 `FileDescriptorSet` 字节与 `cmd_map.json` 文本加载注册表。
     pub fn load_from_bytes(descriptor_bytes: &[u8], cmd_map_json: &str) -> Result<Self> {
         let parsed: CmdMapFile = serde_json::from_str(cmd_map_json).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("invalid cmd_map JSON: {err}"))
+            LarkPortError::InvalidArgument(format!("cmd_map JSON 无效：{err}"))
         })?;
         Self::from_parts(descriptor_bytes, parsed)
     }
 
     fn from_parts(descriptor_bytes: &[u8], cmd_map: CmdMapFile) -> Result<Self> {
-        // Validate wire FileDescriptorSet structure with prost-types as well before indexing.
+        // 建立索引前先使用 prost-types 校验 FileDescriptorSet 二进制结构。
         let _fds = prost_types::FileDescriptorSet::decode(descriptor_bytes).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "invalid FileDescriptorSet binary payload: {err}"
+                "FileDescriptorSet 二进制载荷无效：{err}"
             ))
         })?;
 
         let pool = DescriptorPool::decode(descriptor_bytes).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to load prost-reflect DescriptorPool: {err}"
+                "加载 prost-reflect DescriptorPool 失败：{err}"
             ))
         })?;
 
@@ -175,25 +175,25 @@ impl DynamicRegistry {
         })
     }
 
-    /// Returns the underlying `prost-reflect` descriptor pool.
+    /// 返回底层的 `prost-reflect` 描述符池。
     #[must_use]
     pub fn pool(&self) -> &DescriptorPool {
         &self.pool
     }
 
-    /// Returns all registered commands.
+    /// 返回所有已注册的命令定义。
     #[must_use]
     pub fn commands(&self) -> &[CommandSpec] {
         &self.commands
     }
 
-    /// Resolves a command by numeric command ID, canonical name, alias (e.g.
-    /// `chats.PullChatMembersRequest`), or fully qualified request type name.
+    /// 按数字命令 ID、标准名称、别名（例如 `chats.PullChatMembersRequest`）
+    /// 或完整请求类型全限定名解析命令。
     pub fn resolve_command(&self, cmd_or_name: &str) -> Result<CommandSpec> {
         let query = cmd_or_name.trim();
         if query.is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "command identifier must not be empty".to_owned(),
+                "命令标识不能为空".to_owned(),
             ));
         }
 
@@ -212,11 +212,11 @@ impl DynamicRegistry {
         }
 
         Err(LarkPortError::InvalidArgument(format!(
-            "unknown IM gateway command '{query}'"
+            "未知的 IM 网关命令 '{query}'"
         )))
     }
 
-    /// Encodes a JSON request payload for `cmd_or_name` into `(cmd_id, protobuf_bytes)`.
+    /// 将 `cmd_or_name` 对应的 JSON 请求载荷编码为 `(cmd_id, protobuf_bytes)`。
     pub fn encode_json_request(
         &self,
         cmd_or_name: &str,
@@ -228,7 +228,7 @@ impl DynamicRegistry {
                 return Ok((spec.cmd, Vec::new()));
             }
             return Err(LarkPortError::InvalidArgument(format!(
-                "command '{}' (cmd={}) does not define a request_type",
+                "命令 '{}'（cmd={}）未定义 request_type",
                 spec.name, spec.cmd
             )));
         };
@@ -237,7 +237,7 @@ impl DynamicRegistry {
         Ok((spec.cmd, bytes))
     }
 
-    /// Decodes raw Protobuf response bytes for `cmd_or_name` into a `serde_json::Value`.
+    /// 将 `cmd_or_name` 对应的原始 Protobuf 响应字节解码为 `serde_json::Value`。
     pub fn decode_json_response(
         &self,
         cmd_or_name: &str,
@@ -249,7 +249,7 @@ impl DynamicRegistry {
                 return Ok(serde_json::json!({}));
             }
             return Err(LarkPortError::InvalidArgument(format!(
-                "command '{}' (cmd={}) has no response_type for {} response bytes",
+                "命令 '{}'（cmd={}）未定义 response_type，无法解码 {} 字节的响应数据",
                 spec.name,
                 spec.cmd,
                 bytes.len()
@@ -259,7 +259,7 @@ impl DynamicRegistry {
         self.decode_json_by_type(response_type, bytes)
     }
 
-    /// Encodes a JSON value into Protobuf bytes for an arbitrary message type name in the pool.
+    /// 按描述符池中的任意消息类型名将 JSON 值编码为 Protobuf 字节。
     pub fn encode_json_by_type(
         &self,
         message_type: &str,
@@ -275,13 +275,13 @@ impl DynamicRegistry {
         let dynamic = DynamicMessage::deserialize_with_options(desc, normalized_value, &options)
             .map_err(|err| {
                 LarkPortError::InvalidArgument(format!(
-                    "failed to encode JSON for '{message_type}': {err}"
+                    "将 JSON 编码为 '{message_type}' 失败：{err}"
                 ))
             })?;
         Ok(dynamic.encode_to_vec())
     }
 
-    /// Decodes Protobuf bytes into JSON for an arbitrary message type name in the pool.
+    /// 按描述符池中的任意消息类型名将 Protobuf 字节解码为 JSON。
     pub fn decode_json_by_type(
         &self,
         message_type: &str,
@@ -290,7 +290,7 @@ impl DynamicRegistry {
         let desc = self.message_descriptor(message_type)?;
         let dynamic = DynamicMessage::decode(desc, bytes).map_err(|err| {
             LarkPortError::Upstream {
-                message: format!("failed to decode protobuf response for '{message_type}': {err}"),
+                message: format!("解码 '{message_type}' 的 Protobuf 响应失败：{err}"),
                 retryable: false,
             }
         })?;
@@ -302,7 +302,7 @@ impl DynamicRegistry {
             .serialize_with_options(serde_json::value::Serializer, &options)
             .map_err(|err| {
                 LarkPortError::Internal(format!(
-                    "failed to serialize decoded '{message_type}' to JSON: {err}"
+                    "将解码后的 '{message_type}' 序列化为 JSON 失败：{err}"
                 ))
             })
     }
@@ -311,7 +311,7 @@ impl DynamicRegistry {
         let fqn = message_type.trim().trim_start_matches('.');
         self.pool.get_message_by_name(fqn).ok_or_else(|| {
             LarkPortError::InvalidArgument(format!(
-                "protobuf message descriptor '{fqn}' not found in DescriptorPool"
+                "DescriptorPool 中未找到 Protobuf 消息描述符 '{fqn}'"
             ))
         })
     }

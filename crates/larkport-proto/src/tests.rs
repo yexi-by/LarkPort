@@ -33,7 +33,7 @@ fn core_proto_roundtrip_smoke() {
         ..
     } = unwrap_ws_frame(&frame.encode_to_vec()).unwrap()
     else {
-        panic!("expected packet frame");
+        panic!("预期解包为 Packet 帧");
     };
     assert_eq!(decoded_pkt, pkt);
 }
@@ -43,7 +43,7 @@ fn dynamic_registry_embedded_and_dir_roundtrip() {
     let registry = DynamicRegistry::load_embedded().unwrap();
     assert!(registry.commands().len() >= 20);
 
-    // Resolve by numeric ID, canonical name, alias, and FQN.
+    // 分别按数字 ID、标准名称、别名及完整类型名解析命令。
     let by_num = registry.resolve_command("17").unwrap();
     let by_name = registry.resolve_command("PullChatMembers").unwrap();
     let by_alias = registry
@@ -53,7 +53,7 @@ fn dynamic_registry_embedded_and_dir_roundtrip() {
     assert_eq!(by_name.cmd, 17);
     assert_eq!(by_alias.cmd, 17);
 
-    // Roundtrip encode request and decode response against real proto/generated/descriptor.bin.
+    // 基于真实 proto/generated/descriptor.bin 验证请求编码与响应解码往返。
     let req_json = serde_json::json!({
         "chatId": "chat-999",
         "cursor": "cur-1",
@@ -72,7 +72,7 @@ fn dynamic_registry_embedded_and_dir_roundtrip() {
     assert_eq!(decoded_req["chatId"], "chat-999");
     assert_eq!(decoded_req["count"], 50);
 
-    // Encode & decode response type via PullChatMembersResponse.
+    // 通过 PullChatMembersResponse 验证响应类型的编解码。
     let resp_json = serde_json::json!({
         "chatterIds": ["u1", "u2"],
         "nextCursor": "cur-2",
@@ -89,14 +89,14 @@ fn dynamic_registry_embedded_and_dir_roundtrip() {
     assert_eq!(decoded_resp["hasMore"], true);
     assert_eq!(decoded_resp["total"], 2);
 
-    // Also test load_from_dir against actual proto/generated directory.
+    // 同时针对实际 proto/generated 目录验证 load_from_dir。
     let generated_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/generated");
     let from_dir = DynamicRegistry::load_from_dir(&generated_dir).unwrap();
     assert_eq!(from_dir.commands().len(), registry.commands().len());
     assert!(from_dir.resolve_command("Search").is_ok());
     assert!(from_dir.resolve_command("no_such_command").is_err());
 
-    // Every single command in cmd_map.json must resolve cleanly and have valid descriptors in pool.
+    // cmd_map.json 中的每一条命令都必须可解析，且描述符池内具备有效描述符。
     for spec in registry.commands() {
         let resolved = registry.resolve_command(&spec.cmd.to_string()).unwrap();
         assert_eq!(resolved.name, spec.name);
@@ -126,18 +126,18 @@ fn frontier_frame_gzip_deflate_zlib_identity_and_json_control() {
         ..Default::default()
     };
 
-    // 1. Gzip compressed frame
+    // 1. Gzip 压缩帧
     let gz_frame =
         wrap_packet_frame_with_options(&inner_pkt, 11, 22, 1, 1, true).unwrap();
     assert_eq!(gz_frame.payload_encoding, "gzip");
     let UnwrappedWsFrame::Packet { packet, .. } =
         unwrap_ws_frame(&gz_frame.encode_to_vec()).unwrap()
     else {
-        panic!("expected gzip packet");
+        panic!("预期解包为 Gzip 压缩数据包");
     };
     assert_eq!(packet, inner_pkt);
 
-    // 2. Zlib compressed frame
+    // 2. Zlib 压缩帧
     let raw_pkt = inner_pkt.encode_to_vec();
     let mut zlib_enc = ZlibEncoder::new(Vec::new(), Compression::default());
     zlib_enc.write_all(&raw_pkt).unwrap();
@@ -151,11 +151,11 @@ fn frontier_frame_gzip_deflate_zlib_identity_and_json_control() {
     let UnwrappedWsFrame::Packet { packet, .. } =
         unwrap_ws_frame(&zlib_frame.encode_to_vec()).unwrap()
     else {
-        panic!("expected zlib packet");
+        panic!("预期解包为 Zlib 压缩数据包");
     };
     assert_eq!(packet, inner_pkt);
 
-    // 3. Raw deflate compressed frame
+    // 3. 原始 Deflate 压缩帧
     let mut def_enc = DeflateEncoder::new(Vec::new(), Compression::default());
     def_enc.write_all(&raw_pkt).unwrap();
     let def_frame = frontier::Frame {
@@ -168,11 +168,11 @@ fn frontier_frame_gzip_deflate_zlib_identity_and_json_control() {
     let UnwrappedWsFrame::Packet { packet, .. } =
         unwrap_ws_frame(&def_frame.encode_to_vec()).unwrap()
     else {
-        panic!("expected deflate packet");
+        panic!("预期解包为 Deflate 压缩数据包");
     };
     assert_eq!(packet, inner_pkt);
 
-    // 4. JSON control frame inside protobuf Frame AND bare JSON control frame
+    // 4. 包裹在 Protobuf Frame 中的 JSON 控制帧与裸 JSON 控制帧
     let json_frame = frontier::Frame {
         seqid: 14,
         payload_type: "json".to_owned(),
@@ -182,24 +182,24 @@ fn frontier_frame_gzip_deflate_zlib_identity_and_json_control() {
     let UnwrappedWsFrame::JsonControl { payload, .. } =
         unwrap_ws_frame(&json_frame.encode_to_vec()).unwrap()
     else {
-        panic!("expected json control");
+        panic!("预期解包为 JSON 控制帧");
     };
     assert_eq!(payload["event"], "connected");
 
     let UnwrappedWsFrame::JsonControl { payload: bare, .. } =
         unwrap_ws_frame(br#"{"ping":"pong"}"#).unwrap()
     else {
-        panic!("expected bare json control");
+        panic!("预期解包为裸 JSON 控制帧");
     };
     assert_eq!(bare["ping"], "pong");
 
-    // 5. ACK and Heartbeat builders
+    // 5. ACK 帧与心跳帧构造器
     let ack = build_ack_frame("sid-ack-7");
     let UnwrappedWsFrame::Packet {
         packet: ack_pkt, ..
     } = unwrap_ws_frame(&ack.encode_to_vec()).unwrap()
     else {
-        panic!("expected ack packet");
+        panic!("预期解包为 ACK 数据包");
     };
     assert_eq!(ack_pkt.cmd, frontier::PacketCommand::Ack as i32);
     assert_eq!(ack_pkt.sid, "sid-ack-7");
@@ -208,7 +208,7 @@ fn frontier_frame_gzip_deflate_zlib_identity_and_json_control() {
     let UnwrappedWsFrame::Packet { packet: hb_pkt, .. } =
         unwrap_ws_frame(&hb.encode_to_vec()).unwrap()
     else {
-        panic!("expected heartbeat packet");
+        panic!("预期解包为心跳数据包");
     };
     assert_eq!(hb_pkt.cmd, frontier::PacketCommand::Heartbeat as i32);
 }
@@ -241,7 +241,7 @@ fn decode_push_messages_sids_and_batch_copy() {
     assert_eq!(decoded_push.messages.len(), 1);
     assert_eq!(decoded_push.message_ids_at_me, vec!["m1"]);
 
-    // Push SIDs extraction from wrapped gzipped Frame and from raw Packet.
+    // 分别从 Gzip 封装帧和原始 Packet 中提取 Push SID 列表。
     let sid_pkt = frontier::Packet {
         sid: "sid-main".to_owned(),
         cmd: frontier::PacketCommand::PushDeferredSid as i32,
@@ -259,7 +259,7 @@ fn decode_push_messages_sids_and_batch_copy() {
     let sids_from_pkt = decode_push_sids(&sid_pkt.encode_to_vec()).unwrap();
     assert_eq!(sids_from_pkt, vec!["sid-main", "sid-c1", "sid-c2"]);
 
-    // Batch copy messages (cmd=134).
+    // 批量转发消息推送（cmd=134）。
     let batch = im::PushMessageForwardRequest {
         message_ids: vec!["m1".to_owned(), "m2".to_owned(), "m3".to_owned()],
         last_message: Some(msg),
@@ -342,7 +342,7 @@ fn rich_text_extracts_all_embedded_media_and_mentions_without_drop() {
             ..Default::default()
         },
     );
-    // Orphan image only listed in `image_ids`, plus video in `media_ids`, file & sticker in elements map.
+    // 仅列在 `image_ids` 中的孤立图片、`media_ids` 中的视频，以及仅存在于 elements 映射中的文件与表情。
     elements.insert(
         "img3_orphan".to_owned(),
         im::RichTextElement {
@@ -412,7 +412,7 @@ fn rich_text_extracts_all_embedded_media_and_mentions_without_drop() {
     assert_eq!(decoded.mentions[0].name, "李四");
     assert!(decoded.mentions[0].is_me);
 
-    // Must preserve ALL 6 media attachments (3 images + 1 video + 1 file + 1 sticker)!
+    // 必须完整保留全部 6 个媒体附件（3 张图片 + 1 个视频 + 1 个文件 + 1 个表情）。
     assert_eq!(decoded.attachments.len(), 6);
     assert_eq!(decoded.attachments[0].kind, AttachmentKind::Image);
     assert_eq!(decoded.attachments[0].media_key, "img_v3_first");
@@ -430,7 +430,7 @@ fn rich_text_extracts_all_embedded_media_and_mentions_without_drop() {
     assert!(decoded.text.contains("[图片 #3]"));
     assert!(decoded.text.contains("[视频 #4]"));
 
-    // Verify 1-arg public signature `decode_rich_text`.
+    // 验证单参数公开函数 `decode_rich_text`。
     let decoded_plain = decode_rich_text(&rt);
     assert_eq!(decoded_plain.attachments.len(), 6);
     assert!(!decoded_plain.mentions[0].is_me);
@@ -438,7 +438,7 @@ fn rich_text_extracts_all_embedded_media_and_mentions_without_drop() {
 
 #[test]
 fn decode_all_message_content_types() {
-    // Image v1
+    // 图片 v1
     let img_v1 = im::ImageContent {
         image: Some(im::ImageSet {
             key: "img_v1_k".to_owned(),
@@ -458,7 +458,7 @@ fn decode_all_message_content_types() {
     assert_eq!(c_img1.attachments[0].media_key, "img_v1_origin");
     assert!(!c_img1.attachments[0].encrypted);
 
-    // Image encrypted JSON/v2
+    // 加密图片（JSON / v2）
     let c_img_enc = decode_message_content(
         5,
         br#"{"image_key":"enc_img_v2_abc","width":500,"height":400,"encrypted":true}"#,
@@ -468,7 +468,7 @@ fn decode_all_message_content_types() {
     assert!(c_img_enc.attachments[0].encrypted);
     assert!(c_img_enc.text.contains("加密图片"));
 
-    // File
+    // 文件
     let file_pb = im::FileContent {
         key: "file_123".to_owned(),
         name: "report.pdf".to_owned(),
@@ -481,7 +481,7 @@ fn decode_all_message_content_types() {
     assert_eq!(c_file.attachments[0].kind, AttachmentKind::File);
     assert_eq!(c_file.attachments[0].filename.as_deref(), Some("report.pdf"));
 
-    // Media
+    // 视频媒体
     let media_pb = im::MediaContent {
         key: "vid_123".to_owned(),
         name: "clip.mp4".to_owned(),
@@ -493,7 +493,7 @@ fn decode_all_message_content_types() {
     let c_media = decode_message_content(15, &media_pb.encode_to_vec()).unwrap();
     assert_eq!(c_media.attachments[0].kind, AttachmentKind::Media);
 
-    // Audio
+    // 语音
     let audio_pb = im::AudioContent {
         key: "aud_1".to_owned(),
         duration_ms: 3400,
@@ -505,7 +505,7 @@ fn decode_all_message_content_types() {
     assert_eq!(c_audio.attachments[0].kind, AttachmentKind::Audio);
     assert!(c_audio.text.contains("明天开会"));
 
-    // Sticker
+    // 表情包
     let sticker_pb = im::StickerContent {
         key: "stk_1".to_owned(),
         sticker_id: "sid_1".to_owned(),
@@ -517,7 +517,7 @@ fn decode_all_message_content_types() {
     let c_sticker = decode_message_content(10, &sticker_pb.encode_to_vec()).unwrap();
     assert_eq!(c_sticker.attachments[0].kind, AttachmentKind::Sticker);
 
-    // Card with embedded image
+    // 含内嵌图片的卡片消息
     let card_pb = im::CardContent {
         header_title: "发布告警".to_owned(),
         json_payload: serde_json::json!({
@@ -536,7 +536,7 @@ fn decode_all_message_content_types() {
     assert_eq!(c_card.attachments.len(), 1);
     assert_eq!(c_card.attachments[0].media_key, "img_card_chart");
 
-    // Recursive MergeForward (2 levels deep)
+    // 递归合并转发（2 层嵌套）
     let leaf_msg = im::Message {
         id: "leaf-1".to_owned(),
         message_type: im::MessageType::Text as i32,
@@ -587,7 +587,7 @@ fn decode_all_message_content_types() {
     assert_eq!(mf.messages[0].sender.name.as_deref(), Some("张三"));
     assert_eq!(mf.messages[0].sender.chatter_type, ChatterType::User);
 
-    // Location(20), System(6), ShareUserCard(23), ShareGroupChat(9), Calendar(12/16), VideoChat(19), Email(8), Hongbao(17)
+    // 覆盖位置(20)、系统消息(6)、个人名片(23)、群名片(9)、日程(12/16)、视频会议(19)、邮件(8)、红包(17)
     let c_loc = decode_message_content(
         20,
         r#"{"name":"字节跳动广场","address":"北京市海淀区","latitude":39.98,"longitude":116.32}"#
@@ -640,7 +640,7 @@ fn decode_all_message_content_types() {
     assert!(c_hongbao.text.contains("[红包]"));
     assert!(c_hongbao.text.contains("恭喜发财"));
 
-    // Protobuf-wire Image v2 with crypto bytes (encrypted)
+    // 带加密字段的 Protobuf 线格式图片 v2
     #[derive(Clone, PartialEq, prost::Message)]
     struct TestImgSetV2 {
         #[prost(string, tag = "1")]
@@ -693,7 +693,7 @@ fn normalize_message_and_encode_send_message_roundtrip() {
     assert_eq!(req.parent_id, "parent-1");
     assert_eq!(req.thread_id, "root-1");
 
-    // Feed encoded bytes back into normalize_message to verify complete roundtrip!
+    // 将编码后的字节送回 normalize_message 以验证完整往返。
     let raw_msg = im::Message {
         id: "msg-500".to_owned(),
         message_type: req.message_type,
@@ -724,7 +724,7 @@ fn normalize_message_and_encode_send_message_roundtrip() {
     assert!(normalized.content.text.contains("https://example.com"));
     assert!(normalized.content.text.contains("let x = 1;"));
 
-    // Verify Image and File encoding as well.
+    // 同时验证图片与文件消息的编码。
     let img_req = encode_send_message_request(
         "chat-100",
         &SendContent::Image {

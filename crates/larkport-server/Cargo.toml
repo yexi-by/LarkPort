@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Axum HTTP + SSE server with single-key Bearer authentication for LarkPort"
+description = "LarkPort HTTP + SSE API v1 服务端（基于 Axum 与单密钥 Bearer 鉴权）"
 
 [dependencies]
 axum.workspace = true
@@ -28,6 +28,6 @@ uuid.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
 
-# Temporary for skeleton crate; remove once all pre-wired dependencies are used in Wave 2.
+# 临时保留：允许声明但暂未直接使用的预置工作区依赖。
 [lints.cargo]
 unused_dependencies = "allow"

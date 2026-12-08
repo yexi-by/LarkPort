@@ -124,7 +124,7 @@ def make_status_event(seq_id: int, status: str = "auth_required") -> JsonDict:
         "data": {
             "previous_status": "running",
             "status": status,
-            "reason": "session expired",
+            "reason": "会话已过期",
             "action_required": status == "auth_required",
         },
     }

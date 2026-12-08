@@ -1,13 +1,13 @@
-# Rust
+# Rust 构建与临时文件
 /target/
 **/*.rs.bk
 
-# Node / TypeScript (tools/proto-extractor)
+# Node / TypeScript（tools/proto-extractor）
 node_modules/
 dist/
 .pnpm-store/
 
-# Local runtime data & secrets
+# 本地运行时数据与密钥
 /data/
 *.db
 *.db-shm
@@ -18,7 +18,7 @@ dist/
 !.env.example
 *.seq
 
-# OS & Editors
+# 操作系统与编辑器
 .DS_Store
 Thumbs.db
 .idea/

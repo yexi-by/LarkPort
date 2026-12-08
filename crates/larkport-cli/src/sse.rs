@@ -11,7 +11,7 @@ use crate::config_store::write_atomic_file;
 use crate::error::{CliError, CliResult, exit_code};
 use crate::output::{CliIo, print_event_line};
 
-/// A single parsed Server-Sent Event frame.
+/// 单条已解析的 SSE（Server-Sent Events）事件帧。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseFrame {
     pub id: Option<String>,
@@ -20,10 +20,10 @@ pub struct SseFrame {
     pub retry_ms: Option<u64>,
 }
 
-/// Incremental, UTF-8 boundary-safe Server-Sent Events parser.
+/// 增量式、UTF-8 字符边界安全的 SSE 解析器。
 ///
-/// Buffers raw bytes until line endings (`\n` / `\r\n`) so multi-byte UTF-8 characters
-/// split across TCP packets are never corrupted.
+/// 按行缓冲原始字节直至遇到换行符（`\n` / `\r\n`），确保跨 TCP 分包拆分的
+/// 多字节 UTF-8 字符不会被破坏。
 #[derive(Debug, Default)]
 pub struct SseParser {
     line_buf: Vec<u8>,
@@ -40,7 +40,7 @@ impl SseParser {
         Self::default()
     }
 
-    /// Feeds raw bytes from an HTTP chunk and returns all complete frames decoded so far.
+    /// 输入来自 HTTP 分块的原始字节，返回目前已解码出的全部完整事件帧。
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
         let mut frames = Vec::new();
         for &byte in chunk {
@@ -60,7 +60,7 @@ impl SseParser {
         frames
     }
 
-    /// Flushes any trailing line + pending frame at stream EOF.
+    /// 在流结束（EOF）时刷新剩余尾部行与待派发的事件帧。
     pub fn finish(&mut self) -> Option<SseFrame> {
         if !self.line_buf.is_empty() {
             if self.line_buf.last() == Some(&b'\r') {
@@ -85,7 +85,7 @@ impl SseParser {
             return self.dispatch_current();
         }
 
-        // SSE comment line (e.g. `: keepalive`)
+        // SSE 注释行（例如 `: keepalive`）
         if line.starts_with(':') {
             return None;
         }
@@ -137,7 +137,7 @@ impl SseParser {
     }
 }
 
-/// Configurable backoff and stall watchdog timings for `larkport watch`.
+/// `larkport watch` 可配置的重连退避与心跳停滞看门狗参数。
 #[derive(Debug, Clone, Copy)]
 pub struct WatchTiming {
     pub initial_backoff: Duration,
@@ -155,7 +155,7 @@ impl Default for WatchTiming {
     }
 }
 
-/// Options controlling `larkport watch`.
+/// 控制 `larkport watch` 行为的运行选项。
 #[derive(Debug, Clone)]
 pub struct WatchOptions {
     pub account: Option<String>,
@@ -168,7 +168,7 @@ pub struct WatchOptions {
     pub timing: WatchTiming,
 }
 
-/// Loads a persisted `seq_id` cursor from disk if the file exists and is non-empty.
+/// 若磁盘上的游标文件存在且非空，则读取其中持久化的 `seq_id`。
 pub fn load_cursor_file(path: &Path) -> CliResult<Option<u64>> {
     match fs::read_to_string(path) {
         Ok(raw) => {
@@ -178,7 +178,7 @@ pub fn load_cursor_file(path: &Path) -> CliResult<Option<u64>> {
             }
             let seq = trimmed.parse::<u64>().map_err(|err| {
                 CliError::invalid_arg(format!(
-                    "invalid cursor file '{}' (expected integer seq_id): {err}",
+                    "游标文件 '{}' 格式无效（需要整数 seq_id）：{err}",
                     path.display()
                 ))
             })?;
@@ -186,28 +186,27 @@ pub fn load_cursor_file(path: &Path) -> CliResult<Option<u64>> {
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(CliError::invalid_arg(format!(
-            "failed to read cursor file '{}': {err}",
+            "读取游标文件 '{}' 失败：{err}",
             path.display()
         ))),
     }
 }
 
-/// Atomically persists `seq_id` to `cursor_file` via sibling temp file + rename.
+/// 通过同目录临时文件与原子重命名，将 `seq_id` 持久化写入 `cursor_file`。
 pub fn save_cursor_file(path: &Path, seq_id: u64) -> CliResult<()> {
     let payload = format!("{seq_id}\n");
     write_atomic_file(path, payload.as_bytes(), false)
 }
 
-/// Executes the resilient `larkport watch` SSE loop until shutdown or fatal error.
+/// 运行具备容错能力的 `larkport watch` SSE 监听循环，直至收到停机信号或致命错误。
 ///
-/// Reliability guarantees:
-/// - Sends `Authorization: Bearer <token>` and `Last-Event-ID` / `since_seq` on reconnect.
-/// - Exponential backoff (`1s..30s`) on transient network/EOF/5xx errors.
-/// - Heartbeat stall watchdog (`45s` default without SSE data/heartbeat triggers clean reconnect).
-/// - Atomic cursor-file persistence updated after each emitted event.
-/// - Zero duplicate emissions across dropped connections (`seq_id <= last_seq_id` dropped).
-/// - Strict stream separation: only valid NDJSON / event lines go to `stdout`; all reconnect
-///   notices and warnings go strictly to `stderr`.
+/// 可靠性保证：
+/// - 每次请求均携带 `Authorization: Bearer <token>`，断线重连时自动附带 `Last-Event-ID` 与 `since_seq`。
+/// - 遇到临时网络故障、连接 EOF 或 5xx 错误时采用指数退避（默认 `1s..30s`）。
+/// - 内置心跳停滞看门狗（默认连续 `45s` 无任何 SSE 数据或心跳即主动断开并重连）。
+/// - 每成功输出一条事件后原子更新游标文件。
+/// - 跨断线重连零重复输出（`seq_id <= last_seq_id` 的重复事件直接跳过）。
+/// - 严格分离标准流：仅合法 NDJSON / 事件行输出至 `stdout`，所有重连提示与告警均输出至 `stderr`。
 pub async fn run_watch(
     client: &LarkPortClient,
     opts: &WatchOptions,
@@ -254,7 +253,7 @@ pub async fn run_watch(
                     return Err(err);
                 }
                 io.write_stderr_line(&format!(
-                    "[larkport watch] connection failed ({err}); reconnecting in {}ms...",
+                    "[larkport watch] 连接失败（{err}），将在 {}ms 后重连...",
                     backoff.as_millis()
                 ));
                 if wait_backoff_or_shutdown(backoff, &mut shutdown).await {
@@ -280,7 +279,7 @@ pub async fn run_watch(
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     break Some(format!(
-                        "heartbeat stall timeout ({}s without data)",
+                        "心跳停滞超时（连续 {} 秒未收到数据）",
                         opts.timing.stall_timeout.as_secs()
                     ));
                 }
@@ -309,10 +308,10 @@ pub async fn run_watch(
                                     FrameAction::StopCleanly => return Ok(()),
                                 }
                             }
-                            break Some("stream closed by server".to_owned());
+                            break Some("服务端已关闭事件流".to_owned());
                         }
                         Err(err) => {
-                            break Some(format!("stream read error: {err}"));
+                            break Some(format!("事件流读取失败：{err}"));
                         }
                     }
                 }
@@ -324,10 +323,10 @@ pub async fn run_watch(
                 backoff = opts.timing.initial_backoff;
             }
             let cursor_info = last_seq_id
-                .map(|s| format!(" (cursor={s})"))
+                .map(|s| format!("（游标={s}）"))
                 .unwrap_or_default();
             io.write_stderr_line(&format!(
-                "[larkport watch] {reason}{cursor_info}; reconnecting in {}ms...",
+                "[larkport watch] {reason}{cursor_info}，将在 {}ms 后重连...",
                 backoff.as_millis()
             ));
             if wait_backoff_or_shutdown(backoff, &mut shutdown).await {
@@ -353,7 +352,7 @@ fn handle_frame(
         Ok(env) => env,
         Err(err) => {
             io.write_stderr_line(&format!(
-                "[larkport watch] skipping malformed SSE event JSON: {err}"
+                "[larkport watch] 跳过格式错误的 SSE 事件 JSON：{err}"
             ));
             return Ok(FrameAction::Continue);
         }
@@ -434,7 +433,7 @@ mod tests {
         let raw = "id: 42\r\nevent: message.received\r\ndata: {\"msg\":\"你好飞书\"}\r\n\r\n";
         let bytes = raw.as_bytes();
 
-        // Split right in the middle of a multi-byte UTF-8 character (`你` is 3 bytes).
+        // 在多字节 UTF-8 字符中间截断（`你` 占 3 字节）。
         let split_pos = raw.find("你").unwrap() + 1;
         let first = parser.push_bytes(&bytes[..split_pos]);
         assert!(first.is_empty());

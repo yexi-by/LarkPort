@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::endpoints::EndpointOverrides;
 use crate::ticket::is_auth_expired_code;
 
-// Canonical IM Gateway / Frontier command IDs aligned with `proto/generated/cmd_map.json`.
+// 与 `proto/generated/cmd_map.json` 对齐的标准 IM 网关 / Frontier 命令 ID。
 pub const CMD_ACK: i32 = 1;
 pub const CMD_HEARTBEAT: i32 = 4;
 pub const CMD_PUT_MESSAGE: i32 = 5;
@@ -30,7 +30,7 @@ pub const CMD_PUSH_BATCH_COPY_MESSAGES: i32 = 134;
 pub const CMD_PULL_PACKETS_BY_SIDS: i32 = 1001;
 pub const CMD_PUSH_SID: i32 = 6000;
 
-/// Executes a binary Protobuf RPC against `POST {internal_api_origin}/im/gateway/`.
+/// 向 `POST {internal_api_origin}/im/gateway/` 发起二进制 Protobuf RPC 请求。
 pub(crate) async fn call_gateway_packet(
     client: &reqwest::Client,
     endpoints: &EndpointOverrides,
@@ -74,7 +74,7 @@ pub(crate) async fn call_gateway_packet(
     }
 
     let resp = req.send().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("im/gateway cmd={cmd} transport error: {err}"),
+        message: format!("im/gateway cmd={cmd} 网络传输错误：{err}"),
         retryable: true,
     })?;
 
@@ -82,37 +82,37 @@ pub(crate) async fn call_gateway_packet(
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         return Err(LarkPortError::AccountAuthExpired {
             account_id: account_id.to_owned(),
-            reason: format!("im/gateway cmd={cmd} rejected session with HTTP {status}"),
+            reason: format!("im/gateway cmd={cmd} 拒绝当前会话（HTTP {status}）"),
         });
     }
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Err(LarkPortError::RateLimited {
-            message: format!("im/gateway cmd={cmd} rate limited (HTTP 429)"),
+            message: format!("im/gateway cmd={cmd} 触发限流（HTTP 429）"),
             retry_after_ms: Some(3_000),
         });
     }
     if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
         return Err(LarkPortError::Upstream {
-            message: format!("im/gateway cmd={cmd} transient HTTP {status}"),
+            message: format!("im/gateway cmd={cmd} 遇到临时上游异常（HTTP {status}）"),
             retryable: true,
         });
     }
     if !status.is_success() {
         let err_text = resp.text().await.unwrap_or_default();
         return Err(LarkPortError::Upstream {
-            message: format!("im/gateway cmd={cmd} returned HTTP {status}: {err_text}"),
+            message: format!("im/gateway cmd={cmd} 返回异常状态 HTTP {status}：{err_text}"),
             retryable: false,
         });
     }
 
     let body = resp.bytes().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("failed to read im/gateway cmd={cmd} body: {err}"),
+        message: format!("读取 im/gateway cmd={cmd} 响应体失败：{err}"),
         retryable: true,
     })?;
 
     let resp_packet =
         frontier::Packet::decode(body.as_ref()).map_err(|err| LarkPortError::Upstream {
-            message: format!("failed to decode im/gateway cmd={cmd} Packet response: {err}"),
+            message: format!("解码 im/gateway cmd={cmd} Packet 响应失败：{err}"),
             retryable: false,
         })?;
 
@@ -121,17 +121,17 @@ pub(crate) async fn call_gateway_packet(
         if is_auth_expired_code(code) {
             return Err(LarkPortError::AccountAuthExpired {
                 account_id: account_id.to_owned(),
-                reason: format!("im/gateway cmd={cmd} returned auth-expired status={code}"),
+                reason: format!("im/gateway cmd={cmd} 返回登录态失效状态码 status={code}"),
             });
         }
         if matches!(code, 429 | 10014 | 10015) {
             return Err(LarkPortError::RateLimited {
-                message: format!("im/gateway cmd={cmd} returned rate-limit status={code}"),
+                message: format!("im/gateway cmd={cmd} 返回限流状态码 status={code}"),
                 retry_after_ms: Some(3_000),
             });
         }
         return Err(LarkPortError::Upstream {
-            message: format!("im/gateway cmd={cmd} returned packet error status={code}"),
+            message: format!("im/gateway cmd={cmd} 返回数据包错误状态码 status={code}"),
             retryable: (500..600).contains(&code),
         });
     }

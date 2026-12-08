@@ -29,8 +29,8 @@ export interface GenerateBaselineResult {
 }
 
 /**
- * Compile the clean-room baseline schemas and emit verified
- * `cmd_map.json` and `descriptor.bin` into the target output directory.
+ * 编译基线 Schema，并将经过校验的 `cmd_map.json` 与 `descriptor.bin`
+ * 输出到目标目录。
  */
 export async function generateBaselineArtifacts(
   options: GenerateBaselineOptions = {},

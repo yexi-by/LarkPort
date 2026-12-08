@@ -21,7 +21,7 @@ description: >-
 - **先查后发、避免重复**：上下文不明时先调用 `history`；不得对同一意图重复发送；未经明确授权不主动外发消息；注意 `react` 对他人消息会触发飞书已读状态。
 - **多账号切换**：默认使用配置中的 `default_account`；操作指定账号时传 `--account <account_id>`（或设置 `LARKPORT_ACCOUNT`）。
 
-## 2. 主动操作速查（Outbound CLI）
+## 2. 主动操作速查
 
 所有示例均默认启用 `--json`：
 
@@ -142,4 +142,4 @@ larkport download --chat <chat_id> --msg <msg_id> --key <media_key> -o ./attachm
 - **Claude Code / Codex / 自定义命令**：`skills/larkport/examples/generic_watcher.py`：
   - `--agent claude` → `claude -p <prompt>`
   - `--agent codex` → `codex exec <prompt>`
-  - `--agent custom --cmd "<command template>"` → 任意自定义脚本或 Agent 入口。
+  - `--agent custom --cmd "<命令模板>"` → 任意自定义脚本或 Agent 入口。

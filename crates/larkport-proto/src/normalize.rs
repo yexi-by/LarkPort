@@ -7,7 +7,7 @@ use tracing::warn;
 use crate::content::{decode_message_content_with_self, map_chatter_type, map_message_type, timestamp_to_utc};
 use crate::im;
 
-/// Normalizes a raw protobuf [`im::Message`] into a canonical [`NormalizedMessage`].
+/// 将原始 Protobuf [`im::Message`] 规范化为标准 [`NormalizedMessage`]。
 #[must_use]
 pub fn normalize_message(
     raw: &im::Message,
@@ -18,8 +18,8 @@ pub fn normalize_message(
     normalize_message_with_entities(raw, at_me, is_thread_chat, None, None, self_user_id)
 }
 
-/// Normalizes a raw protobuf [`im::Message`] while optionally enriching `chat` and `sender`
-/// from sidecar entity maps included in push/pull responses.
+/// 将原始 Protobuf [`im::Message`] 规范化为标准消息，
+/// 并可选地使用推送或拉取响应附带的实体映射补全 `chat` 与 `sender` 信息。
 #[must_use]
 pub fn normalize_message_with_entities(
     raw: &im::Message,
@@ -37,7 +37,7 @@ pub fn normalize_message_with_entities(
                     msg_id = %raw.id,
                     raw_msg_type = raw.message_type,
                     error = %err,
-                    "failed to decode raw Feishu message content; using fallback summary"
+                    "解码飞书原始消息内容失败，将使用降级摘要"
                 );
                 (
                     map_message_type(raw.message_type),
@@ -130,7 +130,7 @@ pub fn normalize_message_with_entities(
     }
 }
 
-/// Converts a protobuf [`im::Chat`] into a [`ChatDetail`].
+/// 将 Protobuf [`im::Chat`] 转换为 [`ChatDetail`]。
 #[must_use]
 pub fn normalize_chat(raw: &im::Chat) -> ChatDetail {
     let chat_type = match im::ChatType::try_from(raw.chat_type).ok() {
@@ -153,7 +153,7 @@ pub fn normalize_chat(raw: &im::Chat) -> ChatDetail {
     }
 }
 
-/// Converts a protobuf [`im::Chatter`] into a [`ChatterInfo`].
+/// 将 Protobuf [`im::Chatter`] 转换为 [`ChatterInfo`]。
 #[must_use]
 pub fn normalize_chatter(raw: &im::Chatter) -> ChatterInfo {
     ChatterInfo {

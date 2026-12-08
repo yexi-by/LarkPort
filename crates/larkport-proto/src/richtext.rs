@@ -5,7 +5,7 @@ use prost::Message as _;
 
 use crate::im;
 
-/// Result of decoding an [`im::RichText`] tree/flat element graph.
+/// [`im::RichText`] 树形或扁平元素图的解码结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DecodedRichText {
     pub text: String,
@@ -14,14 +14,14 @@ pub struct DecodedRichText {
     pub has_at_all: bool,
 }
 
-/// Decodes a [`im::RichText`] into clean plain text, mentions, and ALL embedded
-/// images/videos/files/stickers (preserving multi-image ordering without dropping any media).
+/// 将 [`im::RichText`] 解码为纯文本、提及列表及全部内嵌图片/视频/文件/表情
+/// （保留多图顺序，不遗漏任何媒体项）。
 #[must_use]
 pub fn decode_rich_text(rich_text: &im::RichText) -> DecodedRichText {
     decode_rich_text_with_self(rich_text, "")
 }
 
-/// Variant of [`decode_rich_text`] that marks `Mention::is_me` when `self_user_id` matches.
+/// [`decode_rich_text`] 的变体，当提及用户匹配 `self_user_id` 时标记 `Mention::is_me`。
 #[must_use]
 pub fn decode_rich_text_with_self(
     rich_text: &im::RichText,
@@ -46,13 +46,13 @@ pub fn decode_rich_text_with_self(
         has_at_all: false,
     };
 
-    // 1. Traverse declared root element_ids in document order.
+    // 1. 按文档顺序遍历声明的根节点 element_ids。
     if !rich_text.element_ids.is_empty() {
         for id in &rich_text.element_ids {
             ctx.visit(id);
         }
     } else {
-        // Fallback when element_ids is empty: visit deterministic sorted keys that are not referenced as children.
+        // 当 element_ids 为空时回退：按确定性排序遍历未被其他节点引用的顶层键。
         let child_set: HashSet<&str> = rich_text
             .elements
             .values()
@@ -73,8 +73,8 @@ pub fn decode_rich_text_with_self(
         }
     }
 
-    // 2. Sweep index arrays (`image_ids`, `media_ids`, `at_ids`, `anchor_ids`, `docs_ids`)
-    //    so flat/unreferenced embedded media or mentions are NEVER dropped.
+    // 2. 扫描索引数组（`image_ids`、`media_ids`、`at_ids`、`anchor_ids`、`docs_ids`），
+    //    确保扁平结构或未挂入树中的内嵌媒体与提及绝不遗漏。
     for id in rich_text
         .image_ids
         .iter()
@@ -88,7 +88,7 @@ pub fn decode_rich_text_with_self(
         }
     }
 
-    // 3. Final sweep over any unvisited elements in `elements` map that hold media/attachments.
+    // 3. 最后兜底扫描 `elements` 映射中尚未访问到的媒体/附件节点。
     let mut remaining: Vec<&String> = rich_text
         .elements
         .keys()
@@ -363,7 +363,7 @@ impl DecodeCtx<'_> {
             | im::RichTextElementTag::RichTextTagI
             | im::RichTextElementTag::RichTextTagU
             | im::RichTextElementTag::RichTextTagUnknown => {
-                // Unknown or inline formatting tags: check typed fallback properties first, then traverse children.
+                // 未知标签或行内样式标签：优先检查强类型兜底属性字段，再递归遍历子节点。
                 if let Some(prop) = &el.image_property {
                     let idx = self.push_attachment(Attachment {
                         index: 0,

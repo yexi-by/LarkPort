@@ -5,20 +5,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::LarkPortError;
 
-/// Supported Feishu / Lark deployment regions.
+/// 支持的飞书 / Lark 部署区域。
 ///
-/// Accounts are bound to a single region at login time; credentials and cookies
-/// must never be shared across regions.
+/// 账号在登录时绑定到单一区域，凭证与 Cookie 严禁跨区域混用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Region {
-    /// Domestic Feishu (`feishu.cn`).
+    /// 中国内地飞书（`feishu.cn`）。
     Feishu,
-    /// International Lark (`larksuite.com`).
+    /// 国际版 Lark（`larksuite.com`）。
     Lark,
 }
 
-/// Complete set of upstream Web / Frontier endpoints for a [`Region`].
+/// 单个 [`Region`] 对应的完整上游 Web / Frontier 端点集合。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegionEndpoints {
     pub root_domain: &'static str,
@@ -32,7 +31,7 @@ pub struct RegionEndpoints {
 }
 
 impl Region {
-    /// Returns all canonical endpoints for this region.
+    /// 返回当前区域对应的全部标准端点。
     #[must_use]
     pub const fn endpoints(self) -> RegionEndpoints {
         match self {
@@ -137,7 +136,7 @@ impl FromStr for Region {
             "feishu" | "cn" => Ok(Self::Feishu),
             "lark" | "intl" => Ok(Self::Lark),
             other => Err(LarkPortError::InvalidArgument(format!(
-                "unsupported region '{other}', expected 'feishu' or 'lark'"
+                "不支持的区域 '{other}'，仅支持 'feishu' 或 'lark'"
             ))),
         }
     }

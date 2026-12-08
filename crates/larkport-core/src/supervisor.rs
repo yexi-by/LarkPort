@@ -19,7 +19,7 @@ const INITIAL_BACKFILL_WINDOW: i64 = 50;
 const BACKFILL_CHUNK_SIZE: i64 = 100;
 const IN_FLIGHT_ECHO_WAIT: Duration = Duration::from_secs(2);
 
-/// Timing knobs for supervisors, backfill, QR polling, and retention tasks.
+/// 监管循环、补拉、扫码轮询与过期清理任务的定时参数。
 #[derive(Debug, Clone, Copy)]
 pub struct CoreTiming {
     pub initial_backoff: Duration,
@@ -45,9 +45,8 @@ impl CoreTiming {
 type InFlightKey = (String, String);
 type InFlightMap = HashMap<InFlightKey, (usize, Arc<Notify>)>;
 
-/// Tracks active in-flight outbound sends per `(account_id, chat_id)` so an inbound
-/// WebSocket self-echo arriving milliseconds before the HTTP send response still
-/// sees the registered `msg_id` fingerprint.
+/// 按 `(account_id, chat_id)` 跟踪在途发信，避免 WebSocket 自回显早于 HTTP 发信响应到达时
+/// 未能匹配已登记的 `msg_id` 指纹。
 #[derive(Clone, Default, Debug)]
 pub(crate) struct InFlightSends {
     active: Arc<Mutex<InFlightMap>>,
@@ -56,7 +55,7 @@ pub(crate) struct InFlightSends {
 impl InFlightSends {
     pub(crate) fn begin(&self, account_id: &str, chat_id: &str) -> InFlightSendGuard {
         let key = (account_id.to_owned(), chat_id.to_owned());
-        let mut guard = self.active.lock().expect("in-flight sends mutex poisoned");
+        let mut guard = self.active.lock().expect("在途发送跟踪互斥锁已损坏");
         let entry = guard
             .entry(key.clone())
             .or_insert_with(|| (0, Arc::new(Notify::new())));
@@ -69,7 +68,7 @@ impl InFlightSends {
 
     pub(crate) async fn wait_if_active(&self, account_id: &str, chat_id: &str) {
         let notify = {
-            let guard = self.active.lock().expect("in-flight sends mutex poisoned");
+            let guard = self.active.lock().expect("在途发送跟踪互斥锁已损坏");
             guard
                 .get(&(account_id.to_owned(), chat_id.to_owned()))
                 .filter(|(count, _)| *count > 0)
@@ -92,7 +91,7 @@ impl Drop for InFlightSendGuard {
             .tracker
             .active
             .lock()
-            .expect("in-flight sends mutex poisoned");
+            .expect("在途发送跟踪互斥锁已损坏");
         if let Some((count, notify)) = guard.get_mut(&self.key) {
             *count = count.saturating_sub(1);
             let notify = Arc::clone(notify);
@@ -105,7 +104,7 @@ impl Drop for InFlightSendGuard {
     }
 }
 
-/// Handle for a running (or stopped/auth-required) per-account supervisor.
+/// 单个账号监管任务的运行句柄（包含运行中、已停止及待重新鉴权状态）。
 pub(crate) struct AccountSupervisorHandle {
     pub(crate) account_id: String,
     pub(crate) region: Region,
@@ -122,18 +121,18 @@ pub(crate) struct AccountSupervisorHandle {
 
 impl AccountSupervisorHandle {
     pub(crate) fn current_status(&self) -> AccountStatus {
-        *self.status.read().expect("status lock poisoned")
+        *self.status.read().expect("账号状态锁已损坏")
     }
 
     pub(crate) fn current_last_error(&self) -> Option<String> {
-        self.last_error.read().expect("last_error lock poisoned").clone()
+        self.last_error.read().expect("最近错误锁已损坏").clone()
     }
 
     pub(crate) fn trigger_backfill(&self) {
         let _ = self.backfill_tx.try_send(());
     }
 
-    /// Signals the supervisor and its backfill task to stop and awaits completion.
+    /// 通知账号监管任务及其补拉任务停止并等待其退出。
     pub(crate) async fn stop(&self, deleting: bool) {
         if deleting {
             self.mark_deleted
@@ -147,7 +146,7 @@ impl AccountSupervisorHandle {
     }
 }
 
-/// Parameters required to spawn a per-account supervisor loop.
+/// 启动单账号监管循环所需的参数。
 pub(crate) struct SupervisorSpawnParams {
     pub(crate) account_id: String,
     pub(crate) region: Region,
@@ -159,7 +158,7 @@ pub(crate) struct SupervisorSpawnParams {
     pub(crate) timing: CoreTiming,
 }
 
-/// Spawns the per-account supervisor loop (WS lifecycle + reconnect backoff + backfill engine).
+/// 启动单账号监管循环（WebSocket 生命周期管理、指数退避重连与消息补拉引擎）。
 pub(crate) fn spawn_account_supervisor(
     params: SupervisorSpawnParams,
 ) -> Arc<AccountSupervisorHandle> {
@@ -232,8 +231,8 @@ impl SupervisorCtx {
         if self.mark_deleted.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        *self.status.write().expect("status lock poisoned") = new_status;
-        *self.last_error.write().expect("last_error lock poisoned") = reason.clone();
+        *self.status.write().expect("账号状态锁已损坏") = new_status;
+        *self.last_error.write().expect("最近错误锁已损坏") = reason.clone();
         if let Err(err) = self
             .store
             .set_account_status_and_emit(
@@ -249,7 +248,7 @@ impl SupervisorCtx {
             warn!(
                 account_id = %self.account_id,
                 error = %err,
-                "failed to persist account status transition"
+                "持久化账号状态变更失败"
             );
         }
     }
@@ -263,13 +262,13 @@ async fn run_supervisor_loop(
     let (auth_expired_tx, mut auth_expired_rx) = watch::channel(false);
     let (backfill_stop_tx, mut backfill_stop_rx) = watch::channel(false);
 
-    // Spawn dedicated backfill task for this account.
+    // 为当前账号启动独立的补拉任务。
     let bf_ctx = ctx.clone();
     let bf_auth_tx = auth_expired_tx.clone();
     let backfill_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(bf_ctx.timing.backfill_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Consume the immediate tick; initial backfill is triggered on WS Running.
+        // 消耗首次立即触发的节拍；初次补拉在 WebSocket 进入 Running 状态时触发。
         interval.tick().await;
 
         loop {
@@ -284,14 +283,14 @@ async fn run_supervisor_loop(
                     if msg.is_none() {
                         break;
                     }
-                    // Coalesce burst triggers.
+                    // 合并短时间内的连续补拉触发信号。
                     while backfill_rx.try_recv().is_ok() {}
                     true
                 }
                 _ = interval.tick() => false,
             };
 
-            let current = *bf_ctx.status.read().expect("status lock poisoned");
+            let current = *bf_ctx.status.read().expect("账号状态锁已损坏");
             if matches!(current, AccountStatus::AuthRequired | AccountStatus::Stopped) {
                 continue;
             }
@@ -305,7 +304,7 @@ async fn run_supervisor_loop(
                         debug!(
                             account_id = %bf_ctx.account_id,
                             ingested,
-                            "backfill cycle ingested gap messages"
+                            "补拉周期已补齐缺失消息"
                         );
                     }
                 }
@@ -313,7 +312,7 @@ async fn run_supervisor_loop(
                     warn!(
                         account_id = %bf_ctx.account_id,
                         error = %err,
-                        "backfill detected expired account auth; halting supervisor"
+                        "补拉检测到账号凭证失效，停止账号监管循环"
                     );
                     bf_ctx
                         .set_status(AccountStatus::AuthRequired, Some(err.to_string()))
@@ -325,7 +324,7 @@ async fn run_supervisor_loop(
                     warn!(
                         account_id = %bf_ctx.account_id,
                         error = %err,
-                        "backfill cycle failed (will retry on next interval)"
+                        "补拉周期失败，将在下一个周期重试"
                     );
                 }
             }
@@ -348,7 +347,7 @@ async fn run_supervisor_loop(
         let keep_err = if attempt == 0 {
             None
         } else {
-            ctx.last_error.read().expect("last_error lock poisoned").clone()
+            ctx.last_error.read().expect("最近错误锁已损坏").clone()
         };
         ctx.set_status(initial_state, keep_err).await;
 
@@ -356,7 +355,7 @@ async fn run_supervisor_loop(
         let (attempt_shutdown_tx, attempt_shutdown_rx) = watch::channel(false);
         let (attempt_done_tx, mut attempt_done_rx) = tokio::sync::oneshot::channel::<()>();
 
-        // Forward either supervisor shutdown or auth-expired signal to this WS attempt.
+        // 将监管关闭信号或凭证失效信号转发给本次 WebSocket 连接尝试。
         let mut fwd_shutdown = shutdown_rx.clone();
         let mut fwd_auth = auth_expired_rx.clone();
         let fwd_tx = attempt_shutdown_tx.clone();
@@ -448,7 +447,7 @@ async fn run_supervisor_loop(
         {
             info!(
                 account_id = %ctx.account_id,
-                "account transitioned to auth_required; stopping retries"
+                "账号已进入 auth_required 状态，停止自动重连"
             );
             break;
         }
@@ -458,7 +457,7 @@ async fn run_supervisor_loop(
                 warn!(
                     account_id = %ctx.account_id,
                     error = %err,
-                    "account auth expired; emitting auth_required and stopping retries"
+                    "账号鉴权已失效，已发送 auth_required 事件并停止重连"
                 );
                 ctx.set_status(AccountStatus::AuthRequired, Some(err.to_string()))
                     .await;
@@ -473,7 +472,7 @@ async fn run_supervisor_loop(
                 account_id = %ctx.account_id,
                 error = %err,
                 backoff_ms = backoff.as_millis() as u64,
-                "account connection error; scheduling reconnect"
+                "账号连接出错，准备按退避时间重连"
             );
             ctx.set_status(AccountStatus::Reconnecting, Some(err.to_string()))
                 .await;
@@ -481,11 +480,11 @@ async fn run_supervisor_loop(
             if became_running.load(std::sync::atomic::Ordering::SeqCst) {
                 backoff = ctx.timing.initial_backoff;
             }
-            let msg = "websocket stream closed unexpectedly".to_owned();
+            let msg = "WebSocket 连接意外关闭".to_owned();
             warn!(
                 account_id = %ctx.account_id,
                 backoff_ms = backoff.as_millis() as u64,
-                "{msg}; scheduling reconnect"
+                "{msg}，准备按退避时间重连"
             );
             ctx.set_status(AccountStatus::Reconnecting, Some(msg))
                 .await;
@@ -535,7 +534,7 @@ async fn handle_inbound_event(
             }
         }
         InboundFeishuEvent::Messages { messages, mode } => {
-            let cur = *consumer_ctx.status.read().expect("status lock poisoned");
+            let cur = *consumer_ctx.status.read().expect("账号状态锁已损坏");
             if matches!(cur, AccountStatus::Connecting | AccountStatus::Reconnecting) {
                 consumer_ctx.set_status(AccountStatus::Running, None).await;
                 consumer_running.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -557,7 +556,7 @@ async fn handle_inbound_event(
                     warn!(
                         account_id = %consumer_ctx.account_id,
                         error = %err,
-                        "failed to ingest inbound message"
+                        "入站消息落库失败"
                     );
                 }
             }
@@ -585,14 +584,14 @@ async fn handle_inbound_event(
                 warn!(
                     account_id = %consumer_ctx.account_id,
                     error = %err,
-                    "failed to persist message.recalled event"
+                    "持久化 message.recalled 事件失败"
                 );
             }
         }
     }
 }
 
-/// Runs one read-only backfill gap-fill sweep for an account.
+/// 为指定账号执行一轮只读补拉扫缺。
 async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
     let mut recent_chats = ctx
         .client
@@ -602,7 +601,7 @@ async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
         return Ok(0);
     }
 
-    // If any recent chat omitted `last_position`, try enriching via `pull_chats_by_ids`.
+    // 若有最近会话未返回 `last_position`，尝试通过 `pull_chats_by_ids` 补全。
     let zero_pos_ids: Vec<String> = recent_chats
         .iter()
         .filter(|c| c.last_position <= 0)
@@ -693,8 +692,8 @@ async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
     Ok(total_ingested)
 }
 
-/// Enriches a message (sender chatter info, chat metadata, mentions, thread scope/anchor)
-/// without performing anti-loop check or emitting an event (used for history/on-demand archive).
+/// 补全消息元数据（发送者信息、会话元数据、@提及与话题范围/锚点），
+/// 不执行防自环校验，也不发送事件（供历史消息拉取与按需归档使用）。
 pub(crate) async fn enrich_message_metadata(
     store: &Store,
     client: &dyn FeishuAccountClient,
@@ -702,7 +701,7 @@ pub(crate) async fn enrich_message_metadata(
     self_user_id: &str,
     mut msg: NormalizedMessage,
 ) -> NormalizedMessage {
-    // 1. Self & mention flags
+    // 1. 自身发送与 @我 标记
     if !self_user_id.is_empty() && msg.sender.user_id == self_user_id {
         msg.sender.is_self = true;
     }
@@ -713,7 +712,7 @@ pub(crate) async fn enrich_message_metadata(
         }
     }
 
-    // 2. Sender enrichment (`chatters` cache -> upstream `pull_chatters_by_ids` fallback)
+    // 2. 发送者信息补全（优先查 `chatters` 缓存，未命中或过期时回源 `pull_chatters_by_ids`）
     if !msg.sender.user_id.is_empty() {
         let now_ms = Utc::now().timestamp_millis();
         let cached = store
@@ -758,7 +757,7 @@ pub(crate) async fn enrich_message_metadata(
         }
     }
 
-    // 3. Chat metadata enrichment (`chats` cache -> upstream `pull_chats_by_ids` fallback)
+    // 3. 会话元数据补全（优先查 `chats` 缓存，信息不完整时回源 `pull_chats_by_ids`）
     if !msg.chat.chat_id.is_empty() {
         let cached = store
             .get_chat(Some(account_id), &msg.chat.chat_id)
@@ -808,13 +807,13 @@ pub(crate) async fn enrich_message_metadata(
         }
     }
 
-    // 4. Thread scope & reply_anchor normalization
+    // 4. 话题范围与 reply_anchor 规范化
     normalize_thread_info(&mut msg);
 
     msg
 }
 
-/// Full inbound pipeline: enrich sender & chat + thread anchor + anti-loop check + atomic persist & broadcast.
+/// 完整入站流水线：补全发送者与会话信息 + 话题锚点 + 防自环校验 + 原子落库与广播。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn enrich_and_ingest_message(
     store: &Store,
@@ -828,7 +827,7 @@ pub(crate) async fn enrich_and_ingest_message(
 ) -> Result<Option<Arc<larkport_types::EventEnvelope>>> {
     let mut msg = enrich_message_metadata(store, client, account_id, self_user_id, msg).await;
 
-    // Anti-loop check against `outbound_fingerprints` (with in-flight send coordination).
+    // 对照 `outbound_fingerprints` 执行防自环校验（配合在途发信同步等待）。
     if !msg.flags.sent_by_larkport {
         let mut matched = store
             .has_outbound_fingerprint(account_id, &msg.msg_id)
@@ -851,7 +850,7 @@ pub(crate) async fn enrich_and_ingest_message(
         .await
 }
 
-/// Normalizes `ThreadScope` and `reply_anchor` consistently across normal groups and topic groups.
+/// 统一规范化普通群与话题群中的 `ThreadScope` 与 `reply_anchor`。
 pub(crate) fn normalize_thread_info(msg: &mut NormalizedMessage) {
     let root_id = msg
         .thread

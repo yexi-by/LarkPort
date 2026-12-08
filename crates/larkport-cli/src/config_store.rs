@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::error::{CliError, CliResult};
 
-/// Optional environment variable overriding the CLI `config.toml` file path.
+/// 用于覆盖 CLI `config.toml` 文件路径的可选环境变量名。
 pub const ENV_LARKPORT_CONFIG: &str = "LARKPORT_CONFIG";
 
 const DEFAULT_PROFILE_NAME: &str = "default";
@@ -17,18 +17,18 @@ const DEFAULT_TIMEOUT_SEC: u64 = 30;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Resolves the platform-standard path to `config.toml`:
-/// `<dirs::config_dir()>/larkport/config.toml`.
+/// 解析当前操作系统下的默认 `config.toml` 路径：
+/// `<dirs::config_dir()>/larkport/config.toml`。
 pub fn default_config_path() -> CliResult<PathBuf> {
     let base = dirs::config_dir().ok_or_else(|| {
         CliError::invalid_arg(
-            "unable to determine platform config directory; pass --cli-config or set LARKPORT_CONFIG",
+            "无法确定系统配置目录，请传入 --cli-config 或设置环境变量 LARKPORT_CONFIG",
         )
     })?;
     Ok(base.join("larkport").join("config.toml"))
 }
 
-/// Resolves the effective `config.toml` path from explicit flag, env lookup, or platform default.
+/// 按显式参数、环境变量、系统默认路径的顺序解析生效的 `config.toml` 路径。
 pub fn resolve_config_path<F>(explicit: Option<&Path>, env_get: F) -> CliResult<PathBuf>
 where
     F: Fn(&str) -> Option<String>,
@@ -45,9 +45,8 @@ where
     default_config_path()
 }
 
-/// Resolves an optional `config.toml` path, returning `None` when neither an explicit flag nor
-/// `LARKPORT_CONFIG` is set and the platform config directory is unavailable (e.g. stripped-env
-/// container healthchecks without `HOME`).
+/// 解析可选的 `config.toml` 路径；若未传入显式参数与 `LARKPORT_CONFIG`，
+/// 且系统配置目录不可用（例如未设置 `HOME` 的容器健康检查环境），则返回 `None`。
 #[must_use]
 pub fn resolve_optional_config_path<F>(explicit: Option<&Path>, env_get: F) -> Option<PathBuf>
 where
@@ -65,14 +64,14 @@ where
     default_config_path().ok()
 }
 
-/// Atomically writes `contents` to `target` using a sibling temporary file and rename.
+/// 通过同目录临时文件与原子重命名，将 `contents` 安全写入 `target`。
 pub fn write_atomic_file(target: &Path, contents: &[u8], restrict_permissions: bool) -> CliResult<()> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|err| {
             CliError::invalid_arg(format!(
-                "failed to create directory '{}': {err}",
+                "创建目录 '{}' 失败：{err}",
                 parent.display()
             ))
         })?;
@@ -106,7 +105,7 @@ pub fn write_atomic_file(target: &Path, contents: &[u8], restrict_permissions: b
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(CliError::invalid_arg(format!(
-            "failed to write temporary file '{}': {err}",
+            "写入临时文件 '{}' 失败：{err}",
             tmp_path.display()
         )));
     }
@@ -114,7 +113,7 @@ pub fn write_atomic_file(target: &Path, contents: &[u8], restrict_permissions: b
     if let Err(err) = fs::rename(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(CliError::invalid_arg(format!(
-            "failed to persist '{}': {err}",
+            "持久化文件 '{}' 失败：{err}",
             target.display()
         )));
     }
@@ -122,18 +121,18 @@ pub fn write_atomic_file(target: &Path, contents: &[u8], restrict_permissions: b
     Ok(())
 }
 
-/// Loads [`CliConfig`] from disk, returning an empty default config if missing.
+/// 从磁盘加载 [`CliConfig`]；若文件不存在则返回空的默认配置。
 pub fn load_cli_config(path: &Path) -> CliResult<CliConfig> {
     CliConfig::from_file_or_default(path).map_err(CliError::from)
 }
 
-/// Saves [`CliConfig`] atomically with restricted file permissions on Unix.
+/// 原子保存 [`CliConfig`]，并在 Unix 平台上限制为仅当前用户可读写（`0600`）。
 pub fn save_cli_config(path: &Path, cfg: &CliConfig) -> CliResult<()> {
     let serialized = cfg.to_toml_string().map_err(CliError::from)?;
     write_atomic_file(path, serialized.as_bytes(), true)
 }
 
-/// Redacts a secret API token for display unless `--reveal` is explicitly requested.
+/// 对敏感 API 令牌进行脱敏展示，除非显式传入 `--reveal`。
 #[must_use]
 pub fn redact_token(token: &str) -> String {
     let trimmed = token.trim();
@@ -150,7 +149,7 @@ pub fn redact_token(token: &str) -> String {
     }
 }
 
-/// Redacted view of a [`CliProfile`] for `larkport config show` / `set` / `init`.
+/// 用于 `larkport config show` / `set` / `init` 输出的 [`CliProfile`] 脱敏视图。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProfileView {
     pub url: String,
@@ -179,7 +178,7 @@ impl ProfileView {
     }
 }
 
-/// Structured output for `larkport config show`.
+/// `larkport config show` 的结构化输出。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigShowOutput {
     pub config_path: String,
@@ -188,7 +187,7 @@ pub struct ConfigShowOutput {
     pub profiles: BTreeMap<String, ProfileView>,
 }
 
-/// Structured output for `larkport config init` / `set`.
+/// `larkport config init` 与 `config set` 的结构化输出。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigMutationOutput {
     pub config_path: String,
@@ -197,14 +196,14 @@ pub struct ConfigMutationOutput {
     pub settings: ProfileView,
 }
 
-/// Structured output for `larkport config use`.
+/// `larkport config use` 的结构化输出。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigUseOutput {
     pub config_path: String,
     pub default_profile: String,
 }
 
-/// Parameters for `config init` and `config set`.
+/// `config init` 与 `config set` 的更新参数。
 #[derive(Debug, Clone, Default)]
 pub struct ConfigUpdateParams {
     pub profile: Option<String>,
@@ -216,11 +215,11 @@ pub struct ConfigUpdateParams {
     pub force: bool,
 }
 
-/// Initializes a new CLI config file.
+/// 初始化一个新的 CLI 配置文件。
 pub fn config_init(path: &Path, params: ConfigUpdateParams) -> CliResult<ConfigMutationOutput> {
     if path.exists() && !params.force {
         return Err(CliError::invalid_arg(format!(
-            "config file '{}' already exists; pass --force to overwrite or use 'larkport config set'",
+            "配置文件 '{}' 已存在；请传入 --force 覆盖，或改用 'larkport config set'",
             path.display()
         )));
     }
@@ -254,7 +253,7 @@ pub fn config_init(path: &Path, params: ConfigUpdateParams) -> CliResult<ConfigM
         .map(str::to_owned);
     let timeout_sec = params.timeout_sec.unwrap_or(DEFAULT_TIMEOUT_SEC);
     if timeout_sec == 0 {
-        return Err(CliError::invalid_arg("--timeout must be greater than 0"));
+        return Err(CliError::invalid_arg("--timeout 必须大于 0"));
     }
 
     let profile = CliProfile {
@@ -279,7 +278,7 @@ pub fn config_init(path: &Path, params: ConfigUpdateParams) -> CliResult<ConfigM
     })
 }
 
-/// Updates (or creates) a profile in `config.toml`.
+/// 更新（或创建）`config.toml` 中的指定配置方案。
 pub fn config_set<F>(
     path: &Path,
     params: ConfigUpdateParams,
@@ -318,14 +317,14 @@ where
     if let Some(url) = params.url {
         let normalized = url.trim().trim_end_matches('/').to_owned();
         if normalized.is_empty() {
-            return Err(CliError::invalid_arg("--url must not be empty"));
+            return Err(CliError::invalid_arg("--url 不能为空"));
         }
         profile.url = normalized;
     }
     if let Some(token) = params.token {
         let normalized = token.trim().to_owned();
         if normalized.is_empty() {
-            return Err(CliError::invalid_arg("--token must not be empty"));
+            return Err(CliError::invalid_arg("--token 不能为空"));
         }
         profile.token = normalized;
     }
@@ -339,7 +338,7 @@ where
     }
     if let Some(timeout) = params.timeout_sec {
         if timeout == 0 {
-            return Err(CliError::invalid_arg("--timeout must be greater than 0"));
+            return Err(CliError::invalid_arg("--timeout 必须大于 0"));
         }
         profile.timeout_sec = timeout;
     }
@@ -359,17 +358,17 @@ where
     })
 }
 
-/// Switches the active `default_profile` in `config.toml`.
+/// 切换 `config.toml` 中当前生效的 `default_profile`。
 pub fn config_use(path: &Path, profile_name: &str) -> CliResult<ConfigUseOutput> {
     let trimmed = profile_name.trim();
     if trimmed.is_empty() {
-        return Err(CliError::invalid_arg("profile name must not be empty"));
+        return Err(CliError::invalid_arg("配置方案名称不能为空"));
     }
 
     let mut cfg = load_cli_config(path)?;
     if !cfg.profiles.contains_key(trimmed) {
         return Err(CliError::invalid_arg(format!(
-            "profile '{trimmed}' does not exist in '{}'",
+            "配置方案 '{trimmed}' 在 '{}' 中不存在",
             path.display()
         )));
     }
@@ -383,7 +382,7 @@ pub fn config_use(path: &Path, profile_name: &str) -> CliResult<ConfigUseOutput>
     })
 }
 
-/// Builds a redacted (or revealed) view of the CLI configuration.
+/// 构建 CLI 配置的脱敏（或明文）展示视图。
 pub fn config_show(
     path: &Path,
     profile_filter: Option<&str>,
@@ -396,7 +395,7 @@ pub fn config_show(
     if let Some(name) = profile_filter.map(str::trim).filter(|s| !s.is_empty()) {
         let profile = cfg.profiles.get(name).ok_or_else(|| {
             CliError::invalid_arg(format!(
-                "profile '{name}' not found in '{}'",
+                "在 '{}' 中未找到配置方案 '{name}'",
                 path.display()
             ))
         })?;
@@ -415,8 +414,8 @@ pub fn config_show(
     })
 }
 
-/// Resolves effective connection settings with precedence:
-/// CLI flags > env vars (`LARKPORT_PROFILE`, `LARKPORT_URL`, `LARKPORT_TOKEN`, `LARKPORT_ACCOUNT`) > active profile.
+/// 按优先级解析最终生效的连接参数：
+/// 命令行参数 > 环境变量（`LARKPORT_PROFILE`、`LARKPORT_URL`、`LARKPORT_TOKEN`、`LARKPORT_ACCOUNT`）> 当前配置方案。
 pub fn resolve_connection<F>(
     config_path: &Path,
     overrides: &CliOverrides,
@@ -429,8 +428,8 @@ where
     resolve_connection_optional(Some(config_path), overrides, require_token, env_get)
 }
 
-/// Variant of [`resolve_connection`] that tolerates an unavailable platform config directory
-/// (`config_path == None`) when connection settings are supplied via CLI flags or env vars.
+/// [`resolve_connection`] 的宽容变体：当连接参数已通过命令行或环境变量提供时，
+/// 允许系统配置目录不可用（`config_path == None`）。
 pub fn resolve_connection_optional<F>(
     config_path: Option<&Path>,
     overrides: &CliOverrides,
@@ -448,14 +447,14 @@ where
 
     if require_token && resolved.token.trim().is_empty() {
         return Err(CliError::invalid_arg(
-            "missing API token: pass --token, set LARKPORT_TOKEN, or run 'larkport config set --token <token>'",
+            "缺少 API 令牌：请传入 --token、设置环境变量 LARKPORT_TOKEN，或执行 'larkport config set --token <token>'",
         ));
     }
 
     Ok(resolved)
 }
 
-/// Resolves the target `account_id` for commands that require one in the API path/body.
+/// 为接口路径或请求体需要明确账号的命令解析目标 `account_id`。
 #[must_use]
 pub fn resolve_account_or_default(resolved: &ResolvedCliProfile) -> String {
     resolved
@@ -478,7 +477,7 @@ mod tests {
             ..CliOverrides::default()
         };
         let resolved = resolve_connection_optional(None, &overrides, false, |_| None)
-            .expect("health with explicit --url must work without config dir");
+            .expect("在无配置目录时，显式传入 --url 执行 health 也应成功");
         assert_eq!(resolved.url, "http://127.0.0.1:8787");
         assert!(resolved.token.is_empty());
     }
@@ -491,7 +490,7 @@ mod tests {
             larkport_types::ENV_LARKPORT_TOKEN => Some("lp_secret".to_owned()),
             _ => None,
         })
-        .expect("env-only invocation must work without config dir");
+        .expect("在无配置目录时，仅依赖环境变量调用也应成功");
         assert_eq!(resolved.url, "http://127.0.0.1:8787");
         assert_eq!(resolved.token, "lp_secret");
     }

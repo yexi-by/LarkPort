@@ -30,13 +30,13 @@ use crate::gateway::{
 };
 use crate::ticket::fetch_frontier_ticket;
 
-/// Frontier handshake access-key salt documented in Feishu Web protocol.
+/// 飞书 Web 协议中定义的 Frontier 握手 `access_key` 盐值。
 pub const FRONTIER_ACCESS_KEY_SALT: &str = "f8a69f1719916z";
-/// Default Frontier WebSocket keepalive heartbeat interval (30 seconds).
+/// Frontier WebSocket 默认保活心跳间隔（30 秒）。
 pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Computes the Frontier WebSocket `access_key` as lowercase hex
-/// `MD5("2" + app_key + device_id + "f8a69f1719916z")`.
+/// 计算 Frontier WebSocket `access_key`，结果为小写十六进制
+/// `MD5("2" + app_key + device_id + "f8a69f1719916z")`。
 #[must_use]
 pub fn compute_frontier_access_key(app_key: &str, device_id: &str) -> String {
     let mut hasher = Md5::new();
@@ -47,8 +47,8 @@ pub fn compute_frontier_access_key(app_key: &str, device_id: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Builds the full Frontier WebSocket connection URL including `access_key`, `ticket`,
-/// `device_id`, `aid`, and `accept_encoding=gzip`.
+/// 构造包含 `access_key`、`ticket`、`device_id`、`aid` 与 `accept_encoding=gzip`
+/// 的完整 Frontier WebSocket 连接 URL。
 pub fn build_frontier_ws_url(
     base_ws_url: &str,
     ticket: &str,
@@ -57,7 +57,7 @@ pub fn build_frontier_ws_url(
     tea_app_id: &str,
 ) -> Result<Url> {
     let mut url = Url::parse(base_ws_url).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("invalid Frontier WS URL '{base_ws_url}': {err}"))
+        LarkPortError::InvalidArgument(format!("Frontier WebSocket URL '{base_ws_url}' 无效：{err}"))
     })?;
     let access_key = compute_frontier_access_key(app_key, device_id);
     url.query_pairs_mut()
@@ -74,7 +74,7 @@ pub fn build_frontier_ws_url(
     Ok(url)
 }
 
-/// Shared configuration & transport context for a Frontier WebSocket session.
+/// Frontier WebSocket 会话共享的配置与传输上下文。
 pub(crate) struct FrontierSessionContext<'a> {
     pub http_no_redirect: &'a reqwest::Client,
     pub http_gateway: &'a reqwest::Client,
@@ -84,13 +84,12 @@ pub(crate) struct FrontierSessionContext<'a> {
     pub heartbeat_interval: Duration,
 }
 
-/// Runs a single Frontier WebSocket session lifecycle:
-/// 1. Probes `frontier_ticket` (propagating `AccountAuthExpired` immediately).
-/// 2. Connects to Frontier WS with `access_key` + isolated account cookies.
-/// 3. Sends periodic `cmd=4` heartbeats, immediately replies `cmd=1` ACKs for frames with `sid`,
-///    and dispatches `cmd=6`, `cmd=6000` (pull packets by SIDs), and `cmd=134` (pull missing batch
-///    copy message IDs).
-/// 4. Exits cleanly when `shutdown` transitions to `true`.
+/// 运行单次 Frontier WebSocket 会话生命周期：
+/// 1. 探测 `frontier_ticket`（若命中 `AccountAuthExpired` 则立即上报并返回）。
+/// 2. 携带 `access_key` 与账号隔离 Cookie 建立 Frontier WebSocket 连接。
+/// 3. 定时发送 `cmd=4` 心跳，对含 `sid` 的下行帧立即回复 `cmd=1` ACK，
+///    并分发 `cmd=6`、`cmd=6000`（按 SID 补拉数据包）与 `cmd=134`（按消息 ID 补拉缺失消息）。
+/// 4. 当 `shutdown` 变为 `true` 时平滑退出。
 pub(crate) async fn run_frontier_session(
     ctx: &FrontierSessionContext<'_>,
     inbound_tx: mpsc::Sender<InboundFeishuEvent>,
@@ -100,7 +99,7 @@ pub(crate) async fn run_frontier_session(
         return Ok(());
     }
 
-    // Step 1: Probe `frontier_ticket` to distinguish real session expiration from transient errors.
+    // 步骤 1：探测 `frontier_ticket`，准确区分真实会话失效与瞬时网络异常。
     let ticket_info = match fetch_frontier_ticket(
         ctx.http_no_redirect,
         &ctx.endpoints.frontier_ticket_url,
@@ -150,7 +149,7 @@ pub(crate) async fn run_frontier_session(
     )?;
 
     let mut ws_req = ws_url.as_str().into_client_request().map_err(|err| {
-        LarkPortError::Internal(format!("failed to construct Frontier WS request: {err}"))
+        LarkPortError::Internal(format!("构造 Frontier WebSocket 请求失败：{err}"))
     })?;
     if let Ok(val) = HeaderValue::from_str(&ctx.credentials.cookie_header()) {
         ws_req.headers_mut().insert("cookie", val);
@@ -166,7 +165,7 @@ pub(crate) async fn run_frontier_session(
         tokio_tungstenite::connect_async(ws_req)
             .await
             .map_err(|err| LarkPortError::Upstream {
-                message: format!("Frontier WS connect failed: {err}"),
+                message: format!("Frontier WebSocket 连接失败：{err}"),
                 retryable: true,
             })?;
 
@@ -180,7 +179,7 @@ pub(crate) async fn run_frontier_session(
     let (mut ws_sink, mut ws_rx) = ws_stream.split();
     let mut hb_ticker = tokio::time::interval(ctx.heartbeat_interval);
     hb_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Consume the immediate first tick so first heartbeat fires after `heartbeat_interval`.
+    // 先消费立即触发的首个 tick，使首次心跳在经过 `heartbeat_interval` 后再发送。
     hb_ticker.tick().await;
 
     loop {
@@ -190,7 +189,7 @@ pub(crate) async fn run_frontier_session(
                     let _ = ws_sink.send(WsMessage::Close(None)).await;
                     let _ = inbound_tx.send(InboundFeishuEvent::StatusChanged {
                         status: AccountStatus::Stopped,
-                        reason: Some("shutdown requested".to_owned()),
+                        reason: Some("已收到停止指令".to_owned()),
                     }).await;
                     return Ok(());
                 }
@@ -201,7 +200,7 @@ pub(crate) async fn run_frontier_session(
                     .send(WsMessage::Binary(Bytes::from(hb)))
                     .await
                     .map_err(|err| LarkPortError::Upstream {
-                        message: format!("Frontier WS heartbeat send failed: {err}"),
+                        message: format!("发送 Frontier WebSocket 心跳帧失败：{err}"),
                         retryable: true,
                     })?;
             }
@@ -211,13 +210,13 @@ pub(crate) async fn run_frontier_session(
                         return Ok(());
                     }
                     return Err(LarkPortError::Upstream {
-                        message: "Frontier WS stream closed by peer".to_owned(),
+                        message: "Frontier WebSocket 连接被对端关闭".to_owned(),
                         retryable: true,
                     });
                 };
 
                 let ws_msg = frame_res.map_err(|err| LarkPortError::Upstream {
-                    message: format!("Frontier WS read error: {err}"),
+                    message: format!("读取 Frontier WebSocket 数据失败：{err}"),
                     retryable: true,
                 })?;
 
@@ -225,7 +224,7 @@ pub(crate) async fn run_frontier_session(
                     WsMessage::Ping(data) => {
                         ws_sink.send(WsMessage::Pong(data)).await.map_err(|err| {
                             LarkPortError::Upstream {
-                                message: format!("Frontier WS pong failed: {err}"),
+                                message: format!("发送 Frontier WebSocket Pong 失败：{err}"),
                                 retryable: true,
                             }
                         })?;
@@ -236,7 +235,7 @@ pub(crate) async fn run_frontier_session(
                             return Ok(());
                         }
                         return Err(LarkPortError::Upstream {
-                            message: "Frontier WS received close frame".to_owned(),
+                            message: "Frontier WebSocket 收到关闭帧".to_owned(),
                             retryable: true,
                         });
                     }
@@ -283,7 +282,7 @@ where
     let unwrapped = match unwrap_ws_frame(raw) {
         Ok(u) => u,
         Err(err) => {
-            warn!(account_id, error = %err, "ignoring undecodable Frontier WS frame");
+            warn!(account_id, error = %err, "忽略无法解码的 Frontier WebSocket 帧");
             return Ok(());
         }
     };
@@ -291,11 +290,11 @@ where
     match unwrapped {
         UnwrappedWsFrame::Empty { .. } => Ok(()),
         UnwrappedWsFrame::JsonControl { payload, .. } => {
-            debug!(account_id, control = %payload, "received Frontier JSON control frame");
+            debug!(account_id, control = %payload, "收到 Frontier JSON 控制帧");
             Ok(())
         }
         UnwrappedWsFrame::Packet { packet, .. } => {
-            // Instant cmd=1 ACK for every downstream frame carrying a non-empty `sid`.
+            // 对每条携带非空 `sid` 的下行数据帧立即回复 `cmd=1` ACK。
             if !packet.sid.trim().is_empty()
                 && packet.cmd != CMD_ACK
                 && packet.cmd != CMD_HEARTBEAT
@@ -305,7 +304,7 @@ where
                     .send(WsMessage::Binary(Bytes::from(ack)))
                     .await
                     .map_err(|err| LarkPortError::Upstream {
-                        message: format!("Frontier WS ACK send failed: {err}"),
+                        message: format!("发送 Frontier WebSocket ACK 帧失败：{err}"),
                         retryable: true,
                     })?;
             }
@@ -344,7 +343,7 @@ fn dispatch_packet<'a>(
                 let push = match decode_push_messages(&packet.payload) {
                     Ok(p) => p,
                     Err(err) => {
-                        warn!(account_id, error = %err, "failed to decode cmd=6 PushMessagesRequest");
+                        warn!(account_id, error = %err, "解码 cmd=6 PushMessagesRequest 失败");
                         return Ok(());
                     }
                 };
@@ -369,7 +368,7 @@ fn dispatch_packet<'a>(
                 .await?;
                 let pulled = im::PullPacketsBySidsResponse::decode(resp_pkt.payload.as_slice())
                     .map_err(|err| LarkPortError::Upstream {
-                        message: format!("failed to decode PullPacketsBySidsResponse: {err}"),
+                        message: format!("解码 PullPacketsBySidsResponse 失败：{err}"),
                         retryable: false,
                     })?;
                 for inner in &pulled.packets {
@@ -393,7 +392,7 @@ fn dispatch_packet<'a>(
                         warn!(
                             account_id,
                             error = %err,
-                            "failed to decode cmd=134 PushMessageForwardRequest"
+                            "解码 cmd=134 PushMessageForwardRequest 失败"
                         );
                         return Ok(());
                     }
@@ -438,7 +437,7 @@ fn dispatch_packet<'a>(
                     .await?;
                     let resp = im::PullMessagesByIdsResponse::decode(resp_pkt.payload.as_slice())
                         .map_err(|err| LarkPortError::Upstream {
-                            message: format!("failed to decode PullMessagesByIdsResponse: {err}"),
+                            message: format!("解码 PullMessagesByIdsResponse 失败：{err}"),
                             retryable: false,
                         })?;
                     for raw_msg in resp.messages.values() {
@@ -469,7 +468,7 @@ fn dispatch_packet<'a>(
                 Ok(())
             }
             other => {
-                debug!(account_id, cmd = other, "ignoring unhandled Frontier WS command");
+                debug!(account_id, cmd = other, "忽略未处理的 Frontier WebSocket 命令");
                 Ok(())
             }
         }

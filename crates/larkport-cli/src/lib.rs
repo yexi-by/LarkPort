@@ -18,18 +18,18 @@ use crate::commands::{CliContext, execute};
 use crate::error::{CliError, exit_code};
 use crate::output::CliIo;
 
-/// Runs the LarkPort CLI using process arguments, environment variables, and stdio.
+/// 使用当前进程参数、环境变量和标准输入输出运行 LarkPort CLI。
 ///
-/// Returns the standardized process exit code (`0`, `1`, `2`, `3`, `4`, or `5`).
+/// 返回标准化进程退出码（`0`、`1`、`2`、`3`、`4` 或 `5`）。
 pub async fn run_from_env() -> i32 {
     let mut io = CliIo::stdio();
     let ctx = CliContext::from_process_env();
     run_with_args(std::env::args_os(), &mut io, &ctx).await
 }
 
-/// Runs the LarkPort CLI with explicit argument vector, injectable I/O, and context.
+/// 使用显式参数列表、可注入 I/O 与运行上下文运行 LarkPort CLI。
 ///
-/// Guarantees strict `--json` stream separation and returns the canonical exit code.
+/// 严格保证 `--json` 模式下的标准输出与标准错误分离，并返回规范退出码。
 pub async fn run_with_args<I, T>(args: I, io: &mut CliIo, ctx: &CliContext) -> i32
 where
     I: IntoIterator<Item = T>,

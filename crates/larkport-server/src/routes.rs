@@ -23,10 +23,10 @@ use crate::error::{ApiJson, ApiPath, ApiQuery, ApiResult, AppError, map_multipar
 static X_LARKPORT_LATEST_SEQ_ID: HeaderName = HeaderName::from_static("x-larkport-latest-seq-id");
 
 // ---------------------------------------------------------------------------
-// A. Health & Status
+// A. 健康检查与系统状态
 // ---------------------------------------------------------------------------
 
-/// `GET /api/v1/health` (public, no authentication required).
+/// `GET /api/v1/health`（公开接口，无需鉴权）。
 pub(crate) async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         ok: true,
@@ -41,7 +41,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> ApiResult<Json<Stat
 }
 
 // ---------------------------------------------------------------------------
-// B. Account Management & Remote QR Login
+// B. 账号管理与远程扫码登录
 // ---------------------------------------------------------------------------
 
 /// `GET /api/v1/accounts`.
@@ -108,7 +108,7 @@ pub(crate) async fn delete_account(
 }
 
 // ---------------------------------------------------------------------------
-// C. Historical Event Replay (JSON & NDJSON)
+// C. 历史事件回放（JSON 与 NDJSON）
 // ---------------------------------------------------------------------------
 
 /// `GET /api/v1/events/replay`.
@@ -126,7 +126,7 @@ pub(crate) async fn replay_events(
             for event in &resp.events {
                 let line = serde_json::to_string(event).map_err(|err| {
                     AppError::new(LarkPortError::Internal(format!(
-                        "failed to serialize replay event: {err}"
+                        "序列化回放事件失败: {err}"
                     )))
                 })?;
                 body.push_str(&line);
@@ -149,7 +149,7 @@ pub(crate) async fn replay_events(
 }
 
 // ---------------------------------------------------------------------------
-// D. Chats, History, Single Message Lookup, Search & P2P
+// D. 会话、历史消息、单条消息查询、搜索与单聊
 // ---------------------------------------------------------------------------
 
 /// `GET /api/v1/chats`.
@@ -204,7 +204,7 @@ pub(crate) async fn search(
 ) -> ApiResult<Json<SearchResponse>> {
     if query.q.trim().is_empty() {
         return Err(AppError::new(LarkPortError::InvalidArgument(
-            "search query parameter 'q' must not be empty".to_owned(),
+            "搜索查询参数 'q' 不能为空".to_owned(),
         )));
     }
     let resp = state.engine.search(query).await?;
@@ -221,7 +221,7 @@ pub(crate) async fn create_p2p(
 }
 
 // ---------------------------------------------------------------------------
-// E. Outbound Message Actions
+// E. 出站消息操作
 // ---------------------------------------------------------------------------
 
 /// `POST /api/v1/messages/send`.
@@ -244,7 +244,7 @@ fn extract_idempotency_key(headers: &HeaderMap) -> ApiResult<Option<String>> {
     };
     let text = raw.to_str().map_err(|_| {
         AppError::new(LarkPortError::InvalidArgument(
-            "Idempotency-Key header must be valid UTF-8".to_owned(),
+            "Idempotency-Key 请求头必须是有效的 UTF-8 编码".to_owned(),
         ))
     })?;
     let trimmed = text.trim();
@@ -308,7 +308,7 @@ pub(crate) async fn mark_read(
 }
 
 // ---------------------------------------------------------------------------
-// F. Media Upload & Download
+// F. 媒体上传与下载
 // ---------------------------------------------------------------------------
 
 /// `POST /api/v1/media/upload` (`multipart/form-data`: `account_id`, `kind`, `file`).
@@ -360,14 +360,14 @@ pub(crate) async fn upload_media(
                 let data = field.bytes().await.map_err(map_multipart_error)?;
                 if data.len() > state.options.max_upload_bytes {
                     return Err(AppError::payload_too_large(format!(
-                        "uploaded file exceeds maximum limit of {} bytes",
+                        "上传文件大小超过上限（{} 字节）",
                         state.options.max_upload_bytes
                     )));
                 }
                 file_bytes = Some(data);
             }
             _ => {
-                // Consume unknown fields cleanly so multipart parsing continues cleanly.
+                // 静默消耗未知字段，确保 multipart 解析流程平稳继续。
                 let _ = field.bytes().await.map_err(map_multipart_error)?;
             }
         }
@@ -375,17 +375,17 @@ pub(crate) async fn upload_media(
 
     let account_id = account_id.ok_or_else(|| {
         AppError::new(LarkPortError::InvalidArgument(
-            "missing required multipart field 'account_id'".to_owned(),
+            "缺少必填的 multipart 字段 'account_id'".to_owned(),
         ))
     })?;
     let kind = kind.ok_or_else(|| {
         AppError::new(LarkPortError::InvalidArgument(
-            "missing required multipart field 'kind'".to_owned(),
+            "缺少必填的 multipart 字段 'kind'".to_owned(),
         ))
     })?;
     let data = file_bytes.ok_or_else(|| {
         AppError::new(LarkPortError::InvalidArgument(
-            "missing required multipart field 'file'".to_owned(),
+            "缺少必填的 multipart 字段 'file'".to_owned(),
         ))
     })?;
 
@@ -406,7 +406,7 @@ fn parse_upload_kind(raw: &str) -> ApiResult<MediaUploadKind> {
         "image" => Ok(MediaUploadKind::Image),
         "file" => Ok(MediaUploadKind::File),
         other => Err(AppError::new(LarkPortError::InvalidArgument(format!(
-            "invalid upload kind '{other}': expected 'image' or 'file'"
+            "无效的上传类型 '{other}'：仅支持 'image' 或 'file'"
         )))),
     }
 }
@@ -448,9 +448,9 @@ pub(crate) async fn download_media(
     Ok(response)
 }
 
-/// Builds a safe RFC 6266 / RFC 5987 `Content-Disposition` header value.
+/// 构造符合 RFC 6266 / RFC 5987 规范的安全 `Content-Disposition` 响应头。
 ///
-/// Strips directory components and control characters to prevent header injection.
+/// 去除路径分隔成分与控制字符，防止响应头注入。
 pub(crate) fn format_content_disposition(raw_filename: &str) -> Option<String> {
     let basename = raw_filename
         .rsplit(['/', '\\'])
@@ -528,7 +528,7 @@ fn percent_encode_rfc5987(input: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// G. Dynamic Raw RPC Escape Hatch
+// G. 动态原始 RPC 逃生通道
 // ---------------------------------------------------------------------------
 
 /// `POST /api/v1/raw/rpc`.
@@ -538,12 +538,12 @@ pub(crate) async fn raw_rpc(
 ) -> ApiResult<Json<RawRpcResponse>> {
     if req.account_id.trim().is_empty() {
         return Err(AppError::new(LarkPortError::InvalidArgument(
-            "account_id must not be empty".to_owned(),
+            "account_id 不能为空".to_owned(),
         )));
     }
     if req.command.trim().is_empty() {
         return Err(AppError::new(LarkPortError::InvalidArgument(
-            "command must not be empty".to_owned(),
+            "command 不能为空".to_owned(),
         )));
     }
     let resp = state.engine.raw_rpc(req).await?;

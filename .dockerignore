@@ -1,10 +1,10 @@
-# Version control
+# 版本控制
 .git
 
-# Rust build artifacts
+# Rust 构建产物
 target
 
-# Runtime data & local secrets
+# 运行时数据与本地密钥
 data
 .env
 .env.*
@@ -14,14 +14,14 @@ data
 *.enc
 *.seq
 
-# TypeScript extractor dependencies & build output
+# TypeScript 协议抽取工具依赖与构建产物
 tools/proto-extractor/node_modules
 tools/proto-extractor/dist
 
-# Python caches
+# Python 缓存
 **/__pycache__
 *.pyc
 
-# OS metadata
+# 操作系统元数据
 .DS_Store
 Thumbs.db

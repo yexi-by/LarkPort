@@ -3,15 +3,15 @@ use qrcode::render::unicode::Dense1x2;
 
 use crate::error::{CliError, CliResult};
 
-/// Renders `content` as a compact UTF-8 half-block QR code suitable for terminal display.
+/// 将 `content` 渲染为适合终端展示的紧凑 UTF-8 半块字符二维码。
 ///
-/// Callers must write the rendered output exclusively to `stderr` so `--json` mode `stdout`
-/// remains strictly valid JSON / NDJSON.
+/// 调用方必须仅将渲染结果输出至 `stderr`，以确保 `--json` 模式下 `stdout`
+/// 始终为合法的 JSON / NDJSON。
 pub fn render_qr_terminal(content: &str) -> CliResult<String> {
     if content.trim().is_empty() {
         return Err(CliError::business(
             "UPSTREAM_ERROR",
-            "server returned empty QR code payload",
+            "服务端返回的二维码内容为空",
             false,
         ));
     }
@@ -19,7 +19,7 @@ pub fn render_qr_terminal(content: &str) -> CliResult<String> {
     let code = QrCode::new(content.as_bytes()).map_err(|err| {
         CliError::business(
             "INTERNAL_ERROR",
-            format!("failed to encode QR code: {err}"),
+            format!("二维码编码失败：{err}"),
             false,
         )
     })?;
@@ -41,14 +41,14 @@ mod tests {
     #[test]
     fn renders_half_block_unicode_qr() {
         let payload = r#"{"qrlogin":{"token":"tok_demo_1234567890"}}"#;
-        let qr = render_qr_terminal(payload).expect("qr should render");
+        let qr = render_qr_terminal(payload).expect("二维码应成功渲染");
         assert!(qr.lines().count() >= 10);
         assert!(qr.chars().any(|c| matches!(c, '█' | '▀' | '▄')));
     }
 
     #[test]
     fn rejects_empty_qr_payload() {
-        let err = render_qr_terminal("   ").expect_err("empty content must fail");
+        let err = render_qr_terminal("   ").expect_err("空白二维码内容应返回错误");
         assert_eq!(err.exit_code, crate::error::exit_code::BUSINESS_OR_UPSTREAM);
     }
 }

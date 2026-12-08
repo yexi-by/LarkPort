@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Feishu / Lark Web protocol client (QR login, Frontier WS, IM gateway RPC, media, rate limiting)"
+description = "飞书 / Lark Web 私有协议客户端（扫码登录、Frontier WebSocket、IM 网关 RPC、媒体传输与限流）"
 
 [dependencies]
 async-trait.workspace = true
@@ -36,6 +36,6 @@ uuid.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-# Temporary for skeleton crate; remove once all pre-wired dependencies are used in Wave 2.
+# 骨架阶段临时放行未用依赖，待所有预置依赖均已使用后移除。
 [lints.cargo]
 unused_dependencies = "allow"

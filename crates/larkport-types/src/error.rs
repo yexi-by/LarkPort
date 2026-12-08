@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Standardized API v1 error codes.
+/// 标准化 API v1 错误码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -18,7 +18,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// Default HTTP status code corresponding to this error code.
+    /// 该错误码对应的默认 HTTP 状态码。
     #[must_use]
     pub const fn http_status_code(self) -> u16 {
         match self {
@@ -33,12 +33,12 @@ impl ErrorCode {
         }
     }
 
-    /// Standard CLI exit code documented in `docs/architecture.md` section 8.2.
+    /// 对应 `docs/architecture.md` 第 8.2 节定义的标准 CLI 退出码：
     ///
-    /// - `2`: invalid argument or local config error
-    /// - `3`: server Bearer token auth failure
-    /// - `4`: Feishu/Lark account session expired (`larkport login` required)
-    /// - `1`: other business or upstream errors
+    /// - `2`：参数无效或本地配置错误
+    /// - `3`：服务端 Bearer 令牌鉴权失败
+    /// - `4`：飞书 / Lark 账号会话已失效（需重新执行 `larkport login`）
+    /// - `1`：其他业务错误或上游错误
     #[must_use]
     pub const fn cli_exit_code(self) -> i32 {
         match self {
@@ -55,7 +55,7 @@ impl ErrorCode {
     }
 }
 
-/// Inner error object of [`ApiErrorResponse`].
+/// [`ApiErrorResponse`] 内部的错误详情对象。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiErrorBody {
     pub code: ErrorCode,
@@ -65,7 +65,7 @@ pub struct ApiErrorBody {
     pub details: Option<serde_json::Value>,
 }
 
-/// Standard HTTP API v1 error envelope.
+/// 标准 HTTP API v1 错误响应信封。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiErrorResponse {
     pub error: ApiErrorBody,
@@ -90,40 +90,40 @@ impl ApiErrorResponse {
     }
 }
 
-/// Shared domain error type returned by LarkPort services and traits.
+/// LarkPort 各服务与 trait 共享的领域错误类型。
 #[derive(Debug, Error)]
 pub enum LarkPortError {
-    #[error("unauthorized: {0}")]
+    #[error("未授权：{0}")]
     Unauthorized(String),
 
-    #[error("forbidden: {0}")]
+    #[error("拒绝访问：{0}")]
     Forbidden(String),
 
-    #[error("invalid argument: {0}")]
+    #[error("参数无效：{0}")]
     InvalidArgument(String),
 
-    #[error("not found: {0}")]
+    #[error("未找到资源：{0}")]
     NotFound(String),
 
-    #[error("account not found: {0}")]
+    #[error("账号不存在：{0}")]
     AccountNotFound(String),
 
-    #[error("account '{account_id}' authentication expired: {reason}")]
+    #[error("账号 '{account_id}' 登录态已失效：{reason}")]
     AccountAuthExpired { account_id: String, reason: String },
 
-    #[error("conflict: {0}")]
+    #[error("资源冲突：{0}")]
     Conflict(String),
 
-    #[error("rate limited: {message}")]
+    #[error("触发限流：{message}")]
     RateLimited {
         message: String,
         retry_after_ms: Option<u64>,
     },
 
-    #[error("upstream error: {message}")]
+    #[error("上游错误：{message}")]
     Upstream { message: String, retryable: bool },
 
-    #[error("internal error: {0}")]
+    #[error("内部错误：{0}")]
     Internal(String),
 }
 
@@ -170,7 +170,7 @@ impl LarkPortError {
         }
     }
 
-    /// Converts this domain error into a wire [`ApiErrorResponse`].
+    /// 将领域错误转换为对外传输的 [`ApiErrorResponse`]。
     #[must_use]
     pub fn to_api_response(&self) -> ApiErrorResponse {
         let details = match self {
@@ -193,5 +193,5 @@ impl LarkPortError {
     }
 }
 
-/// Shared convenience result alias.
+/// 共享的便捷 Result 类型别名。
 pub type Result<T> = std::result::Result<T, LarkPortError>;

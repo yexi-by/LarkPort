@@ -45,21 +45,21 @@ struct MediaCacheInner {
     index: Mutex<CacheIndex>,
 }
 
-/// Disk-backed LRU + TTL cache for downloaded media files under `<data_dir>/media_cache/`.
+/// 位于 `<data_dir>/media_cache/` 的磁盘 LRU + TTL 媒体下载缓存。
 #[derive(Debug, Clone)]
 pub struct MediaCache {
     inner: Arc<MediaCacheInner>,
 }
 
 impl MediaCache {
-    /// Opens a media cache with MB / hours limits from `StorageSection`.
+    /// 按 `StorageSection` 中的 MB 与小时上限打开媒体缓存。
     pub fn open(dir: impl Into<PathBuf>, max_mb: u64, ttl_hours: u64) -> Result<Self> {
         let max_bytes = max_mb.saturating_mul(1024 * 1024);
         let ttl = Duration::from_secs(ttl_hours.saturating_mul(3600));
         Self::open_with_limits(dir, max_bytes, ttl)
     }
 
-    /// Opens a media cache with exact byte and TTL limits (handy for deterministic tests).
+    /// 以精确字节数与 TTL 上限打开媒体缓存（便于确定性测试）。
     pub fn open_with_limits(
         dir: impl Into<PathBuf>,
         max_bytes: u64,
@@ -68,7 +68,7 @@ impl MediaCache {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|err| {
             LarkPortError::Internal(format!(
-                "failed to create media cache dir '{}': {err}",
+                "创建媒体缓存目录 '{}' 失败: {err}",
                 dir.display()
             ))
         })?;
@@ -89,18 +89,18 @@ impl MediaCache {
         })
     }
 
-    /// Returns the cache directory path.
+    /// 返回缓存目录路径。
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.inner.dir
     }
 
-    /// Looks up cached media using the current wall clock.
+    /// 按当前系统时间查询缓存媒体。
     pub async fn get(&self, query: &MediaDownloadQuery) -> Result<Option<MediaDownloadData>> {
         self.get_at(query, Utc::now().timestamp_millis()).await
     }
 
-    /// Looks up cached media at a specific millisecond timestamp (for deterministic TTL tests).
+    /// 按指定毫秒时间戳查询缓存媒体（用于确定性 TTL 测试）。
     pub async fn get_at(
         &self,
         query: &MediaDownloadQuery,
@@ -110,16 +110,16 @@ impl MediaCache {
         let key = make_cache_key(query);
         task::spawn_blocking(move || get_sync(&inner, &key, now_ms))
             .await
-            .map_err(|err| LarkPortError::Internal(format!("media cache get task failed: {err}")))?
+            .map_err(|err| LarkPortError::Internal(format!("媒体缓存读取任务执行失败: {err}")))?
     }
 
-    /// Stores downloaded media into the cache using the current wall clock.
+    /// 按当前系统时间将已下载媒体写入缓存。
     pub async fn put(&self, query: &MediaDownloadQuery, data: &MediaDownloadData) -> Result<()> {
         self.put_at(query, data.clone(), Utc::now().timestamp_millis())
             .await
     }
 
-    /// Stores downloaded media at a specific millisecond timestamp.
+    /// 按指定毫秒时间戳将已下载媒体写入缓存。
     pub async fn put_at(
         &self,
         query: &MediaDownloadQuery,
@@ -131,22 +131,22 @@ impl MediaCache {
         let account_id = query.account_id.clone();
         task::spawn_blocking(move || put_sync(&inner, key, account_id, data, now_ms))
             .await
-            .map_err(|err| LarkPortError::Internal(format!("media cache put task failed: {err}")))?
+            .map_err(|err| LarkPortError::Internal(format!("媒体缓存写入任务执行失败: {err}")))?
     }
 
-    /// Prunes all TTL-expired entries from disk and memory. Returns count removed.
+    /// 从磁盘与内存中清理所有超过 TTL 的过期条目，返回清理数量。
     pub async fn prune_expired(&self) -> Result<usize> {
         self.prune_expired_at(Utc::now().timestamp_millis()).await
     }
 
-    /// Prunes entries expired at `now_ms`. Returns count removed.
+    /// 清理在 `now_ms` 时刻已过期的条目，返回清理数量。
     pub async fn prune_expired_at(&self, now_ms: i64) -> Result<usize> {
         let inner = Arc::clone(&self.inner);
         task::spawn_blocking(move || {
             let mut guard = inner
                 .index
                 .lock()
-                .map_err(|_| LarkPortError::Internal("media cache mutex poisoned".to_owned()))?;
+                .map_err(|_| LarkPortError::Internal("媒体缓存互斥锁已损坏".to_owned()))?;
             Ok(prune_expired_locked(
                 &inner.dir,
                 &mut guard,
@@ -155,10 +155,10 @@ impl MediaCache {
             ))
         })
         .await
-        .map_err(|err| LarkPortError::Internal(format!("media cache prune task failed: {err}")))?
+        .map_err(|err| LarkPortError::Internal(format!("媒体缓存过期清理任务执行失败: {err}")))?
     }
 
-    /// Purges all cached media belonging to `account_id`.
+    /// 清空指定 `account_id` 关联的所有缓存媒体。
     pub async fn purge_account(&self, account_id: &str) -> Result<usize> {
         let inner = Arc::clone(&self.inner);
         let account_id = account_id.to_owned();
@@ -166,7 +166,7 @@ impl MediaCache {
             let mut guard = inner
                 .index
                 .lock()
-                .map_err(|_| LarkPortError::Internal("media cache mutex poisoned".to_owned()))?;
+                .map_err(|_| LarkPortError::Internal("媒体缓存互斥锁已损坏".to_owned()))?;
             let keys: Vec<String> = guard
                 .entries
                 .iter()
@@ -183,21 +183,21 @@ impl MediaCache {
             Ok(count)
         })
         .await
-        .map_err(|err| LarkPortError::Internal(format!("media cache purge task failed: {err}")))?
+        .map_err(|err| LarkPortError::Internal(format!("媒体缓存账号清理任务执行失败: {err}")))?
     }
 
-    /// Returns current total cached bytes and entry count (useful for diagnostics/tests).
+    /// 返回当前缓存条目数与总字节数（用于诊断与测试）。
     pub async fn stats(&self) -> Result<(usize, u64)> {
         let inner = Arc::clone(&self.inner);
         task::spawn_blocking(move || {
             let guard = inner
                 .index
                 .lock()
-                .map_err(|_| LarkPortError::Internal("media cache mutex poisoned".to_owned()))?;
+                .map_err(|_| LarkPortError::Internal("媒体缓存互斥锁已损坏".to_owned()))?;
             Ok((guard.entries.len(), guard.total_bytes))
         })
         .await
-        .map_err(|err| LarkPortError::Internal(format!("media cache stats task failed: {err}")))?
+        .map_err(|err| LarkPortError::Internal(format!("媒体缓存统计任务执行失败: {err}")))?
     }
 }
 
@@ -213,7 +213,7 @@ fn get_sync(
     let mut guard = inner
         .index
         .lock()
-        .map_err(|_| LarkPortError::Internal("media cache mutex poisoned".to_owned()))?;
+        .map_err(|_| LarkPortError::Internal("媒体缓存互斥锁已损坏".to_owned()))?;
 
     let Some(entry) = guard.entries.get(key) else {
         return Ok(None);
@@ -244,13 +244,13 @@ fn get_sync(
     guard.next_seq = guard.next_seq.saturating_add(1);
     let next_seq = guard.next_seq;
     let updated_meta = {
-        let entry_mut = guard.entries.get_mut(key).expect("entry checked above");
+        let entry_mut = guard.entries.get_mut(key).expect("上方已确认条目存在");
         entry_mut.meta.last_accessed_ms = now_ms;
         entry_mut.meta.access_seq = next_seq;
         entry_mut.meta.clone()
     };
 
-    // Best-effort metadata persistence for cross-restart LRU accuracy.
+    // 尽量持久化元数据，保证进程重启后 LRU 顺序依然准确。
     if let Ok(meta_json) = serde_json::to_vec(&updated_meta) {
         let _ = atomic_write(&meta_file_path(&inner.dir, &stem), &meta_json, false);
     }
@@ -274,7 +274,7 @@ fn put_sync(
     let mut guard = inner
         .index
         .lock()
-        .map_err(|_| LarkPortError::Internal("media cache mutex poisoned".to_owned()))?;
+        .map_err(|_| LarkPortError::Internal("媒体缓存互斥锁已损坏".to_owned()))?;
 
     if inner.max_bytes == 0 || inner.ttl_ms <= 0 || size > inner.max_bytes {
         if let Some(prev) = guard.entries.remove(&key) {
@@ -307,7 +307,7 @@ fn put_sync(
     };
 
     let meta_json = serde_json::to_vec(&meta).map_err(|err| {
-        LarkPortError::Internal(format!("failed to serialize media cache meta: {err}"))
+        LarkPortError::Internal(format!("序列化媒体缓存元数据失败: {err}"))
     })?;
 
     atomic_write(&data_file_path(&inner.dir, &stem), &data.bytes, false)?;
@@ -325,7 +325,7 @@ fn load_existing_index(dir: &Path) -> Result<CacheIndex> {
     let mut index = CacheIndex::default();
     let entries = fs::read_dir(dir).map_err(|err| {
         LarkPortError::Internal(format!(
-            "failed to read media cache dir '{}': {err}",
+            "读取媒体缓存目录 '{}' 失败: {err}",
             dir.display()
         ))
     })?;
@@ -431,7 +431,7 @@ fn make_cache_key(query: &MediaDownloadQuery) -> String {
     )
 }
 
-/// Computes a deterministic 128-bit hex filename stem from two independent FNV-1a passes.
+/// 通过两次独立的 FNV-1a 哈希计算确定性的 128 位十六进制文件名前缀。
 fn hash_key_to_stem(key: &str) -> String {
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut h1: u64 = 0xcbf2_9ce4_8422_2325;

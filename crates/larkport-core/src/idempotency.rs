@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use larkport_types::SendMessageResponse;
 use tokio::sync::watch;
 
-/// Default TTL (10 minutes) for `Idempotency-Key` deduplication.
+/// `Idempotency-Key` 去重缓存的默认 TTL（10 分钟）。
 pub const DEFAULT_IDEMPOTENCY_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug)]
@@ -17,15 +17,15 @@ enum Entry {
     },
 }
 
-/// Result of attempting to acquire an idempotency slot.
+/// 尝试获取幂等槽位的结果。
 pub(crate) enum IdempotencySlot {
-    /// A cached (or just-completed concurrent) response is immediately available.
+    /// 已有缓存响应（或刚完成的并发请求响应）可直接复用。
     Hit(SendMessageResponse),
-    /// This caller owns the request and must call [`IdempotencyGuard::complete`] on success.
+    /// 当前调用方获得执行权，成功后必须调用 [`IdempotencyGuard::complete`]。
     Leader(IdempotencyGuard),
 }
 
-/// In-memory 10-minute TTL idempotency cache with concurrent in-flight coalescing.
+/// 基于内存的 10 分钟 TTL 幂等缓存，支持并发在途请求合并。
 #[derive(Clone, Debug)]
 pub(crate) struct IdempotencyCache {
     ttl: Duration,
@@ -51,7 +51,7 @@ impl IdempotencyCache {
 
         loop {
             let wait_rx = {
-                let mut guard = self.entries.lock().expect("idempotency mutex poisoned");
+                let mut guard = self.entries.lock().expect("幂等缓存互斥锁已损坏");
                 let now = Instant::now();
                 guard.retain(|_, v| match v {
                     Entry::Completed { expires_at, .. } => *expires_at > now,
@@ -85,13 +85,13 @@ impl IdempotencyCache {
                 {
                     return IdempotencySlot::Hit(resp);
                 }
-                // Leader failed or dropped without completing; loop to re-check/acquire.
+                // 领航请求失败或未完成即被释放，重新循环检查或抢占执行权。
             }
         }
     }
 
     pub(crate) fn purge_account(&self, account_id: &str) {
-        let mut guard = self.entries.lock().expect("idempotency mutex poisoned");
+        let mut guard = self.entries.lock().expect("幂等缓存互斥锁已损坏");
         guard.retain(|(aid, _), _| aid != account_id);
     }
 }
@@ -111,7 +111,7 @@ impl IdempotencyGuard {
                 .cache
                 .entries
                 .lock()
-                .expect("idempotency mutex poisoned");
+                .expect("幂等缓存互斥锁已损坏");
             guard.insert(
                 self.key.clone(),
                 Entry::Completed {
@@ -134,7 +134,7 @@ impl Drop for IdempotencyGuard {
                 .cache
                 .entries
                 .lock()
-                .expect("idempotency mutex poisoned");
+                .expect("幂等缓存互斥锁已损坏");
             if matches!(guard.get(&self.key), Some(Entry::InFlight(_))) {
                 guard.remove(&self.key);
             }

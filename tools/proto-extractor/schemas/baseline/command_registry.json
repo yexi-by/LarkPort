@@ -12,7 +12,7 @@
       "category": "control",
       "request_type": "larkport.im.v1.AckRequest",
       "response_type": null,
-      "description": "Frontier WebSocket frame acknowledgment for downstream SIDs",
+      "description": "Frontier WebSocket 下行 SID 帧确认（ACK）",
       "source": "baseline"
     },
     {
@@ -23,7 +23,7 @@
       "category": "control",
       "request_type": "larkport.im.v1.PingRequest",
       "response_type": "larkport.im.v1.PingResponse",
-      "description": "Frontier WebSocket keepalive heartbeat",
+      "description": "Frontier WebSocket 保活心跳",
       "source": "baseline"
     },
     {
@@ -34,7 +34,7 @@
       "category": "message",
       "request_type": "larkport.im.v1.PutMessageRequest",
       "response_type": "larkport.im.v1.PutMessageResponse",
-      "description": "Send a text, post, image, file, media, audio, or sticker message",
+      "description": "发送纯文本、富文本、图片、文件、音视频或表情包消息",
       "source": "baseline"
     },
     {
@@ -45,7 +45,7 @@
       "category": "push",
       "request_type": "larkport.im.v1.PushMessagesRequest",
       "response_type": null,
-      "description": "Realtime push of incoming IM messages on Frontier WebSocket",
+      "description": "Frontier WebSocket 实时推送新到达的 IM 消息",
       "source": "baseline"
     },
     {
@@ -56,7 +56,7 @@
       "category": "pull",
       "request_type": "larkport.im.v1.PullMessagesByIdsRequest",
       "response_type": "larkport.im.v1.PullMessagesByIdsResponse",
-      "description": "Fetch full message entities by message IDs",
+      "description": "按消息 ID 批量拉取完整消息实体",
       "source": "baseline"
     },
     {
@@ -67,7 +67,7 @@
       "category": "pull",
       "request_type": "larkport.im.v1.PullMessagesByPositionsRequest",
       "response_type": "larkport.im.v1.PullMessagesByPositionsResponse",
-      "description": "Backfill chat message history by position range or discrete positions",
+      "description": "按位置区间或离散 position 补拉会话历史消息",
       "source": "baseline"
     },
     {
@@ -78,7 +78,7 @@
       "category": "chat",
       "request_type": "larkport.im.v1.PullChatsByIdsRequest",
       "response_type": "larkport.im.v1.PullChatsByIdsResponse",
-      "description": "Fetch chat metadata including chat_mode and last_message_position",
+      "description": "批量拉取会话元数据（含 chat_mode 与 last_message_position）",
       "source": "baseline"
     },
     {
@@ -89,7 +89,7 @@
       "category": "chatter",
       "request_type": "larkport.im.v1.PullChattersByIdsRequest",
       "response_type": "larkport.im.v1.PullChattersByIdsResponse",
-      "description": "Fetch user, bot, and AI chatter profiles by chatter IDs",
+      "description": "按联系人 ID 批量拉取用户、机器人与 AI 资料",
       "source": "baseline"
     },
     {
@@ -100,7 +100,7 @@
       "category": "chat",
       "request_type": "larkport.im.v1.CreateChatRequest",
       "response_type": "larkport.im.v1.CreateChatResponse",
-      "description": "Create or open a P2P or group chat",
+      "description": "创建或打开单聊与群聊会话",
       "source": "baseline"
     },
     {
@@ -111,7 +111,7 @@
       "category": "chat",
       "request_type": "larkport.im.v1.UpdateChatRequest",
       "response_type": "larkport.im.v1.UpdateChatResponse",
-      "description": "Update chat name, description, or announcement",
+      "description": "更新群名称、简介或群公告",
       "source": "baseline"
     },
     {
@@ -122,7 +122,7 @@
       "category": "chat",
       "request_type": "larkport.im.v1.PullChatMembersRequest",
       "response_type": "larkport.im.v1.PullChatMembersResponse",
-      "description": "List members of a chat with pagination",
+      "description": "分页查询指定会话的成员列表",
       "source": "baseline"
     },
     {
@@ -133,7 +133,7 @@
       "category": "message",
       "request_type": "larkport.im.v1.DeleteMessageRequest",
       "response_type": "larkport.im.v1.DeleteMessageResponse",
-      "description": "Recall or delete a sent message",
+      "description": "撤回或删除已发送的消息",
       "source": "baseline"
     },
     {
@@ -144,7 +144,7 @@
       "category": "message",
       "request_type": "larkport.im.v1.PutReadMessagesRequest",
       "response_type": "larkport.im.v1.PutReadMessagesResponse",
-      "description": "Mark messages in a chat as read up to max_position",
+      "description": "将指定会话中截至 max_position 的消息标记为已读",
       "source": "baseline"
     },
     {
@@ -155,7 +155,7 @@
       "category": "reaction",
       "request_type": "larkport.im.v1.PutReactionRequest",
       "response_type": "larkport.im.v1.PutReactionResponse",
-      "description": "Add an emoji reaction to a message",
+      "description": "为指定消息添加表情回应",
       "source": "baseline"
     },
     {
@@ -166,7 +166,7 @@
       "category": "reaction",
       "request_type": "larkport.im.v1.DeleteReactionRequest",
       "response_type": "larkport.im.v1.DeleteReactionResponse",
-      "description": "Remove an emoji reaction from a message",
+      "description": "移除指定消息的表情回应",
       "source": "baseline"
     },
     {
@@ -177,7 +177,7 @@
       "category": "message",
       "request_type": "larkport.im.v1.PutTransmitMessageRequest",
       "response_type": "larkport.im.v1.PutTransmitMessageResponse",
-      "description": "Forward messages individually to target chats",
+      "description": "将多条消息逐条转发至目标会话",
       "source": "baseline"
     },
     {
@@ -188,7 +188,7 @@
       "category": "message",
       "request_type": "larkport.im.v1.PutMergeForwardMessageRequest",
       "response_type": "larkport.im.v1.PutMergeForwardMessageResponse",
-      "description": "Combine and merge-forward multiple messages to target chats",
+      "description": "将多条消息合并转发至目标会话",
       "source": "baseline"
     },
     {
@@ -199,7 +199,7 @@
       "category": "feed",
       "request_type": "larkport.im.v1.PullFeedCardsRequest",
       "response_type": "larkport.im.v1.PullFeedCardsResponse",
-      "description": "Read-only fetch of recent inbox feed cards without triggering read state",
+      "description": "只读拉取近期收件箱卡片（不触发已读状态变更）",
       "source": "baseline"
     },
     {
@@ -210,7 +210,7 @@
       "category": "search",
       "request_type": "larkport.im.v1.SearchRequest",
       "response_type": "larkport.im.v1.SearchResponse",
-      "description": "Search users, chats, and historical messages",
+      "description": "检索联系人、群聊与历史消息",
       "source": "baseline"
     },
     {
@@ -221,7 +221,7 @@
       "category": "push",
       "request_type": "larkport.im.v1.PushBatchCopyMessagesRequest",
       "response_type": null,
-      "description": "Server push for batch-forwarded message IDs plus trailing message body",
+      "description": "服务端逐条转发推送（携带消息 ID 列表与末条消息正文）",
       "source": "baseline"
     },
     {
@@ -232,7 +232,7 @@
       "category": "pull",
       "request_type": "larkport.im.v1.PullPacketsBySidsRequest",
       "response_type": "larkport.im.v1.PullPacketsBySidsResponse",
-      "description": "Pull deferred message/card packets referenced by PushSid (cmd 6000)",
+      "description": "根据 PushSid（cmd 6000）返回的 SID 补拉延迟数据包",
       "source": "baseline"
     },
     {
@@ -243,7 +243,7 @@
       "category": "push",
       "request_type": "larkport.im.v1.PushSidRequest",
       "response_type": null,
-      "description": "Deferred SID notification requiring PullPacketsBySids retrieval",
+      "description": "延迟 SID 推送通知，需配合 PullPacketsBySids 拉取完整内容",
       "source": "baseline"
     }
   ]

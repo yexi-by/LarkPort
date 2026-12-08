@@ -20,7 +20,7 @@ use crate::ticket::fetch_frontier_ticket;
 const DEFAULT_QR_EXPIRES_IN: u64 = 180;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Pure-HTTP QR login and cookie import driver for Feishu (`feishu.cn`) and Lark (`larksuite.com`).
+/// 面向飞书（`feishu.cn`）与国际版 Lark（`larksuite.com`）的纯 HTTP 扫码登录与 Cookie 导入驱动。
 pub struct FeishuQrLoginDriver {
     http_no_redirect: reqwest::Client,
     http_follow: reqwest::Client,
@@ -28,7 +28,7 @@ pub struct FeishuQrLoginDriver {
 }
 
 impl FeishuQrLoginDriver {
-    /// Creates a new QR login driver using proxy/transport settings from `config`.
+    /// 使用 `config` 中的代理与传输设置创建扫码登录驱动。
     pub fn new(config: &FeishuConfig) -> Result<Self> {
         let http_no_redirect = build_isolated_http_client(config, false, HTTP_TIMEOUT)?;
         let http_follow = build_isolated_http_client(config, true, HTTP_TIMEOUT)?;
@@ -39,7 +39,7 @@ impl FeishuQrLoginDriver {
         })
     }
 
-    /// Overrides upstream endpoints for a specific [`Region`] (used for mock server testing).
+    /// 覆写指定 [`Region`] 的上游端点（主要用于本地 mock 测试）。
     #[must_use]
     pub fn with_endpoints_override(
         mut self,
@@ -50,7 +50,7 @@ impl FeishuQrLoginDriver {
         self
     }
 
-    /// Overrides upstream endpoints for both `Feishu` and `Lark` regions.
+    /// 同时覆写 `Feishu` 与 `Lark` 两个区域的上游端点。
     #[must_use]
     pub fn with_all_endpoints_override(mut self, overrides: EndpointOverrides) -> Self {
         self.overrides.insert(Region::Feishu, overrides.clone());
@@ -75,7 +75,7 @@ impl FeishuQrLoginDriver {
         let ep = self.endpoints_for(region);
         let cookie_header = format_cookie_map(&cookies);
 
-        // 1. Validate session against `frontier_ticket`.
+        // 1. 通过 `frontier_ticket` 校验会话有效性。
         let ticket = fetch_frontier_ticket(
             &self.http_no_redirect,
             &ep.frontier_ticket_url,
@@ -85,20 +85,20 @@ impl FeishuQrLoginDriver {
         )
         .await?;
 
-        // 2. Fetch web user profile (`user_id`, `user_name`).
+        // 2. 拉取 Web 用户资料（`user_id`、`user_name`）。
         let (fetched_uid, fetched_uname) = self
             .fetch_web_user_profile(&ep, &cookie_header, &mut cookies)
             .await?;
 
         let user_id = fetched_uid.or(hint_user_id).ok_or_else(|| {
             LarkPortError::Upstream {
-                message: "unable to determine Feishu user_id after login".to_owned(),
+                message: "登录后无法确定飞书 user_id".to_owned(),
                 retryable: false,
             }
         })?;
         let user_name = fetched_uname.or(hint_user_name);
 
-        // 3. Fetch messenger page to discover `appKey` and `teaAppId`.
+        // 3. 拉取 Messenger 页面以提取 `appKey` 与 `teaAppId`。
         let (app_key, tea_app_id) = self
             .fetch_messenger_metadata(&ep, region, &cookie_header, &mut cookies)
             .await;
@@ -112,7 +112,7 @@ impl FeishuQrLoginDriver {
         if session.is_empty() {
             return Err(LarkPortError::AccountAuthExpired {
                 account_id: "login".to_owned(),
-                reason: "missing 'session' cookie after authentication".to_owned(),
+                reason: "认证完成后缺少 'session' Cookie".to_owned(),
             });
         }
 
@@ -159,7 +159,7 @@ impl FeishuQrLoginDriver {
             .send()
             .await
             .map_err(|err| LarkPortError::Upstream {
-                message: format!("failed to fetch web user profile: {err}"),
+                message: format!("拉取 Web 用户资料失败：{err}"),
                 retryable: true,
             })?;
 
@@ -170,19 +170,19 @@ impl FeishuQrLoginDriver {
         {
             return Err(LarkPortError::AccountAuthExpired {
                 account_id: "login".to_owned(),
-                reason: format!("web user profile rejected session with HTTP {}", resp.status()),
+                reason: format!("Web 用户资料接口拒绝当前会话（HTTP {}）", resp.status()),
             });
         }
 
         if !resp.status().is_success() {
             return Err(LarkPortError::Upstream {
-                message: format!("web user profile returned HTTP {}", resp.status()),
+                message: format!("Web 用户资料接口返回 HTTP {}", resp.status()),
                 retryable: resp.status().is_server_error(),
             });
         }
 
         let json: serde_json::Value = resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("invalid JSON from web user profile endpoint: {err}"),
+            message: format!("Web 用户资料接口返回的 JSON 无效：{err}"),
             retryable: true,
         })?;
 
@@ -253,7 +253,7 @@ impl FeishuQrLoginDriver {
             region = %region,
             app_key = %app_key,
             tea_app_id = %tea_app_id,
-            "extracted messenger web metadata"
+            "已提取 Messenger Web 元数据"
         );
         (app_key, tea_app_id)
     }
@@ -281,7 +281,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             .send()
             .await
             .map_err(|err| LarkPortError::Upstream {
-                message: format!("qrlogin/init request failed: {err}"),
+                message: format!("qrlogin/init 请求失败：{err}"),
                 retryable: true,
             })?;
 
@@ -289,7 +289,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             return Err(LarkPortError::Upstream {
-                message: format!("qrlogin/init returned HTTP {status}: {text}"),
+                message: format!("qrlogin/init 返回 HTTP {status}：{text}"),
                 retryable: status.is_server_error(),
             });
         }
@@ -303,7 +303,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             .map(str::to_owned);
 
         let json: serde_json::Value = resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("qrlogin/init returned invalid JSON: {err}"),
+            message: format!("qrlogin/init 返回的 JSON 无效：{err}"),
             retryable: true,
         })?;
 
@@ -316,9 +316,9 @@ impl QrLoginDriver for FeishuQrLoginDriver {
                 .get("message")
                 .or_else(|| json.get("msg"))
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("unknown error");
+                .unwrap_or("未知错误");
             return Err(LarkPortError::Upstream {
-                message: format!("qrlogin/init rejected request (code={code}): {msg}"),
+                message: format!("qrlogin/init 拒绝请求（code={code}）：{msg}"),
                 retryable: false,
             });
         }
@@ -326,7 +326,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
         let flow_key = header_flow_key
             .or_else(|| extract_str_paths(&json, &["/data/flow_key", "/flow_key", "/x_flow_key"]))
             .ok_or_else(|| LarkPortError::Upstream {
-                message: "qrlogin/init response missing x-flow-key".to_owned(),
+                message: "qrlogin/init 响应缺少 x-flow-key".to_owned(),
                 retryable: false,
             })?;
 
@@ -340,7 +340,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             ],
         )
         .ok_or_else(|| LarkPortError::Upstream {
-            message: "qrlogin/init response missing step_info.token".to_owned(),
+            message: "qrlogin/init 响应缺少 step_info.token".to_owned(),
             retryable: false,
         })?;
 
@@ -391,7 +391,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             .send()
             .await
             .map_err(|err| LarkPortError::Upstream {
-                message: format!("qrlogin/polling request failed: {err}"),
+                message: format!("qrlogin/polling 请求失败：{err}"),
                 retryable: true,
             })?;
 
@@ -402,20 +402,20 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             return Err(LarkPortError::Upstream {
-                message: format!("qrlogin/polling returned HTTP {status}: {text}"),
+                message: format!("qrlogin/polling 返回 HTTP {status}：{text}"),
                 retryable: status.is_server_error(),
             });
         }
 
         let json: serde_json::Value = resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("qrlogin/polling returned invalid JSON: {err}"),
+            message: format!("qrlogin/polling 返回的 JSON 无效：{err}"),
             retryable: true,
         })?;
 
         let status = parse_qr_poll_status(&json, &cookies);
         match status {
             QrLoginStatus::Confirmed => {
-                // If upstream returns a redirect_url to finish setting domain cookies, follow it once.
+                // 若上游返回用于补全域名 Cookie 的 redirect_url，则跟进请求一次。
                 if let Some(redirect_url) = extract_str_paths(
                     &json,
                     &[
@@ -433,7 +433,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
                     merge_set_cookie_headers(r_resp.headers(), &mut cookies);
                 }
 
-                // Also absorb cookies explicitly embedded in JSON (useful for mock/headless flows).
+                // 同时吸收显式嵌入在 JSON 中的 Cookie（兼容 mock 与无头流程）。
                 if let Some(obj) = json
                     .pointer("/data/cookies")
                     .or_else(|| json.get("cookies"))
@@ -468,7 +468,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
         let cookies = parse_cookie_header(cookie)?;
         if !cookies.contains_key("session") && !cookies.contains_key("session_key") {
             return Err(LarkPortError::InvalidArgument(
-                "imported cookie string must contain a 'session' cookie".to_owned(),
+                "导入的 Cookie 字符串必须包含 'session' Cookie".to_owned(),
             ));
         }
         self.finalize_credentials(region, cookies, None, None).await
@@ -479,7 +479,7 @@ fn parse_qr_poll_status(
     json: &serde_json::Value,
     cookies: &BTreeMap<String, String>,
 ) -> QrLoginStatus {
-    // Check string status fields first.
+    // 优先检查字符串形式的状态字段。
     if let Some(status_str) = extract_str_paths(
         json,
         &[
@@ -503,7 +503,7 @@ fn parse_qr_poll_status(
         }
     }
 
-    // Check numeric step status conventions.
+    // 检查数值形式的步骤状态约定。
     if let Some(num) = json
         .pointer("/data/step_info/status")
         .or_else(|| json.pointer("/step_info/status"))
@@ -521,7 +521,7 @@ fn parse_qr_poll_status(
         }
     }
 
-    // Check error codes that denote expiration/cancellation.
+    // 检查代表过期或取消的错误码。
     if let Some(code) = json.get("code").and_then(serde_json::Value::as_i64) {
         match code {
             4004 | 4205 | 10004 => return QrLoginStatus::Expired,
@@ -552,8 +552,8 @@ fn extract_str_paths(json: &serde_json::Value, pointers: &[&str]) -> Option<Stri
     None
 }
 
-/// Extracts a JS/JSON configuration value like `"appKey":"xxx"`, `appKey: 'xxx'`, or `"teaAppId":1161`
-/// from messenger HTML without heavy regex dependencies.
+/// 从 Messenger HTML 中提取形如 `"appKey":"xxx"`、`appKey: 'xxx'` 或 `"teaAppId":1161`
+/// 的 JS/JSON 配置值，避免引入重型正则依赖。
 pub(crate) fn extract_js_config_value(html: &str, key: &str) -> Option<String> {
     let mut search_from = 0;
     while let Some(rel_idx) = html[search_from..].find(key) {
@@ -561,7 +561,7 @@ pub(crate) fn extract_js_config_value(html: &str, key: &str) -> Option<String> {
         let after_key = key_start + key.len();
         search_from = after_key;
 
-        // Check boundary before key (should not be part of a longer identifier).
+        // 检查键名前边界，避免命中更长标识符的片段。
         if key_start > 0 {
             let prev = html.as_bytes()[key_start - 1];
             if prev.is_ascii_alphanumeric() || prev == b'_' {

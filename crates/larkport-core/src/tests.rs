@@ -83,7 +83,7 @@ fn make_msg(
 }
 
 // ============================================================================
-// Mock QrLoginDriver
+// 模拟 QrLoginDriver
 // ============================================================================
 
 struct MockQrDriver {
@@ -143,13 +143,13 @@ impl QrLoginDriver for MockQrDriver {
             return Ok(creds);
         }
         Err(LarkPortError::InvalidArgument(format!(
-            "unrecognized mock cookie '{cookie}'"
+            "无法识别的测试 Cookie '{cookie}'"
         )))
     }
 }
 
 // ============================================================================
-// Mock FeishuAccountClient & FeishuClientFactory
+// 模拟 FeishuAccountClient 与 FeishuClientFactory
 // ============================================================================
 
 #[derive(Clone)]
@@ -272,7 +272,7 @@ impl FeishuAccountClient for MockFeishuClient {
             ConnectBehavior::FailTransientOnceThenStay if attempt == 1 => {
                 *self.state.inbound_tx.lock().unwrap() = None;
                 return Err(LarkPortError::Upstream {
-                    message: "transient network reset".to_owned(),
+                    message: "临时网络重置".to_owned(),
                     retryable: true,
                 });
             }
@@ -398,7 +398,7 @@ impl FeishuAccountClient for MockFeishuClient {
         let delay = *self.state.send_delay.lock().unwrap();
 
         if should_echo {
-            // Simulate Feishu WS echo arriving BEFORE HTTP send response returns!
+            // 模拟飞书 WebSocket 自回显早于 HTTP 发信响应到达。
             let mut echo = make_msg(&msg_id, &req.chat_id, Some(seq as i64), &self.user_id, "echo");
             echo.sender.is_self = true;
             self.push_inbound(InboundFeishuEvent::Messages {
@@ -507,7 +507,7 @@ impl FeishuAccountClient for MockFeishuClient {
         blobs
             .get(media_key)
             .cloned()
-            .ok_or_else(|| LarkPortError::NotFound(format!("media '{media_key}' not found")))
+            .ok_or_else(|| LarkPortError::NotFound(format!("未找到媒体 '{media_key}'")))
     }
 
     async fn raw_rpc(&self, command: &str, payload: serde_json::Value) -> Result<RawRpcResponse> {
@@ -581,18 +581,18 @@ async fn wait_for_account_status(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let actual = core.store().get_account(account_id).await.unwrap();
-    panic!("timed out waiting for account '{account_id}' to reach {expected:?}; actual={actual:?}");
+    panic!("等待账号 '{account_id}' 进入 {expected:?} 状态超时；当前状态={actual:?}");
 }
 
 // ============================================================================
-// Tests
+// 单元测试
 // ============================================================================
 
 #[test]
 fn aead_credential_store_roundtrip_and_tamper_detection() {
     let dir = tempfile::tempdir().unwrap();
 
-    // 1. Auto-generated master.key persistence across store reloads.
+    // 1. 自动生成的 master.key 在重新加载存储后保持一致。
     let store1 = CredentialStore::from_data_dir(dir.path(), None).unwrap();
     assert!(store1.master_key_path().exists());
 
@@ -612,31 +612,31 @@ fn aead_credential_store_roundtrip_and_tamper_detection() {
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].0, "work");
 
-    // 2. Wrong master key fails decryption cleanly.
+    // 2. 使用错误主密钥时应干净地解密失败。
     let wrong_key_store = CredentialStore::from_data_dir(dir.path(), Some([0xAB; 32])).unwrap();
     assert!(wrong_key_store.load("work").is_err());
 
-    // 3. Cross-account file copy fails AAD verification.
+    // 3. 跨账号复制密文文件时应无法通过 AAD 校验。
     let other_path = store1.credentials_path("other").unwrap();
     std::fs::create_dir_all(other_path.parent().unwrap()).unwrap();
     std::fs::copy(&enc_path, &other_path).unwrap();
     assert!(store1.load("other").is_err());
     store1.delete("other").unwrap();
 
-    // 4. Tampered ciphertext fails Poly1305 tag check.
+    // 4. 篡改密文时应无法通过 Poly1305 标签校验。
     let mut tampered = raw_bytes.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 0xFF;
     std::fs::write(&enc_path, &tampered).unwrap();
     assert!(store1.load("work").is_err());
 
-    // 5. Path traversal account_id is rejected.
+    // 5. 包含路径穿越字符的 account_id 应被拒绝。
     assert_eq!(
         store1.save("../escape", &creds).unwrap_err().code(),
         ErrorCode::InvalidArgument
     );
 
-    // 6. Overwrite and delete work cleanly.
+    // 6. 覆盖写入与删除操作正常生效。
     store1.save("work", &creds).unwrap();
     assert!(store1.delete("work").unwrap());
     assert!(!store1.delete("work").unwrap());
@@ -649,7 +649,7 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
     let (bus, mut rx) = tokio::sync::broadcast::channel(64);
     let store = Store::open(dir.path().join("larkport.db"), bus).await.unwrap();
 
-    // Verify WAL mode and exact 6-table schema.
+    // 验证 WAL 模式以及精确的 6 张表结构。
     assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
     let tables = store.table_names().await.unwrap();
     assert_eq!(
@@ -664,10 +664,10 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
         ]
     );
 
-    // Emit realtime & backfill messages and verify monotonic seq_id + broadcast order.
+    // 写入实时与补拉消息，验证 seq_id 单调递增且广播顺序一致。
     let base_time = Utc::now();
     let mut m1 = make_msg("m1", "c1", Some(1), "u1", "hello 1");
-    m1.created_at = base_time - ChronoDuration::days(10); // old (should be pruned by 7-day retention)
+    m1.created_at = base_time - ChronoDuration::days(10); // 较早消息（应被 7 天保留策略清理）
     let mut m2 = make_msg("m2", "c1", Some(2), "u2", "backfill 2");
     m2.created_at = base_time - ChronoDuration::hours(2);
     let mut m3 = make_msg("m3", "c2", Some(1), "u3", "hello 3");
@@ -678,7 +678,7 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
         .await
         .unwrap()
         .unwrap();
-    // Duplicate (account_id, msg_id) must NOT emit a second event.
+    // 重复的 (account_id, msg_id) 不得再次发送事件。
     assert!(
         store
             .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Realtime, m1)
@@ -700,12 +700,12 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
     assert_eq!((e1.seq_id, e2.seq_id, e3.seq_id), (1, 2, 3));
     assert_eq!(store.latest_seq_id().await.unwrap(), 3);
 
-    // Broadcast receiver observes exact monotonic seq_id order.
+    // 广播接收端观察到严格单调递增的 seq_id 顺序。
     assert_eq!(rx.recv().await.unwrap().seq_id, 1);
     assert_eq!(rx.recv().await.unwrap().seq_id, 2);
     assert_eq!(rx.recv().await.unwrap().seq_id, 3);
 
-    // query_events_after with include_backfill = false skips seq 2.
+    // include_backfill = false 时，query_events_after 跳过 seq 2。
     let no_bf = store
         .query_events_after(Some("work"), 0, 10, false)
         .await
@@ -720,7 +720,7 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
     assert_eq!(with_bf.len(), 2);
     assert_eq!(with_bf[1].delivery_mode, DeliveryMode::Backfill);
 
-    // replay_events `--last 2` returns seq 2, 3 in ascending order.
+    // replay_events `--last 2` 按升序返回 seq 2、3。
     let replay_last = store
         .replay_events(EventReplayQuery {
             limit: Some(2),
@@ -734,7 +734,7 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
         vec![2, 3]
     );
 
-    // replay_events filtered by chat_id & since_seq.
+    // 按 chat_id 与 since_seq 过滤 replay_events。
     let replay_c1 = store
         .replay_events(EventReplayQuery {
             chat_id: Some("c1".to_owned()),
@@ -746,7 +746,7 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
     assert_eq!(replay_c1.events.len(), 1);
     assert_eq!(replay_c1.events[0].seq_id, 2);
 
-    // Retention pruning deletes event older than 7 days and fingerprints older than 24h.
+    // 过期清理删除早于 7 天的事件以及超过 24 小时的发信指纹。
     store.register_outbound_cid("work", "cid-old").await.unwrap();
     let future_now_ms = (base_time + ChronoDuration::hours(25)).timestamp_millis();
     let (pruned_events, pruned_fps) = store.prune_retention(7, future_now_ms).await.unwrap();
@@ -786,7 +786,7 @@ async fn qr_login_lifecycle_auto_starts_supervisor_and_restarts_from_disk() {
         .unwrap();
     assert!(start.qr_content.contains("qrlogin"));
 
-    // Long-poll 1 observes Scanned transition.
+    // 第一次长轮询观察到 Scanned 状态变更。
     let p1 = core
         .poll_qr_login("work", &start.session_id, Some(2))
         .await
@@ -796,7 +796,7 @@ async fn qr_login_lifecycle_auto_starts_supervisor_and_restarts_from_disk() {
         QrLoginStatus::Scanned | QrLoginStatus::Confirmed
     ));
 
-    // Long-poll until Confirmed.
+    // 继续长轮询直至 Confirmed。
     let final_poll = if p1.status == QrLoginStatus::Confirmed {
         p1
     } else {
@@ -805,16 +805,16 @@ async fn qr_login_lifecycle_auto_starts_supervisor_and_restarts_from_disk() {
             .unwrap()
     };
     assert_eq!(final_poll.status, QrLoginStatus::Confirmed);
-    let summary = final_poll.account.expect("account summary on confirmed");
+    let summary = final_poll.account.expect("确认登录后应返回账号摘要");
     assert_eq!(summary.account_id, "work");
     assert_eq!(summary.user_id.as_deref(), Some("u-qr-1"));
 
-    // Encrypted credentials persisted and supervisor auto-started to Running!
+    // 加密凭证已落盘，且账号监管任务已自动启动至 Running 状态。
     assert!(core.credential_store().load("work").unwrap().is_some());
     wait_for_account_status(&core, "work", AccountStatus::Running).await;
     core.shutdown().await;
 
-    // Re-opening LarkPortCore on same data_dir auto-loads credentials & starts account!
+    // 在同一 data_dir 重新打开 LarkPortCore 时应自动加载凭证并启动账号。
     let factory2 = Arc::new(MockClientFactory::new());
     let core2 = LarkPortCore::open_with_options(
         cfg,
@@ -867,7 +867,7 @@ async fn unique_region_user_lock_rejects_duplicate_alias_but_allows_other_region
     .unwrap();
     wait_for_account_status(&core, "work", AccountStatus::Running).await;
 
-    // Duplicate alias for the same (Feishu, u-1) via cookie import -> Conflict!
+    // 为同一 (Feishu, u-1) 通过导入 Cookie 绑定重复别名 -> 返回 Conflict。
     let conflict_err = core
         .import_cookie(
             "work-dup",
@@ -881,7 +881,7 @@ async fn unique_region_user_lock_rejects_duplicate_alias_but_allows_other_region
     assert_eq!(conflict_err.code(), ErrorCode::Conflict);
     assert!(core.credential_store().load("work-dup").unwrap().is_none());
 
-    // Duplicate alias for the same (Feishu, u-1) via QR login -> Conflict!
+    // 为同一 (Feishu, u-1) 通过扫码登录绑定重复别名 -> 返回 Conflict。
     qr_driver.push_poll(Ok(QrLoginPollOutcome::Confirmed(Box::new(make_creds(
         Region::Feishu,
         "u-1",
@@ -908,7 +908,7 @@ async fn unique_region_user_lock_rejects_duplicate_alias_but_allows_other_region
             .is_none()
     );
 
-    // Same user_id in Lark region (different region) succeeds cleanly!
+    // 不同区域（Lark）的同一 user_id 可正常绑定。
     core.import_cookie(
         "intl",
         CookieImportRequest {
@@ -920,7 +920,7 @@ async fn unique_region_user_lock_rejects_duplicate_alias_but_allows_other_region
     .unwrap();
     wait_for_account_status(&core, "intl", AccountStatus::Running).await;
 
-    // Re-importing cookie for the SAME alias "work" succeeds (replaces its own supervisor).
+    // 对同一别名 "work" 重新导入 Cookie 允许成功（替换原有监管任务）。
     core.import_cookie(
         "work",
         CookieImportRequest {
@@ -946,7 +946,7 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
     qr_driver.register_cookie("cookie-flaky", make_creds(Region::Feishu, "u-flaky", "Flaky"));
 
     *factory.state_for("exp").connect_behavior.lock().unwrap() =
-        ConnectBehavior::FailAuthExpired("session revoked by server".to_owned());
+        ConnectBehavior::FailAuthExpired("会话已被服务端吊销".to_owned());
     *factory.state_for("flaky").connect_behavior.lock().unwrap() =
         ConnectBehavior::FailTransientOnceThenStay;
 
@@ -973,9 +973,9 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
     .unwrap();
 
     let acc = wait_for_account_status(&core, "exp", AccountStatus::AuthRequired).await;
-    assert!(acc.last_error.as_deref().unwrap_or("").contains("revoked"));
+    assert!(acc.last_error.as_deref().unwrap_or("").contains("吊销"));
 
-    // Verify account.status_changed event has action_required = true.
+    // 验证 account.status_changed 事件携带 action_required = true。
     let mut saw_action_required = false;
     for _ in 0..10 {
         if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), bus_rx.recv()).await
@@ -988,9 +988,9 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
             break;
         }
     }
-    assert!(saw_action_required, "expected action_required status event");
+    assert!(saw_action_required, "应收到包含 action_required 的状态变更事件");
 
-    // Wait longer than multiple backoff cycles and confirm supervisor STOPPED retrying.
+    // 等待超过多个退避周期，确认监管任务已停止重试。
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(
         factory
@@ -1000,7 +1000,7 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
         1
     );
 
-    // Outbound calls on AuthRequired account immediately return AccountAuthExpired.
+    // 对处于 AuthRequired 状态的账号发起出站调用应立即返回 AccountAuthExpired。
     let send_err = core
         .send_message(
             SendMessageRequest {
@@ -1018,7 +1018,7 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
         .unwrap_err();
     assert_eq!(send_err.code(), ErrorCode::AccountAuthExpired);
 
-    // Contrast: transient error DOES reconnect and reach Running on attempt 2.
+    // 对照组：临时错误会触发重连，并在第 2 次尝试时进入 Running 状态。
     core.import_cookie(
         "flaky",
         CookieImportRequest {
@@ -1049,7 +1049,7 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
 
     qr_driver.register_cookie("cookie-bf", make_creds(Region::Feishu, "u-bf", "Backfiller"));
 
-    // Configure remote chat with positions 1..=13.
+    // 配置远端会话消息位置 1..=13。
     let chat = ChatDetail {
         summary: ChatSummary {
             chat_id: "c-gap".to_owned(),
@@ -1087,7 +1087,7 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
     .await
     .unwrap();
 
-    // Pre-seed local chat at last_position = 10 AND pre-ingest m13 (simulating realtime arrival before backfill).
+    // 预置本地会话 last_position = 10，并预先写入 m13（模拟实时消息早于补拉到达）。
     core.store()
         .upsert_chat_metadata("bf", &chat)
         .await
@@ -1106,7 +1106,7 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
         .await
         .unwrap();
 
-    // Confirm last_position stayed at 10 (not jumped over gap 11..12).
+    // 确认 last_position 保持在 10，不会越过 11..12 的缺口。
     assert_eq!(
         core.get_chat(Some("bf"), "c-gap")
             .await
@@ -1115,7 +1115,7 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
         10
     );
 
-    // Connecting account triggers immediate backfill right after WS Running!
+    // 账号连接进入 Running 后立即触发补拉。
     core.import_cookie(
         "bf",
         CookieImportRequest {
@@ -1127,7 +1127,7 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
     .unwrap();
     wait_for_account_status(&core, "bf", AccountStatus::Running).await;
 
-    // Wait for backfill to advance chats.last_position to 13.
+    // 等待补拉将 chats.last_position 推进到 13。
     for _ in 0..100 {
         if core
             .get_chat(Some("bf"), "c-gap")
@@ -1148,7 +1148,7 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
         13
     );
 
-    // Events for c-gap: m13 (realtime) + m11 (backfill) + m12 (backfill); NO duplicate m13!
+    // c-gap 的事件顺序应为 m13（实时）+ m11（补拉）+ m12（补拉），且不重复生成 m13。
     let replay = core
         .replay_events(EventReplayQuery {
             account: Some("bf".to_owned()),
@@ -1251,7 +1251,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     let client = factory.client_for("work").unwrap();
     let mut bus_rx = core.subscribe_events().await.unwrap();
 
-    // 1. Inbound message from a bot in a topic group: enriches bot role, chat metadata, and topic anchor!
+    // 1. 话题群中机器人发来的入站消息：补全机器人身份、会话元数据与话题锚点。
     let mut topic_root = make_msg("m-root", "c-topic", Some(1), "u-bot", "topic starter");
     topic_root.content.mentions.push(Mention {
         user_id: "u-self".to_owned(),
@@ -1274,7 +1274,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         .unwrap()
         .unwrap();
     let EventData::MessageReceived(msg1) = &ev1.data else {
-        panic!("expected MessageReceived");
+        panic!("期望收到 MessageReceived 事件");
     };
     assert_eq!(msg1.sender.chatter_type, ChatterType::Bot);
     assert_eq!(msg1.sender.name.as_deref(), Some("AlertBot"));
@@ -1291,15 +1291,15 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         .unwrap()
         .unwrap();
     let EventData::MessageReceived(msg2) = &ev2.data else {
-        panic!("expected MessageReceived");
+        panic!("期望收到 MessageReceived 事件");
     };
     assert_eq!(msg2.thread.reply_anchor.as_deref(), Some("m-root"));
 
-    // Both chatter & chat were cached after first lookup (only 1 upstream fetch each!).
+    // 联系人与会话信息在首次查询后已缓存（各自仅触发 1 次上游拉取）。
     assert_eq!(state.pull_chatters_calls.load(Ordering::SeqCst), 1);
     assert_eq!(state.pull_chats_calls.load(Ordering::SeqCst), 1);
 
-    // 2. Send with Idempotency-Key + echo arriving BEFORE HTTP send finishes (race test!).
+    // 2. 携带 Idempotency-Key 发信，且模拟回显早于 HTTP 响应到达（并发竞态测试）。
     let req = SendMessageRequest {
         account_id: "work".to_owned(),
         chat_id: "c-topic".to_owned(),
@@ -1307,7 +1307,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
             text: "reply inside topic".to_owned(),
             mentions: vec![],
         },
-        // Even with ReplyMode::Quote, topic group forces root_id = m-root!
+        // 即便指定 ReplyMode::Quote，话题群仍强制设置 root_id = m-root。
         reply: Some(ReplyTarget {
             mode: ReplyMode::Quote,
             target_msg_id: "m-child".to_owned(),
@@ -1317,7 +1317,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         .send_message(req.clone(), Some("idem-key-1"))
         .await
         .unwrap();
-    // Repeated call with same Idempotency-Key returns cached response without sending again!
+    // 使用相同的 Idempotency-Key 重复调用应直接返回缓存响应，不重复发信。
     let resp2 = core
         .send_message(req.clone(), Some("idem-key-1"))
         .await
@@ -1325,26 +1325,26 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     assert_eq!(resp1, resp2);
     assert_eq!(state.send_counter.load(Ordering::SeqCst), 1);
 
-    // Check resolved anchors for topic group reply.
+    // 检查话题群回复解析出的锚点。
     {
         let sends = state.recorded_sends.lock().unwrap();
         assert_eq!(sends[0].root_id.as_deref(), Some("m-root"));
         assert_eq!(sends[0].parent_id.as_deref(), Some("m-child"));
     }
 
-    // Verify WS echo that arrived mid-send was STILL accurately tagged `sent_by_larkport = true`!
+    // 验证发信途中提前到达的 WebSocket 自回显仍被准确标记为 sent_by_larkport = true。
     let echo_ev = tokio::time::timeout(Duration::from_secs(2), bus_rx.recv())
         .await
         .unwrap()
         .unwrap();
     let EventData::MessageReceived(echo_msg) = &echo_ev.data else {
-        panic!("expected echoed MessageReceived");
+        panic!("期望收到自回显的 MessageReceived 事件");
     };
     assert_eq!(echo_msg.msg_id, resp1.msg_id);
     assert!(echo_msg.sender.is_self);
     assert!(echo_msg.flags.sent_by_larkport);
 
-    // 3. Contrast: manual self-message NOT sent through LarkPort stays `sent_by_larkport = false`.
+    // 3. 对照组：非 LarkPort 发送的本人手工消息保持 sent_by_larkport = false。
     let manual_self = make_msg("m-manual-self", "c-norm", Some(1), "u-self", "typed on phone");
     client
         .push_inbound(InboundFeishuEvent::Messages {
@@ -1357,13 +1357,13 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         .unwrap()
         .unwrap();
     let EventData::MessageReceived(manual_msg) = &manual_ev.data else {
-        panic!("expected manual MessageReceived");
+        panic!("期望收到手工消息的 MessageReceived 事件");
     };
     assert!(manual_msg.sender.is_self);
     assert!(!manual_msg.flags.sent_by_larkport);
 
-    // 4. Smart reply in normal group: Quote sets root_id=None, parent_id=Some(target);
-    //    Thread sets root_id=Some(target), parent_id=Some(target).
+    // 4. 普通群智能回复：Quote 设置 root_id=None、parent_id=Some(target)；
+    //    Thread 设置 root_id=Some(target)、parent_id=Some(target)。
     *state.echo_during_send.lock().unwrap() = false;
     *state.send_delay.lock().unwrap() = None;
     core.send_message(
@@ -1408,7 +1408,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         assert_eq!(sends[2].parent_id.as_deref(), Some("m-manual-self"));
     }
 
-    // 5. Recall, reactions, forward, mark_read, search, create_p2p, upload_media, raw_rpc, history auto-pull.
+    // 5. 验证撤回、表情回复、转发、已读回执、搜索、创建单聊、上传媒体、原始 RPC 与历史自动回源。
     core.recall_message(
         "m-child",
         RecallRequest {
@@ -1496,7 +1496,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         .unwrap();
     assert_eq!(rpc.status, 0);
 
-    // History Auto fallback pulls missing messages from upstream and caches them locally.
+    // HistorySource::Auto 在本地不足时回源拉取缺失消息并归档到本地。
     state.messages_by_chat.lock().unwrap().insert(
         "c-norm".to_owned(),
         vec![
@@ -1535,7 +1535,7 @@ async fn media_cache_lru_and_ttl_eviction_plus_engine_integration() {
     let dir = tempfile::tempdir().unwrap();
     let cache_dir = dir.path().join("media_cache");
 
-    // 1. Direct LRU + TTL deterministic test with 10-byte limit and 1000ms TTL.
+    // 1. 使用 10 字节容量上限与 1000ms TTL 进行确定性 LRU + TTL 淘汰测试。
     let cache = MediaCache::open_with_limits(&cache_dir, 10, Duration::from_millis(1000)).unwrap();
 
     let q_a = MediaDownloadQuery {
@@ -1564,21 +1564,21 @@ async fn media_cache_lru_and_ttl_eviction_plus_engine_integration() {
     cache.put_at(&q_b, blob(b"67890"), 110).await.unwrap();
     assert_eq!(cache.stats().await.unwrap(), (2, 10));
 
-    // Touch A so B becomes least recently used.
+    // 访问 A，使 B 成为最近最少使用的条目。
     assert!(cache.get_at(&q_a, 120).await.unwrap().is_some());
 
-    // Insert C (5 bytes): must evict B (LRU), keeping A and C!
+    // 写入 C（5 字节）：必须淘汰 LRU 条目 B，保留 A 和 C。
     cache.put_at(&q_c, blob(b"abcde"), 130).await.unwrap();
     assert!(cache.get_at(&q_b, 140).await.unwrap().is_none());
     assert!(cache.get_at(&q_a, 140).await.unwrap().is_some());
     assert!(cache.get_at(&q_c, 140).await.unwrap().is_some());
 
-    // Advance clock past TTL (100 + 1000 = 1100): A expires, C (created at 130) is still valid!
+    // 推进时间超过 TTL（100 + 1000 = 1100）：A 过期，创建于 130 的 C 仍有效。
     assert!(cache.get_at(&q_a, 1105).await.unwrap().is_none());
     assert!(cache.get_at(&q_c, 1105).await.unwrap().is_some());
     assert!(cache.get_at(&q_c, 1200).await.unwrap().is_none());
 
-    // 2. End-to-end download_media caching through LarkPortCore.
+    // 2. 通过 LarkPortCore 进行端到端 download_media 缓存集成测试。
     let cfg = test_config(dir.path());
     let qr_driver = Arc::new(MockQrDriver::new());
     let factory = Arc::new(MockClientFactory::new());
@@ -1623,7 +1623,7 @@ async fn media_cache_lru_and_ttl_eviction_plus_engine_integration() {
     let d2 = core.download_media(dl_q).await.unwrap();
     assert_eq!(d1.bytes, Bytes::from_static(b"png-bytes"));
     assert_eq!(d2.bytes, Bytes::from_static(b"png-bytes"));
-    // Upstream client was only called once; 2nd call hit disk cache!
+    // 上游客户端仅被调用一次，第二次请求直接命中磁盘缓存。
     assert_eq!(
         factory
             .state_for("work")
@@ -1699,7 +1699,7 @@ async fn delete_account_with_purge_data_cleans_only_target_account() {
         .await
         .unwrap();
 
-    // Delete acc-a with purge_data = true.
+    // 以 purge_data = true 删除 acc-a。
     core.delete_account("acc-a", true).await.unwrap();
 
     assert!(core.credential_store().load("acc-a").unwrap().is_none());
@@ -1724,18 +1724,18 @@ async fn delete_account_with_purge_data_cleans_only_target_account() {
         ..Default::default()
     }).await.unwrap().chats.is_empty());
 
-    // acc-b remains completely intact!
+    // acc-b 的全部数据保持完好。
     assert!(core.credential_store().load("acc-b").unwrap().is_some());
     assert!(core.get_message(Some("acc-b"), "mb-1").await.is_ok());
     assert_eq!(core.list_accounts().await.unwrap().len(), 1);
 
-    // Deleting acc-a again returns AccountNotFound.
+    // 再次删除 acc-a 应返回 AccountNotFound。
     assert_eq!(
         core.delete_account("acc-a", true).await.unwrap_err().code(),
         ErrorCode::AccountNotFound
     );
 
-    // Because acc-a released its (Feishu, u-a) uniqueness lock, a new alias can now connect as u-a!
+    // acc-a 释放 (Feishu, u-a) 唯一性锁后，新别名可重新以 u-a 身份连接。
     core.import_cookie(
         "acc-a-reborn",
         CookieImportRequest {
@@ -1771,7 +1771,7 @@ async fn public_open_reconnect_recall_and_delete_without_purge() {
         updated_at: Utc::now(),
     });
 
-    // Exercise exact public LarkPortCore::open(...) signature.
+    // 验证对外公开的 LarkPortCore::open(...) 签名。
     let core = LarkPortCore::open(cfg, qr_driver, factory.clone())
         .await
         .unwrap();
@@ -1787,7 +1787,7 @@ async fn public_open_reconnect_recall_and_delete_without_purge() {
     .unwrap();
     wait_for_account_status(&core, "main", AccountStatus::Running).await;
 
-    // list_chats with refresh=true & query filter.
+    // 验证带 refresh=true 与关键字过滤的 list_chats。
     let chats = core
         .list_chats(ChatListQuery {
             account: Some("main".to_owned()),
@@ -1800,7 +1800,7 @@ async fn public_open_reconnect_recall_and_delete_without_purge() {
     assert_eq!(chats.chats.len(), 1);
     assert_eq!(chats.chats[0].summary.chat_id, "c-rd");
 
-    // Emit message.recalled through WS inbound pipeline.
+    // 通过 WebSocket 入站流水线发送 message.recalled 事件。
     let mut bus_rx = core.subscribe_events().await.unwrap();
     let client = factory.client_for("main").unwrap();
     client
@@ -1818,19 +1818,19 @@ async fn public_open_reconnect_recall_and_delete_without_purge() {
     assert_eq!(recalled_ev.event_type(), EventType::MessageRecalled);
     assert_eq!(recalled_ev.msg_id(), Some("m-gone"));
 
-    // reconnect_account restarts supervisor and increments connect_attempts.
+    // reconnect_account 重启监管任务并递增 connect_attempts。
     let before_attempts = state.connect_attempts.load(Ordering::SeqCst);
     core.reconnect_account("main").await.unwrap();
     wait_for_account_status(&core, "main", AccountStatus::Running).await;
     assert!(state.connect_attempts.load(Ordering::SeqCst) > before_attempts);
 
-    // Status endpoint reports version, latest_seq_id, and active accounts.
+    // status 接口返回版本、latest_seq_id 与活跃账号列表。
     let status = core.status().await.unwrap();
     assert_eq!(status.version, VERSION);
     assert!(status.latest_seq_id >= recalled_ev.seq_id);
     assert_eq!(status.accounts.len(), 1);
 
-    // delete_account(purge_data=false) deletes credentials/account row while keeping events!
+    // delete_account(purge_data=false) 仅删除凭证与账号记录，保留历史事件。
     core.delete_account("main", false).await.unwrap();
     assert!(core.credential_store().load("main").unwrap().is_none());
     assert!(core.list_accounts().await.unwrap().is_empty());

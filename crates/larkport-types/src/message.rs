@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Normalized chat category.
+/// 规范化后的会话类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatType {
@@ -12,7 +12,7 @@ pub enum ChatType {
     Unknown,
 }
 
-/// Normalized chatter (sender) category.
+/// 规范化后的参与者（发送者）类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatterType {
@@ -23,7 +23,7 @@ pub enum ChatterType {
     Unknown,
 }
 
-/// Normalized message type.
+/// 规范化后的消息类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageType {
@@ -44,7 +44,7 @@ pub enum MessageType {
     Unknown,
 }
 
-/// Conversation thread scope for a message.
+/// 消息所属的会话/话题作用域。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadScope {
@@ -53,7 +53,7 @@ pub enum ThreadScope {
     Topic,
 }
 
-/// Attachment media category extracted into top-level `attachments[]`.
+/// 提取到顶层 `attachments[]` 中的附件媒体类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
@@ -64,7 +64,7 @@ pub enum AttachmentKind {
     Sticker,
 }
 
-/// Compact chat summary embedded in normalized messages and event envelopes.
+/// 嵌入在规范化消息与事件信封中的精简会话摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSummary {
     pub chat_id: String,
@@ -77,7 +77,7 @@ pub struct ChatSummary {
     pub name: Option<String>,
 }
 
-/// Extended chat metadata returned by `/api/v1/chats` and stored in SQLite.
+/// 由 `/api/v1/chats` 返回并存储于 SQLite 的扩展会话元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatDetail {
     #[serde(flatten)]
@@ -87,7 +87,7 @@ pub struct ChatDetail {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Cached chatter metadata resolved via `PullChattersByIdsRequest`.
+/// 通过 `PullChattersByIdsRequest` 解析并缓存的参与者元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatterInfo {
     pub chatter_id: String,
@@ -96,7 +96,7 @@ pub struct ChatterInfo {
     pub chatter_type: ChatterType,
 }
 
-/// Sender summary embedded in a normalized message.
+/// 嵌入在规范化消息中的发送者摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SenderSummary {
     pub user_id: String,
@@ -107,7 +107,7 @@ pub struct SenderSummary {
     pub is_self: bool,
 }
 
-/// Processing flags for loop-prevention and attention routing.
+/// 用于防自循环与关注路由的消息处理标记。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageFlags {
     #[serde(default)]
@@ -116,7 +116,7 @@ pub struct MessageFlags {
     pub sent_by_larkport: bool,
 }
 
-/// Reply/thread anchor metadata normalized across normal groups and topic groups.
+/// 跨普通群与话题群统一规范化的回复/话题锚点元数据。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadInfo {
     #[serde(default)]
@@ -129,7 +129,7 @@ pub struct ThreadInfo {
     pub parent_id: Option<String>,
 }
 
-/// Mentioned user within a message body.
+/// 消息正文中被 `@` 提及的用户信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mention {
     pub user_id: String,
@@ -138,7 +138,7 @@ pub struct Mention {
     pub is_me: bool,
 }
 
-/// Unified attachment metadata extracted from standalone or rich-text embedded media.
+/// 从独立媒体消息或富文本内嵌媒体中提取的统一附件元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub index: u32,
@@ -158,7 +158,7 @@ pub struct Attachment {
     pub encrypted: bool,
 }
 
-/// Interactive card summary.
+/// 交互式卡片消息摘要。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardSummary {
     #[serde(default)]
@@ -169,7 +169,7 @@ pub struct CardSummary {
     pub raw_json: Option<serde_json::Value>,
 }
 
-/// Single nested message inside a merged-forward bundle.
+/// 合并转发包内的单条嵌套消息。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeForwardItem {
     pub msg_id: String,
@@ -181,7 +181,7 @@ pub struct MergeForwardItem {
     pub attachments: Vec<Attachment>,
 }
 
-/// Summary of a merged-forward message.
+/// 合并转发消息摘要。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeForwardSummary {
     #[serde(default)]
@@ -190,7 +190,7 @@ pub struct MergeForwardSummary {
     pub messages: Vec<MergeForwardItem>,
 }
 
-/// Normalized message content payload.
+/// 规范化后的消息内容载荷。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MessageContent {
     #[serde(default)]
@@ -207,8 +207,7 @@ pub struct MessageContent {
     pub merge_forward: Option<MergeForwardSummary>,
 }
 
-/// Canonical normalized message structure shared by `message.received` events,
-/// SQLite archival, history queries, and search results.
+/// 在 `message.received` 事件、SQLite 归档、历史消息查询与搜索结果间复用的标准规范化消息结构。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedMessage {
     pub msg_id: String,

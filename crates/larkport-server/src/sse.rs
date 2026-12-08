@@ -14,9 +14,9 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::AppState;
 use crate::error::{ApiQuery, ApiResult, AppError};
 
-/// Number of persisted events fetched per batch during SSE catch-up and lag recovery.
+/// SSE 补齐与落后追赶阶段每次查询的持久化事件批次大小。
 const CATCHUP_BATCH_SIZE: usize = 256;
-/// Bounded per-client SSE outbound buffer depth.
+/// 单个 SSE 客户端有界出站缓冲通道容量。
 const SSE_CHANNEL_CAPACITY: usize = 128;
 
 static X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
@@ -30,14 +30,13 @@ struct SseStreamParams {
     heartbeat_interval: Duration,
 }
 
-/// `GET /api/v1/events/stream` — Gap-free SSE event stream.
+/// `GET /api/v1/events/stream` —— 无间隙 SSE 事件流。
 ///
-/// Guarantees zero loss and zero duplication across the historical catch-up -> live handoff:
-/// 1. Subscribe to `engine.subscribe_events()` FIRST before querying SQLite or reading `latest_seq_id`.
-/// 2. Batch-query persisted events after `since_seq` / `Last-Event-ID` (unless `from_now=true`).
-/// 3. Switch to live broadcast, dropping duplicates (`<= last_seen_seq`) and recovering from
-///    `RecvError::Lagged` or sequence gaps via SQLite catch-up.
-/// 4. Emit periodic `heartbeat` frames and disable proxy buffering (`X-Accel-Buffering: no`, `Cache-Control: no-cache`).
+/// 在历史补齐向实时流切换的过程中保证不丢事件、不重复投递：
+/// 1. 在查询 SQLite 或读取 `latest_seq_id` 之前，先调用 `engine.subscribe_events()` 订阅实时广播。
+/// 2. 分批查询 `since_seq` / `Last-Event-ID` 之后的持久化事件（`from_now=true` 时跳过）。
+/// 3. 切换至实时广播，丢弃重复事件（`<= last_seen_seq`），并在遇到 `RecvError::Lagged` 或序号缺口时通过 SQLite 补齐。
+/// 4. 定期发送 `heartbeat` 心跳帧，并通过响应头禁用代理缓冲（`X-Accel-Buffering: no`、`Cache-Control: no-cache`）。
 pub(crate) async fn stream_events(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -51,11 +50,11 @@ pub(crate) async fn stream_events(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    // Step 1: Subscribe to live broadcast BEFORE any storage read so no event can slip through.
+    // 第一步：在任何存储读取之前先订阅实时广播，避免切换窗口内遗漏事件。
     let broadcast_rx = state.engine.subscribe_events().await?;
 
     let (initial_cursor, skip_catchup, initial_batch) = if let Some(resume_seq) = last_event_id {
-        // Explicit Last-Event-ID reconnect always resumes strictly after the client's last event.
+        // 显式携带 Last-Event-ID 重连时，始终严格从客户端最后收到的事件之后恢复。
         let batch = state
             .engine
             .query_events_after(
@@ -116,7 +115,7 @@ fn parse_last_event_id(headers: &HeaderMap) -> ApiResult<Option<u64>> {
     };
     let text = raw.to_str().map_err(|_| {
         AppError::new(LarkPortError::InvalidArgument(
-            "Last-Event-ID header must be valid ASCII/UTF-8".to_owned(),
+            "Last-Event-ID 请求头必须是有效的 ASCII/UTF-8 编码".to_owned(),
         ))
     })?;
     let trimmed = text.trim();
@@ -125,7 +124,7 @@ fn parse_last_event_id(headers: &HeaderMap) -> ApiResult<Option<u64>> {
     }
     let seq = trimmed.parse::<u64>().map_err(|_| {
         AppError::new(LarkPortError::InvalidArgument(format!(
-            "invalid Last-Event-ID '{trimmed}': expected non-negative integer"
+            "Last-Event-ID '{trimmed}' 无效：必须为非负整数"
         )))
     })?;
     Ok(Some(seq))
@@ -139,7 +138,7 @@ async fn drive_sse_stream(
 ) {
     let mut last_seen_seq = params.initial_cursor;
 
-    // Phase 1: Drain historical catch-up batches.
+    // 阶段 1：清空历史补齐批次。
     if !params.skip_catchup {
         let first_len = params.initial_batch.len();
         let prev = last_seen_seq;
@@ -169,7 +168,7 @@ async fn drive_sse_stream(
         }
     }
 
-    // Phase 2: Stream live broadcast events with heartbeat keepalive and gap/lag recovery.
+    // 阶段 2：推送实时广播事件，同时维持心跳保活并处理缺口/落后追赶。
     let mut heartbeat = tokio::time::interval_at(
         tokio::time::Instant::now() + params.heartbeat_interval,
         params.heartbeat_interval,
@@ -179,7 +178,7 @@ async fn drive_sse_stream(
     loop {
         tokio::select! {
             () = tx.closed() => {
-                tracing::debug!("SSE client disconnected");
+                tracing::debug!("SSE 客户端已断开连接");
                 break;
             }
             _ = heartbeat.tick() => {
@@ -196,7 +195,7 @@ async fn drive_sse_stream(
                         }
                     }
                     Err(err) => {
-                        tracing::error!(error = %err, "failed to serialize SSE heartbeat");
+                        tracing::error!(error = %err, "序列化 SSE 心跳事件失败");
                         break;
                     }
                 }
@@ -238,7 +237,7 @@ async fn drive_sse_stream(
                                 tracing::error!(
                                     error = %err,
                                     seq_id = event.seq_id,
-                                    "failed to serialize live SSE event"
+                                    "序列化实时 SSE 事件失败"
                                 );
                                 break;
                             }
@@ -248,7 +247,7 @@ async fn drive_sse_stream(
                         tracing::warn!(
                             skipped,
                             last_seen_seq,
-                            "SSE live broadcast receiver lagged; catching up from storage"
+                            "SSE 实时广播接收端发生落后，正在从持久化存储补齐"
                         );
                         if !catchup_and_send(
                             engine.as_ref(),
@@ -263,7 +262,7 @@ async fn drive_sse_stream(
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => {
-                        tracing::debug!("event broadcast channel closed; closing SSE stream");
+                        tracing::debug!("事件广播通道已关闭，结束 SSE 事件流");
                         break;
                     }
                 }
@@ -297,7 +296,7 @@ async fn catchup_and_send(
                 tracing::error!(
                     error = %err,
                     cursor = *last_seen_seq,
-                    "failed to query persisted events during SSE catch-up"
+                    "SSE 补齐阶段查询持久化事件失败"
                 );
                 return false;
             }
@@ -344,7 +343,7 @@ async fn emit_batch(
                 tracing::error!(
                     error = %err,
                     seq_id = event.seq_id,
-                    "failed to serialize catch-up SSE event"
+                    "序列化补齐 SSE 事件失败"
                 );
                 return false;
             }
@@ -375,8 +374,8 @@ fn encode_sse_event(envelope: &EventEnvelope) -> Result<Event, serde_json::Error
     let mut event = Event::default()
         .event(envelope.event_type().as_str())
         .data(payload);
-    // Only attach SSE `id` for persisted events (seq_id > 0); heartbeats carry seq_id == 0
-    // and must never overwrite a client's Last-Event-ID cursor.
+    // 仅对持久化事件（seq_id > 0）附加 SSE `id`；心跳帧的 seq_id 为 0，
+    // 严禁覆盖客户端的 Last-Event-ID 游标。
     if envelope.seq_id > 0 && envelope.event_type() != EventType::Heartbeat {
         event = event.id(envelope.seq_id.to_string());
     }

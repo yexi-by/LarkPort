@@ -1,6 +1,6 @@
-# LarkPort Protocol Extractor (`@larkport/proto-extractor`)
+# LarkPort 协议抽取工具（`@larkport/proto-extractor`）
 
-面向 LarkPort 的 Clean-room TypeScript 协议抽取、编译与差异追踪工具链，用于产出供 Rust 侧 `larkport-proto`（`prost-reflect`）直接加载的标准 Protobuf 二进制描述符（`proto/generated/descriptor.bin`）与 IM 网关命令映射表（`proto/generated/cmd_map.json`）。
+面向 LarkPort 的独立 TypeScript 协议抽取、编译与差异追踪工具链，用于产出供 Rust 侧 `larkport-proto`（`prost-reflect`）直接加载的标准 Protobuf 二进制描述符（`proto/generated/descriptor.bin`）与 IM 网关命令映射表（`proto/generated/cmd_map.json`）。
 
 ## 技术基线
 
@@ -20,13 +20,13 @@
 # 安装依赖
 pnpm install
 
-# 编译 Clean-room 基线 Schema，生成 ../../proto/generated/{cmd_map.json,descriptor.bin}
+# 编译基线 Schema，生成 ../../proto/generated/{cmd_map.json,descriptor.bin}
 pnpm run generate
 
 # 从本地 JS Bundle 目录抽取 .proto 与 cmd_map.json
 pnpm run extract -- --input ./path/to/js-chunks --out ./extracted --merge-baseline
 
-# 从公开 Feishu / Lark Web 页面抓取并扫描 JS 分片（遇登录跳转自动降级提示）
+# 从公开飞书 / Lark Web 页面抓取并扫描 JS 分片（遇登录跳转自动降级提示）
 pnpm run extract -- --region feishu --out ./extracted --merge-baseline
 
 # 将 .proto 目录编译为标准 FileDescriptorSet 并校验 cmd_map.json 一致性

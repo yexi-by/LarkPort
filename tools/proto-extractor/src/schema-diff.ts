@@ -67,8 +67,8 @@ function indexDescriptorSet(bytes: Uint8Array): {
   }
 
   function visitMessage(prefix: string, msg: Record<string, unknown>): void {
-    // Skip synthetic mapEntry types when comparing top-level schemas directly;
-    // map fields are still compared via parent message's field descriptor.
+    // 直接对比顶层 Schema 时跳过合成的 mapEntry 类型；
+    // map 字段本身的变更仍会通过父消息的字段描述符进行比对。
     const opts = msg.options as { mapEntry?: boolean } | undefined;
     if (opts?.mapEntry) return;
 
@@ -123,7 +123,7 @@ function describeFieldType(f: DescriptorFieldInfo): string {
 }
 
 /**
- * Diff an older baseline cmd_map.json (and optional descriptor.bin) against a newer one.
+ * 对比旧基线与新版 cmd_map.json（及可选的 descriptor.bin），产出 Schema 差异报告。
  */
 export function diffSchemas(params: {
   baseCmdMap: CmdMapFile;
@@ -139,7 +139,7 @@ export function diffSchemas(params: {
   let messagesRemoved = 0;
   let fieldsChanged = 0;
 
-  // 1. Diff cmd_map.json commands
+  // 1. 对比 cmd_map.json 中的命令定义
   const baseByName = new Map(params.baseCmdMap.commands.map((c) => [c.name, c]));
   const nextByName = new Map(params.nextCmdMap.commands.map((c) => [c.name, c]));
 
@@ -154,7 +154,7 @@ export function diffSchemas(params: {
         kind: "removed",
         before: oldCmd.cmd,
         after: null,
-        detail: `Command "${name}" (cmd ${oldCmd.cmd}) was removed`,
+        detail: `命令 "${name}"（cmd ${oldCmd.cmd}）已移除`,
       });
       continue;
     }
@@ -169,7 +169,7 @@ export function diffSchemas(params: {
         kind: "cmd_renumbered",
         before: oldCmd.cmd,
         after: newCmd.cmd,
-        detail: `Command "${name}" renumbered from cmd ${oldCmd.cmd} to ${newCmd.cmd}`,
+        detail: `命令 "${name}" 的 cmd 编号发生变更：${oldCmd.cmd} -> ${newCmd.cmd}`,
       });
     }
     if (oldCmd.request_type !== newCmd.request_type) {
@@ -181,7 +181,7 @@ export function diffSchemas(params: {
         kind: "request_changed",
         before: oldCmd.request_type,
         after: newCmd.request_type,
-        detail: `Command "${name}" request_type changed: ${oldCmd.request_type} -> ${newCmd.request_type}`,
+        detail: `命令 "${name}" 的 request_type 发生变更：${oldCmd.request_type} -> ${newCmd.request_type}`,
       });
     }
     if (oldCmd.response_type !== newCmd.response_type) {
@@ -193,7 +193,7 @@ export function diffSchemas(params: {
         kind: "response_changed",
         before: oldCmd.response_type,
         after: newCmd.response_type,
-        detail: `Command "${name}" response_type changed: ${oldCmd.response_type ?? "null"} -> ${newCmd.response_type ?? "null"}`,
+        detail: `命令 "${name}" 的 response_type 发生变更：${oldCmd.response_type ?? "null"} -> ${newCmd.response_type ?? "null"}`,
       });
     }
     if (oldCmd.direction !== newCmd.direction) {
@@ -205,7 +205,7 @@ export function diffSchemas(params: {
         kind: "metadata_changed",
         before: oldCmd.direction,
         after: newCmd.direction,
-        detail: `Command "${name}" direction changed: ${oldCmd.direction} -> ${newCmd.direction}`,
+        detail: `命令 "${name}" 的 direction 发生变更：${oldCmd.direction} -> ${newCmd.direction}`,
       });
     }
     if (changed) commandsChanged++;
@@ -221,12 +221,12 @@ export function diffSchemas(params: {
         kind: "added",
         before: null,
         after: newCmd.cmd,
-        detail: `Command "${name}" (cmd ${newCmd.cmd}, req=${newCmd.request_type}) added`,
+        detail: `新增命令 "${name}"（cmd ${newCmd.cmd}，req=${newCmd.request_type}）`,
       });
     }
   }
 
-  // 2. Optionally diff binary FileDescriptorSet messages, fields, and enums
+  // 2. 如提供二进制 FileDescriptorSet，则继续对比消息、字段与枚举
   if (params.baseDescriptor && params.nextDescriptor) {
     const baseIdx = indexDescriptorSet(params.baseDescriptor);
     const nextIdx = indexDescriptorSet(params.nextDescriptor);
@@ -240,7 +240,7 @@ export function diffSchemas(params: {
           scope: "message",
           target: msgName,
           kind: "removed",
-          detail: `Message "${msgName}" was removed`,
+          detail: `消息 "${msgName}" 已移除`,
         });
         continue;
       }
@@ -256,7 +256,7 @@ export function diffSchemas(params: {
             kind: "removed",
             before: describeFieldType(oldField),
             after: null,
-            detail: `Field "${oldField.name}" (tag #${num}) removed from ${msgName}`,
+            detail: `消息 ${msgName} 移除了字段 "${oldField.name}"（tag #${num}）`,
           });
           continue;
         }
@@ -271,7 +271,7 @@ export function diffSchemas(params: {
             kind: "type_changed",
             before: oldTypeDesc,
             after: newTypeDesc,
-            detail: `Field #${num} in ${msgName} changed wire type: ${oldTypeDesc} -> ${newTypeDesc}`,
+            detail: `消息 ${msgName} 的字段 #${num} 线格式类型发生变更：${oldTypeDesc} -> ${newTypeDesc}`,
           });
         }
         if (oldField.label !== newField.label) {
@@ -283,7 +283,7 @@ export function diffSchemas(params: {
             kind: "label_changed",
             before: LABEL_NAMES[oldField.label] ?? String(oldField.label),
             after: LABEL_NAMES[newField.label] ?? String(newField.label),
-            detail: `Field #${num} in ${msgName} changed cardinality: ${LABEL_NAMES[oldField.label]} -> ${LABEL_NAMES[newField.label]}`,
+            detail: `消息 ${msgName} 的字段 #${num} 基数规则发生变更：${LABEL_NAMES[oldField.label]} -> ${LABEL_NAMES[newField.label]}`,
           });
         }
         if (oldField.name !== newField.name) {
@@ -295,7 +295,7 @@ export function diffSchemas(params: {
             kind: "metadata_changed",
             before: oldField.name,
             after: newField.name,
-            detail: `Field #${num} in ${msgName} renamed: ${oldField.name} -> ${newField.name} (wire compatible, JSON name changed)`,
+            detail: `消息 ${msgName} 的字段 #${num} 重命名：${oldField.name} -> ${newField.name}（线格式兼容，JSON 字段名变更）`,
           });
         }
       }
@@ -310,7 +310,7 @@ export function diffSchemas(params: {
             kind: "added",
             before: null,
             after: describeFieldType(newField),
-            detail: `Field "${newField.name}" (tag #${num}, ${describeFieldType(newField)}) added to ${msgName}`,
+            detail: `消息 ${msgName} 新增字段 "${newField.name}"（tag #${num}，${describeFieldType(newField)}）`,
           });
         }
       }
@@ -324,7 +324,7 @@ export function diffSchemas(params: {
           scope: "message",
           target: msgName,
           kind: "added",
-          detail: `Message "${msgName}" added`,
+          detail: `新增消息 "${msgName}"`,
         });
       }
     }
@@ -337,7 +337,7 @@ export function diffSchemas(params: {
           scope: "enum",
           target: enumName,
           kind: "removed",
-          detail: `Enum "${enumName}" was removed`,
+          detail: `枚举 "${enumName}" 已移除`,
         });
         continue;
       }
@@ -351,7 +351,7 @@ export function diffSchemas(params: {
             kind: "removed",
             before: vNum,
             after: null,
-            detail: `Enum value ${enumName}.${vName} (= ${vNum}) was removed`,
+            detail: `枚举值 ${enumName}.${vName}（= ${vNum}）已移除`,
           });
         } else if (nextNum !== vNum) {
           items.push({
@@ -361,7 +361,7 @@ export function diffSchemas(params: {
             kind: "enum_value_changed",
             before: vNum,
             after: nextNum,
-            detail: `Enum value ${enumName}.${vName} changed number: ${vNum} -> ${nextNum}`,
+            detail: `枚举值 ${enumName}.${vName} 编号发生变更：${vNum} -> ${nextNum}`,
           });
         }
       }
@@ -374,7 +374,7 @@ export function diffSchemas(params: {
             kind: "added",
             before: null,
             after: vNum,
-            detail: `Enum value ${enumName}.${vName} (= ${vNum}) added`,
+            detail: `新增枚举值 ${enumName}.${vName}（= ${vNum}）`,
           });
         }
       }
@@ -387,7 +387,7 @@ export function diffSchemas(params: {
           scope: "enum",
           target: enumName,
           kind: "added",
-          detail: `Enum "${enumName}" added`,
+          detail: `新增枚举 "${enumName}"`,
         });
       }
     }
@@ -402,7 +402,7 @@ export function diffSchemas(params: {
     else info++;
   }
 
-  // Deterministic ordering: breaking first, then non_breaking, then info
+  // 确定性排序：破坏性变更优先，其次非破坏性新增，最后提示信息
   const order: Record<SchemaDiffItem["severity"], number> = {
     breaking: 0,
     non_breaking: 1,
@@ -428,18 +428,18 @@ export function diffSchemas(params: {
 }
 
 /**
- * Format a SchemaDiffReport into readable terminal text.
+ * 将 SchemaDiffReport 格式化为可读的终端报告文本。
  */
 export function formatDiffReport(report: SchemaDiffReport): string {
   const { summary, items } = report;
   const lines: string[] = [
-    `Schema Diff Summary: ${summary.breaking} breaking, ${summary.nonBreaking} added/non-breaking, ${summary.info} info`,
-    `  Commands: +${summary.commandsAdded} added, -${summary.commandsRemoved} removed, ~${summary.commandsChanged} changed`,
-    `  Messages: +${summary.messagesAdded} added, -${summary.messagesRemoved} removed, ~${summary.fieldsChanged} field changes`,
+    `Schema 差异摘要：${summary.breaking} 项破坏性变更，${summary.nonBreaking} 项新增/兼容变更，${summary.info} 项提示`,
+    `  命令：+${summary.commandsAdded} 新增，-${summary.commandsRemoved} 移除，~${summary.commandsChanged} 变更`,
+    `  消息：+${summary.messagesAdded} 新增，-${summary.messagesRemoved} 移除，~${summary.fieldsChanged} 处字段变更`,
   ];
 
   if (items.length === 0) {
-    lines.push("  No differences detected.");
+    lines.push("  未检测到差异。");
     return lines.join("\n");
   }
 
@@ -447,10 +447,10 @@ export function formatDiffReport(report: SchemaDiffReport): string {
   for (const item of items) {
     const badge =
       item.severity === "breaking"
-        ? "[BREAKING]"
+        ? "[破坏性]"
         : item.severity === "non_breaking"
-          ? "[ADDED]   "
-          : "[INFO]    ";
+          ? "[新增]  "
+          : "[提示]  ";
     lines.push(`  ${badge} (${item.scope}) ${item.detail}`);
   }
   return lines.join("\n");

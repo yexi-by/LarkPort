@@ -1,11 +1,11 @@
-// Clean-room baseline IM Gateway RPC and Frontier WebSocket push schemas.
+// LarkPort 基线 IM 网关 RPC 与 Frontier WebSocket 推送协议定义。
 syntax = "proto3";
 
 package larkport.im.v1;
 
 import "larkport/im/v1/common.proto";
 
-// --- Frontier Control Frames ---
+// --- Frontier 控制帧 ---
 
 message AckRequest {
   string sid = 1;
@@ -20,7 +20,7 @@ message PingResponse {
   int64 server_time_ms = 1;
 }
 
-// --- Outbound Messaging (cmd 5) ---
+// --- 消息主动发送（cmd 5） ---
 
 message PutMessageRequest {
   MessageType type = 1;
@@ -43,7 +43,7 @@ message PutMessageResponse {
   Message message = 5;
 }
 
-// --- Inbound Frontier Pushes (cmd 6, 134, 6000) ---
+// --- Frontier 下行推送（cmd 6、134、6000） ---
 
 message PushMessagesRequest {
   map<string, Message> messages = 1;
@@ -65,7 +65,7 @@ message PushSidRequest {
   PayloadType payload_type = 3;
 }
 
-// --- Packet / Message / Entity Pull RPCs ---
+// --- 数据包、消息与实体拉取 RPC ---
 
 message PullPacketsBySidsRequest {
   repeated string sids = 1;
@@ -149,7 +149,7 @@ message PullChatMembersResponse {
   EntitySet entity = 5;
 }
 
-// --- Message Mutations, Reactions, Forwarding, Read Receipt ---
+// --- 消息撤回、表情回应、转发与已读回执 ---
 
 message DeleteMessageRequest {
   string message_id = 1;
@@ -221,7 +221,7 @@ message PutReadMessagesResponse {
   int32 read_position = 2;
 }
 
-// --- Search & Chat Management ---
+// --- 搜索与会话管理 ---
 
 message SearchResultItem {
   string id = 1;

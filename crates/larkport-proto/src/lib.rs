@@ -1,6 +1,6 @@
-//! Clean-room static protobuf definitions compiled via `protox` + `prost-build`,
-//! dynamic `prost-reflect` registry, Frontier frame helpers, rich-text / content codecs,
-//! and message normalization/encoding for LarkPort.
+//! 基于 `protox` + `prost-build` 编译的静态 Protobuf 定义、
+//! 动态 `prost-reflect` 命令注册表、Frontier 帧辅助工具、富文本/消息内容编解码器，
+//! 以及 LarkPort 消息规范化与编码实现。
 
 pub mod frontier {
     include!(concat!(env!("OUT_DIR"), "/larkport.proto.frontier.rs"));

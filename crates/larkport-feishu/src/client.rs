@@ -34,7 +34,7 @@ const GATEWAY_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const POSITIONS_BATCH_SIZE: usize = 100;
 
-/// Factory creating region-isolated [`FeishuWebClient`] instances for managed accounts.
+/// 为受管账号创建区域隔离 [`FeishuWebClient`] 实例的工厂。
 pub struct FeishuGatewayFactory {
     config: FeishuConfig,
     registry: Arc<DynamicRegistry>,
@@ -44,9 +44,9 @@ pub struct FeishuGatewayFactory {
 }
 
 impl FeishuGatewayFactory {
-    /// Creates a new factory backed by `config` and `registry`.
+    /// 基于 `config` 与 `registry` 创建新的客户端工厂。
     pub fn new(config: FeishuConfig, registry: Arc<DynamicRegistry>) -> Result<Self> {
-        // Validate proxy URL eagerly if configured.
+        // 若配置了代理 URL，提前校验其格式有效性。
         let _ = build_isolated_http_client(&config, false, GATEWAY_HTTP_TIMEOUT)?;
         Ok(Self {
             config,
@@ -57,7 +57,7 @@ impl FeishuGatewayFactory {
         })
     }
 
-    /// Overrides upstream endpoints for a given region (primarily for tests).
+    /// 覆写指定区域的上游端点（主要用于测试）。
     #[must_use]
     pub fn with_endpoints_override(
         mut self,
@@ -68,21 +68,21 @@ impl FeishuGatewayFactory {
         self
     }
 
-    /// Overrides the Frontier WS heartbeat interval (default 30s; useful in tests).
+    /// 覆写 Frontier WebSocket 心跳间隔（默认 30 秒，便于测试）。
     #[must_use]
     pub const fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
         self.heartbeat_interval = interval;
         self
     }
 
-    /// Overrides the chunk size used for 3-phase CRC32 file uploads (default 4 MiB).
+    /// 覆写三阶段 CRC32 文件上传的分片大小（默认 4 MiB）。
     #[must_use]
     pub const fn with_upload_chunk_size(mut self, chunk_size: usize) -> Self {
         self.upload_chunk_size = chunk_size;
         self
     }
 
-    /// Constructs a concrete [`FeishuWebClient`] directly.
+    /// 直接构造具体的 [`FeishuWebClient`] 实例。
     pub fn build_web_client(
         &self,
         account_id: String,
@@ -103,7 +103,7 @@ impl FeishuGatewayFactory {
         .with_endpoints_override(ep)
         .with_heartbeat_interval(self.heartbeat_interval)
         .with_upload_chunk_size(self.upload_chunk_size);
-        // Ensure zero-sized chunk cannot sneak in.
+        // 防止分片大小为 0 的非法配置混入。
         if client.upload_chunk_size == 0 {
             client.upload_chunk_size = DEFAULT_UPLOAD_CHUNK_SIZE;
         }
@@ -122,7 +122,7 @@ impl FeishuClientFactory for FeishuGatewayFactory {
     }
 }
 
-/// Authenticated single-account Feishu / Lark Web client implementing [`FeishuAccountClient`].
+/// 实现 [`FeishuAccountClient`] 的单账号已认证飞书 / Lark Web 客户端。
 pub struct FeishuWebClient {
     account_id: String,
     credentials: AccountCredentials,
@@ -137,7 +137,7 @@ pub struct FeishuWebClient {
 }
 
 impl FeishuWebClient {
-    /// Creates an isolated client bound strictly to `credentials.region`.
+    /// 创建严格绑定到 `credentials.region` 的隔离客户端。
     pub fn new(
         account_id: String,
         credentials: AccountCredentials,
@@ -183,7 +183,7 @@ impl FeishuWebClient {
         self
     }
 
-    /// Probes the `frontier_ticket` endpoint for this account directly.
+    /// 直接探测当前账号的 `frontier_ticket` 端点。
     pub async fn probe_ticket(&self) -> Result<crate::FrontierTicket> {
         crate::ticket::fetch_frontier_ticket(
             &self.http_no_redirect,
@@ -233,7 +233,7 @@ impl FeishuAccountClient for FeishuWebClient {
         let mut ordered_ids: Vec<String> = Vec::new();
         let mut missing_metadata_ids: Vec<String> = Vec::new();
 
-        // Paginate `PullFeedCards` (cmd=41) with `includeFolded: true` so inbox boxes are included.
+        // 分页调用 `PullFeedCards`（cmd=41）并启用 `includeFolded: true`，确保包含折叠消息盒中的会话。
         for _page in 0..10 {
             let remaining = max_items.saturating_sub(ordered_ids.len());
             if remaining == 0 {
@@ -261,7 +261,7 @@ impl FeishuAccountClient for FeishuWebClient {
                 .registry
                 .decode_json_response("PullFeedCards", &resp_pkt.payload)?;
 
-            // Parse sidecar entity chats first.
+            // 优先解析响应附带的会话实体映射。
             let entity_chats = resp_json
                 .pointer("/entity/chats")
                 .and_then(serde_json::Value::as_object);
@@ -340,7 +340,7 @@ impl FeishuAccountClient for FeishuWebClient {
             cursor = next_cursor;
         }
 
-        // Enrich cards that did not include inline chat entities via PullChatsByIds.
+        // 对未内联携带会话实体的卡片，通过 PullChatsByIds 补充拉取元数据。
         if !missing_metadata_ids.is_empty()
             && let Ok(enriched) = self.pull_chats_by_ids(&missing_metadata_ids).await
         {
@@ -384,7 +384,7 @@ impl FeishuAccountClient for FeishuWebClient {
         .await?;
         let resp = im::PullChatsByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(
             |err| LarkPortError::Upstream {
-                message: format!("failed to decode PullChatsByIdsResponse: {err}"),
+                message: format!("解码 PullChatsByIdsResponse 失败：{err}"),
                 retryable: false,
             },
         )?;
@@ -395,7 +395,7 @@ impl FeishuAccountClient for FeishuWebClient {
                 out.push(normalize_chat(chat));
             }
         }
-        // Include any returned chats whose map key differed or wasn't in order.
+        // 追加响应中存在但键名与请求顺序不完全一致的会话项。
         for (id, chat) in &resp.chats {
             if !chat_ids.iter().any(|requested| requested == id) {
                 out.push(normalize_chat(chat));
@@ -423,7 +423,7 @@ impl FeishuAccountClient for FeishuWebClient {
         .await?;
         let resp = im::PullChattersByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(
             |err| LarkPortError::Upstream {
-                message: format!("failed to decode PullChattersByIdsResponse: {err}"),
+                message: format!("解码 PullChattersByIdsResponse 失败：{err}"),
                 retryable: false,
             },
         )?;
@@ -450,7 +450,7 @@ impl FeishuAccountClient for FeishuWebClient {
     ) -> Result<Vec<NormalizedMessage>> {
         if chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id must not be empty".to_owned(),
+                "chat_id 不能为空".to_owned(),
             ));
         }
         let start = start_pos.max(1);
@@ -480,7 +480,7 @@ impl FeishuAccountClient for FeishuWebClient {
             .await?;
             let resp = im::PullMessagesByPositionsResponse::decode(resp_pkt.payload.as_slice())
                 .map_err(|err| LarkPortError::Upstream {
-                    message: format!("failed to decode PullMessagesByPositionsResponse: {err}"),
+                    message: format!("解码 PullMessagesByPositionsResponse 失败：{err}"),
                     retryable: false,
                 })?;
 
@@ -523,7 +523,7 @@ impl FeishuAccountClient for FeishuWebClient {
         .await?;
         let resp = im::PullMessagesByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(
             |err| LarkPortError::Upstream {
-                message: format!("failed to decode PullMessagesByIdsResponse: {err}"),
+                message: format!("解码 PullMessagesByIdsResponse 失败：{err}"),
                 retryable: false,
             },
         )?;
@@ -587,7 +587,7 @@ impl FeishuAccountClient for FeishuWebClient {
     async fn create_p2p_chat(&self, user_id: &str) -> Result<ChatDetail> {
         if user_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "user_id must not be empty".to_owned(),
+                "user_id 不能为空".to_owned(),
             ));
         }
         let req = im::CreateP2pChatRequest {
@@ -605,12 +605,12 @@ impl FeishuAccountClient for FeishuWebClient {
         .await?;
         let resp = im::CreateP2pChatResponse::decode(resp_pkt.payload.as_slice()).map_err(
             |err| LarkPortError::Upstream {
-                message: format!("failed to decode CreateP2pChatResponse: {err}"),
+                message: format!("解码 CreateP2pChatResponse 失败：{err}"),
                 retryable: false,
             },
         )?;
         let chat = resp.chat.ok_or_else(|| LarkPortError::Upstream {
-            message: "CreateP2pChatResponse missing chat entity".to_owned(),
+            message: "CreateP2pChatResponse 缺少 chat 实体".to_owned(),
             retryable: false,
         })?;
         Ok(normalize_chat(&chat))
@@ -623,7 +623,7 @@ impl FeishuAccountClient for FeishuWebClient {
         resolved_root_id: Option<&str>,
         resolved_parent_id: Option<&str>,
     ) -> Result<SendMessageResponse> {
-        // Respect per-account rate limit + randomized send jitter before sending.
+        // 发送前执行账号级限流并施加随机发送抖动。
         self.rate_limiter.acquire().await;
 
         let is_thread_hint = resolved_root_id.is_some_and(|s| !s.trim().is_empty())
@@ -652,7 +652,7 @@ impl FeishuAccountClient for FeishuWebClient {
 
         let resp = im::PutMessageResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
             LarkPortError::Upstream {
-                message: format!("failed to decode PutMessageResponse: {err}"),
+                message: format!("解码 PutMessageResponse 失败：{err}"),
                 retryable: false,
             }
         })?;
@@ -664,7 +664,7 @@ impl FeishuAccountClient for FeishuWebClient {
 
         if msg_id.is_empty() {
             return Err(LarkPortError::Upstream {
-                message: "PutMessageResponse did not return a message ID".to_owned(),
+                message: "PutMessageResponse 未返回消息 ID".to_owned(),
                 retryable: false,
             });
         }
@@ -685,7 +685,7 @@ impl FeishuAccountClient for FeishuWebClient {
     async fn recall_message(&self, msg_id: &str) -> Result<()> {
         if msg_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id must not be empty".to_owned(),
+                "msg_id 不能为空".to_owned(),
             ));
         }
         let req = im::RecallMessageRequest {
@@ -707,7 +707,7 @@ impl FeishuAccountClient for FeishuWebClient {
     async fn add_reaction(&self, msg_id: &str, reaction: &str) -> Result<()> {
         if msg_id.trim().is_empty() || reaction.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id and reaction must not be empty".to_owned(),
+                "msg_id 与 reaction 均不能为空".to_owned(),
             ));
         }
         let req = im::PutReactionRequest {
@@ -730,7 +730,7 @@ impl FeishuAccountClient for FeishuWebClient {
     async fn remove_reaction(&self, msg_id: &str, reaction: &str) -> Result<()> {
         if msg_id.trim().is_empty() || reaction.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id and reaction must not be empty".to_owned(),
+                "msg_id 与 reaction 均不能为空".to_owned(),
             ));
         }
         let req = im::DeleteReactionRequest {
@@ -758,7 +758,7 @@ impl FeishuAccountClient for FeishuWebClient {
     ) -> Result<ForwardResponse> {
         if msg_ids.is_empty() || to_chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_ids and to_chat_id must not be empty".to_owned(),
+                "msg_ids 与 to_chat_id 均不能为空".to_owned(),
             ));
         }
         self.rate_limiter.acquire().await;
@@ -785,7 +785,7 @@ impl FeishuAccountClient for FeishuWebClient {
         .await?;
         let resp = im::BatchTransmitResponse::decode(resp_pkt.payload.as_slice()).map_err(
             |err| LarkPortError::Upstream {
-                message: format!("failed to decode BatchTransmitResponse: {err}"),
+                message: format!("解码 BatchTransmitResponse 失败：{err}"),
                 retryable: false,
             },
         )?;
@@ -803,7 +803,7 @@ impl FeishuAccountClient for FeishuWebClient {
     ) -> Result<()> {
         if chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id must not be empty".to_owned(),
+                "chat_id 不能为空".to_owned(),
             ));
         }
         let req = im::PutReadMessagesRequest {

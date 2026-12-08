@@ -28,7 +28,7 @@ use crate::{
 };
 
 // ---------------------------------------------------------------------------
-// Minimal local HTTP/1.1 mock server helper (zero extra dependencies)
+// 极简本地 HTTP/1.1 Mock 服务辅助工具（零额外依赖）
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -123,7 +123,7 @@ where
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
 
-    // Read until end of headers `\r\n\r\n`.
+    // 持续读取直至遇到请求头结束标记 `\r\n\r\n`。
     let header_end = loop {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -224,7 +224,7 @@ fn fast_feishu_config() -> FeishuConfig {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Access key & cookie parser unit tests
+// 1. Access key 与 Cookie 解析器单元测试
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -268,7 +268,7 @@ fn cookie_header_parsing_handles_prefixes_and_rejects_malformed() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. QR Login state machine + cookie import against mock HTTP server
+// 2. 基于 Mock HTTP 服务的扫码登录状态机与 Cookie 导入测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -380,7 +380,7 @@ async fn qr_login_state_machine_and_cookie_import() {
     );
 
     let QrLoginPollOutcome::Confirmed(creds) = driver.poll_qr_login(&session).await.unwrap() else {
-        panic!("expected Confirmed outcome");
+        panic!("预期返回 Confirmed 登录结果");
     };
     assert_eq!(creds.region, Region::Feishu);
     assert_eq!(creds.user_id, "701122334455");
@@ -391,7 +391,7 @@ async fn qr_login_state_machine_and_cookie_import() {
     assert_eq!(creds.app_key.as_deref(), Some("feishu_web_live"));
     assert_eq!(creds.tea_app_id.as_deref(), Some("1161"));
 
-    // Terminal non-confirmed statuses
+    // 终态非确认状态
     assert_eq!(
         driver.poll_qr_login(&session).await.unwrap(),
         QrLoginPollOutcome::Pending(QrLoginStatus::Expired)
@@ -401,7 +401,7 @@ async fn qr_login_state_machine_and_cookie_import() {
         QrLoginPollOutcome::Pending(QrLoginStatus::Canceled)
     );
 
-    // Cookie import success & failure cases
+    // Cookie 导入成功与失败用例
     let imported = driver
         .import_cookie(
             Region::Feishu,
@@ -422,7 +422,7 @@ async fn qr_login_state_machine_and_cookie_import() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Auth-expired vs transient upstream error classification
+// 3. 登录态失效与瞬时上游异常的分类区分测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -456,36 +456,36 @@ async fn frontier_ticket_distinguishes_auth_expired_vs_transient_errors() {
         "ws://127.0.0.1:1/ws",
     ));
 
-    // HTTP 401 -> AccountAuthExpired (non-retryable)
+    // HTTP 401 -> AccountAuthExpired（不可重试）
     mode.store(0, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::AccountAuthExpired);
     assert!(!err.is_retryable());
 
-    // HTTP 302 login redirect -> AccountAuthExpired (non-retryable)
+    // HTTP 302 跳转登录页 -> AccountAuthExpired（不可重试）
     mode.store(1, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::AccountAuthExpired);
     assert!(!err.is_retryable());
 
-    // JSON auth-expired code -> AccountAuthExpired (non-retryable)
+    // JSON 鉴权失效错误码 -> AccountAuthExpired（不可重试）
     mode.store(2, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::AccountAuthExpired);
     assert!(!err.is_retryable());
 
-    // HTTP 503 -> UpstreamError (retryable!)
+    // HTTP 503 -> UpstreamError（可重试）
     mode.store(3, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::UpstreamError);
     assert!(err.is_retryable());
 
-    // Success
+    // 成功响应
     mode.store(4, Ordering::SeqCst);
     let tkt = client.probe_ticket().await.unwrap();
     assert_eq!(tkt.ticket, "ok-ticket");
 
-    // Connection refused (transient network error) -> UpstreamError (retryable!)
+    // 连接被拒绝（瞬时网络错误）-> UpstreamError（可重试）
     let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_port = dead_listener.local_addr().unwrap().port();
     drop(dead_listener);
@@ -506,12 +506,12 @@ async fn frontier_ticket_distinguishes_auth_expired_vs_transient_errors() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Live Frontier WebSocket integration test (gzip cmd=6, cmd=6000, cmd=134, ACK, heartbeat, shutdown)
+// 4. Frontier WebSocket 实时集成测试（Gzip cmd=6、cmd=6000、cmd=134、ACK、心跳与优雅退出）
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
-    // Prepare mock HTTP server for frontier_ticket + /im/gateway/ (PullPacketsBySids & PullMessagesByIds)
+    // 启动用于 frontier_ticket 与 /im/gateway/（PullPacketsBySids、PullMessagesByIds）的本地 Mock HTTP 服务
     let http_base = spawn_mock_http(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/suite/passport/frontier_ticket/") => {
             MockHttpResponse::json(200, &serde_json::json!({"ticket": "ws-tkt-42"}))
@@ -519,7 +519,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
         ("POST", "/im/gateway/") => {
             let pkt = frontier::Packet::decode(req.body.as_slice()).unwrap();
             match pkt.cmd {
-                // PullPacketsBySids (cmd 1001) triggered by cmd=6000
+                // 由 cmd=6000 触发的 PullPacketsBySids（cmd 1001）
                 1001 => {
                     let pull_req =
                         im::PullPacketsBySidsRequest::decode(pkt.payload.as_slice()).unwrap();
@@ -568,7 +568,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
                         resp_pkt.encode_to_vec(),
                     )
                 }
-                // PullMessagesByIds (cmd 11) triggered by cmd=134 missing message ID
+                // 由 cmd=134 缺失消息 ID 触发的 PullMessagesByIds（cmd 11）
                 11 => {
                     let pull_req =
                         im::PullMessagesByIdsRequest::decode(pkt.payload.as_slice()).unwrap();
@@ -614,7 +614,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
     })
     .await;
 
-    // Spin up real local WebSocket server via tokio-tungstenite
+    // 通过 tokio-tungstenite 启动真实本地 WebSocket 服务端
     let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws_addr = ws_listener.local_addr().unwrap();
     let ws_url = format!("ws://{ws_addr}/ws/v2");
@@ -641,7 +641,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
 
         let (mut sink, mut rx) = ws.split();
 
-        // 1. Send gzip-compressed cmd=6 PushMessages frame with sid="sid-push-1"
+        // 1. 下发带 sid="sid-push-1" 的 Gzip 压缩 cmd=6 PushMessages 帧
         let mut msgs = HashMap::new();
         msgs.insert(
             "msg-rt-1".to_owned(),
@@ -678,7 +678,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
             .await
             .unwrap();
 
-        // 2. Send cmd=6000 deferred SID push (sid-def-1 + compacted sid-def-2)
+        // 2. 下发 cmd=6000 延迟 SID 推送（sid-def-1 + 压缩合并的 sid-def-2）
         let sid_pkt = frontier::Packet {
             sid: "sid-def-1".to_owned(),
             payload_type: frontier::PayloadType::Pb2 as i32,
@@ -691,7 +691,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
             .await
             .unwrap();
 
-        // 3. Send cmd=134 batch forward push (msg-fwd-1 missing, msg-fwd-2 inline)
+        // 3. 下发 cmd=134 批量转发推送（msg-fwd-1 需补拉，msg-fwd-2 已内联）
         let fwd_req = im::PushMessageForwardRequest {
             message_ids: vec!["msg-fwd-1".to_owned(), "msg-fwd-2".to_owned()],
             last_message: Some(im::Message {
@@ -722,7 +722,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
             .await
             .unwrap();
 
-        // Collect client ACKs & heartbeats until client closes cleanly.
+        // 持续收集客户端发回的 ACK 与心跳帧，直至客户端正常关闭。
         while let Some(Ok(msg)) = rx.next().await {
             if let WsMessage::Binary(bytes) = msg
                 && let Ok(UnwrappedWsFrame::Packet { packet, .. }) = unwrap_ws_frame(&bytes)
@@ -761,9 +761,9 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
 
     while received_msg_ids.len() < 4 {
         tokio::select! {
-            _ = &mut deadline => panic!("timed out waiting for WS messages; got {received_msg_ids:?}"),
+            _ = &mut deadline => panic!("等待 WebSocket 消息超时，已收到：{received_msg_ids:?}"),
             evt = rx.recv() => {
-                match evt.expect("event channel closed early") {
+                match evt.expect("事件通道提前关闭") {
                     InboundFeishuEvent::StatusChanged { status: AccountStatus::Running, .. } => {
                         saw_running = true;
                     }
@@ -779,7 +779,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
         }
     }
 
-    // Wait briefly so at least one 50ms heartbeat fires.
+    // 短暂等待，确保至少触发一次 50ms 心跳。
     tokio::time::sleep(Duration::from_millis(90)).await;
     shutdown_tx.send(true).unwrap();
     run_handle.await.unwrap().unwrap();
@@ -793,7 +793,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
     assert_eq!(received_msg_ids[2].0, "msg-fwd-1");
     assert_eq!(received_msg_ids[3].0, "msg-fwd-2");
 
-    // Verify handshake query params, all 3 instant cmd=1 ACKs, and >=1 cmd=4 heartbeat!
+    // 验证握手查询参数、全部 3 条即时 cmd=1 ACK 以及至少 1 次 cmd=4 心跳。
     let q = observed_query.lock().await.clone();
     let expected_ak = compute_frontier_access_key("app_k_test", "dev-001");
     assert!(q.contains(&format!("access_key={expected_ak}")));
@@ -808,7 +808,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. All IM Gateway RPCs + Raw RPC + Dual-region Cookie Isolation
+// 5. 全量 IM 网关 RPC、动态 Raw RPC 与双区域 Cookie 隔离测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -937,15 +937,15 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
                 }
                 .encode_to_vec()
             }
-            // Recall / Reactions / Read (cmd 21, 25, 26, 22)
+            // 撤回 / 表情回应 / 已读标记（cmd 21、25、26、22）
             21 => im::RecallMessageResponse { ok: true }.encode_to_vec(),
             22 | 25 | 26 => Vec::new(),
-            // Forward (cmd 31 / 32)
+            // 转发（cmd 31 / 32）
             31 | 32 => im::BatchTransmitResponse {
                 message_ids: vec!["fwd-out-1".to_owned()],
             }
             .encode_to_vec(),
-            // Raw RPC: PullChatMembers (cmd 17)
+            // 动态 Raw RPC：PullChatMembers（cmd 17）
             17 => reg_srv
                 .encode_json_by_type(
                     "larkport.im.v1.PullChatMembersResponse",
@@ -955,7 +955,7 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
                     }),
                 )
                 .unwrap(),
-            other => panic!("unexpected cmd {other}"),
+            other => panic!("收到非预期命令 {other}"),
         };
 
         let resp_pkt = frontier::Packet {
@@ -1066,7 +1066,7 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         .await
         .unwrap();
 
-    // Dynamic Raw RPC on lark_client (verifies cookie isolation between regions!)
+    // 在 lark_client 上调用动态 Raw RPC（同时验证跨区域 Cookie 严格隔离）
     let raw = lark_client
         .raw_rpc(
             "chats.PullChatMembersRequest",
@@ -1083,12 +1083,12 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         !cookies
             .iter()
             .any(|c| c.contains("cn-session-secret") && c.contains("intl-session-secret")),
-        "cookies must stay strictly isolated per account/region"
+        "不同账号与区域的 Cookie 必须严格隔离"
     );
 }
 
 // ---------------------------------------------------------------------------
-// 6. CRC32 Chunked Upload, Image Upload, and Streaming Download
+// 6. CRC32 分片上传、图片上传与流式下载测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1113,7 +1113,7 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
         "/upload/part" => {
             let client_crc: u32 = req.headers.get("x-crc32").unwrap().parse().unwrap();
             let actual_crc = crc32fast::hash(&req.body);
-            assert_eq!(client_crc, actual_crc, "part CRC32 must match chunk bytes");
+            assert_eq!(client_crc, actual_crc, "分片 CRC32 必须与分片字节一致");
             part_count_srv.fetch_add(1, Ordering::SeqCst);
             reassembled_srv.try_lock().unwrap().extend_from_slice(&req.body);
 
@@ -1156,7 +1156,7 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
     ))
     .with_upload_chunk_size(16);
 
-    // 40 bytes -> 3 chunks (16 + 16 + 8)
+    // 40 字节 -> 3 个分片（16 + 16 + 8）
     let payload = Bytes::from_static(b"0123456789abcdefghijklmnopqrstuvwxyzABCD");
     let uploaded = client
         .upload_media(
@@ -1172,7 +1172,7 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
     assert_eq!(part_count.load(Ordering::SeqCst), 3);
     assert_eq!(reassembled.lock().await.as_slice(), payload.as_ref());
 
-    // Tampered server CRC32 echo triggers retryable UpstreamError.
+    // 服务端返回篡改后的 CRC32 时应触发可重试的 UpstreamError。
     tamper_crc.store(1, Ordering::SeqCst);
     let err = client
         .upload_media(
@@ -1186,7 +1186,7 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
     assert_eq!(err.code(), ErrorCode::UpstreamError);
     assert!(err.is_retryable());
 
-    // Image upload
+    // 图片上传
     let img_res = client
         .upload_media(
             MediaUploadKind::Image,
@@ -1198,7 +1198,7 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
         .unwrap();
     assert_eq!(img_res.media_key, "img_v3_done");
 
-    // Streaming download
+    // 流式下载
     let dl = client
         .download_media("chat-1", "msg-1", "file_v3_done")
         .await
@@ -1209,34 +1209,34 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Token-bucket rate limiter + randomized jitter
+// 7. 令牌桶限流器与随机发送抖动测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn send_rate_limiter_enforces_token_refill_and_jitter() {
-    // 1200/min = 20 tokens/sec -> 50ms per token, burst = 1, jitter = [15, 25] ms
+    // 1200 次/分 = 20 令牌/秒 -> 每 50ms 补充 1 个令牌，突发容量 = 1，抖动区间 = [15, 25] ms
     let limiter = SendRateLimiter::with_burst(1200, 1, [15, 25]);
 
     let t0 = Instant::now();
-    limiter.acquire().await; // consumes initial burst token + 15..25ms jitter
+    limiter.acquire().await; // 消耗初始突发令牌 + 15..25ms 随机抖动
     let first_elapsed = t0.elapsed();
     assert!(
         first_elapsed >= Duration::from_millis(10),
-        "expected jitter delay, got {first_elapsed:?}"
+        "预期存在随机抖动延迟，实际耗时 {first_elapsed:?}"
     );
 
     let t1 = Instant::now();
-    limiter.acquire().await; // must wait for refill (~50ms) + jitter (~15..25ms)
+    limiter.acquire().await; // 需等待令牌补充（约 50ms）+ 随机抖动（约 15..25ms）
     let second_elapsed = t1.elapsed();
     assert!(
         second_elapsed >= Duration::from_millis(45),
-        "expected token refill + jitter delay, got {second_elapsed:?}"
+        "预期存在令牌补充与抖动延迟，实际耗时 {second_elapsed:?}"
     );
 }
 
 #[tokio::test]
 async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recalled_push() {
-    // Part A: expired ticket -> emits AccountStatus::AuthRequired & returns AccountAuthExpired
+    // 第一部分：票据失效 -> 上报 AccountStatus::AuthRequired 并返回 AccountAuthExpired
     let expired_base = spawn_mock_http(|_req| {
         MockHttpResponse::json(401, &serde_json::json!({"msg": "session expired"}))
     })
@@ -1265,10 +1265,10 @@ async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recal
             status: AccountStatus::AuthRequired,
             ..
         } => {}
-        other => panic!("expected AuthRequired event, got {other:?}"),
+        other => panic!("预期收到 AuthRequired 事件，实际收到 {other:?}"),
     }
 
-    // Part B: recalled message push over WS -> emits InboundFeishuEvent::MessageRecalled
+    // 第二部分：通过 WebSocket 收到撤回消息推送 -> 上报 InboundFeishuEvent::MessageRecalled
     let ok_http = spawn_mock_http(|_req| {
         MockHttpResponse::json(200, &serde_json::json!({"ticket": "tkt-recall"}))
     })
@@ -1306,7 +1306,7 @@ async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recal
         ws.send(WsMessage::Binary(Bytes::from(frame.encode_to_vec())))
             .await
             .unwrap();
-        let _ = ws.next().await; // read ACK
+        let _ = ws.next().await; // 读取 ACK
     });
 
     let ws_client = FeishuWebClient::new(
@@ -1411,7 +1411,7 @@ async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote
         "ws://127.0.0.1:1/ws",
     ));
 
-    // 1. Thread/topic reply: core passes (Some("root-1"), Some("parent-1")) -> thread_id == "root-1"
+    // 1. 话题回复：核心层传入 (Some("root-1"), Some("parent-1")) -> thread_id == "root-1"
     client
         .send_message(
             &SendMessageRequest {
@@ -1433,7 +1433,7 @@ async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote
         .await
         .unwrap();
 
-    // 2. Quote reply: core passes (None, Some("parent-1")) -> thread_id == ""
+    // 2. 引用回复：核心层传入 (None, Some("parent-1")) -> thread_id == ""
     client
         .send_message(
             &SendMessageRequest {

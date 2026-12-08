@@ -3,39 +3,39 @@ use std::path::PathBuf;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use larkport_types::{HistorySource, Region, ReplyMode, SearchScope};
 
-/// Unified LarkPort binary providing both `larkport serve` and thin client commands.
+/// LarkPort 统一可执行程序，同时提供 `larkport serve` 服务端与轻量客户端命令。
 #[derive(Debug, Parser)]
 #[command(
     name = "larkport",
     version = larkport_types::VERSION,
-    about = "LarkPort bidirectional Feishu / Lark IM port"
+    about = "LarkPort 飞书 / Lark 双向 IM 接入工具"
 )]
 pub struct Cli {
-    /// Emit machine-readable JSON / NDJSON to stdout (diagnostics strictly to stderr).
+    /// 向 stdout 输出机器可读的 JSON / NDJSON（诊断信息仅输出至 stderr）
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Remote LarkPort server base URL (overrides LARKPORT_URL and config.toml).
+    /// 远端 LarkPort 服务端基础 URL（覆盖 LARKPORT_URL 与 config.toml）
     #[arg(long, global = true)]
     pub url: Option<String>,
 
-    /// Server Bearer API token (overrides LARKPORT_TOKEN and config.toml).
+    /// 服务端 Bearer API 令牌（覆盖 LARKPORT_TOKEN 与 config.toml）
     #[arg(long, global = true)]
     pub token: Option<String>,
 
-    /// Target Feishu/Lark account alias (overrides LARKPORT_ACCOUNT and profile default).
+    /// 目标飞书 / Lark 账号别名（覆盖 LARKPORT_ACCOUNT 与配置方案默认值）
     #[arg(long, global = true)]
     pub account: Option<String>,
 
-    /// Configuration profile name in config.toml (overrides LARKPORT_PROFILE).
+    /// config.toml 中的配置方案名称（覆盖 LARKPORT_PROFILE）
     #[arg(long, global = true)]
     pub profile: Option<String>,
 
-    /// HTTP request timeout in seconds (overrides profile timeout_sec).
+    /// HTTP 请求超时时间，单位秒（覆盖配置方案中的 timeout_sec）
     #[arg(long, global = true)]
     pub timeout: Option<u64>,
 
-    /// Path to local CLI config.toml (overrides LARKPORT_CONFIG and platform default).
+    /// 本地 CLI 配置文件 config.toml 路径（覆盖 LARKPORT_CONFIG 与系统默认路径）
     #[arg(long = "cli-config", global = true, value_name = "PATH")]
     pub cli_config: Option<PathBuf>,
 
@@ -45,71 +45,71 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Run the LarkPort HTTP + SSE server daemon.
+    /// 启动 LarkPort HTTP + SSE 服务端守护进程
     Serve(ServeArgs),
 
-    /// Check remote server liveness via public /api/v1/health (no token required).
+    /// 通过公开接口 /api/v1/health 检查远端服务存活状态（无需令牌）
     Health,
 
-    /// Show server version, uptime, latest seq_id, and account summary.
+    /// 查看服务端版本、运行时长、最新 seq_id 及账号摘要
     Status,
 
-    /// Manage local CLI profiles in config.toml.
+    /// 管理 config.toml 中的本地 CLI 配置方案
     Config(ConfigArgs),
 
-    /// Authenticate a Feishu / Lark account via terminal QR code or Cookie import.
+    /// 通过终端二维码或导入 Cookie 登录飞书 / Lark 账号
     Login(LoginArgs),
 
-    /// Inspect or manage configured Feishu / Lark accounts on the server.
+    /// 查看或管理服务端已注册的飞书 / Lark 账号
     Accounts(AccountsArgs),
 
-    /// Stream real-time events via SSE with auto-reconnect and atomic cursor persistence.
+    /// 通过 SSE 实时订阅事件流，支持自动重连与原子游标持久化
     Watch(WatchArgs),
 
-    /// Replay historical events from SQLite (ideal for piping into watcher --dry-run).
+    /// 从 SQLite 回放历史事件（适合通过管道传给 watcher --dry-run）
     Replay(ReplayArgs),
 
-    /// List known or recently active chats.
+    /// 列出已知或近期活跃的会话
     Chats(ChatsArgs),
 
-    /// Fetch message history for a chat.
+    /// 拉取指定会话的历史消息
     History(HistoryArgs),
 
-    /// Search users, chats, and messages.
+    /// 搜索用户、会话与消息
     Search(SearchArgs),
 
-    /// Create or open a P2P chat with a user_id.
+    /// 与指定 user_id 创建或打开单聊会话
     P2p(P2pArgs),
 
-    /// Send text, Markdown, image, or file messages.
+    /// 发送纯文本、Markdown、图片或文件消息
     Send(SendArgs),
 
-    /// Reply to an existing message (auto-resolving chat_id & thread anchor if needed).
+    /// 回复已有消息（缺省时自动解析 chat_id 与话题锚点）
     Reply(ReplyArgs),
 
-    /// Add or remove an emoji reaction on a message.
+    /// 为消息添加或移除表情回应
     React(ReactArgs),
 
-    /// Recall a sent message.
+    /// 撤回已发送的消息
     Recall(RecallArgs),
 
-    /// Forward one or more messages to another chat.
+    /// 将一条或多条消息转发至目标会话
     Forward(ForwardArgs),
 
-    /// Explicitly mark messages in a chat as read.
+    /// 显式将指定会话中的消息标记为已读
     Read(ReadArgs),
 
-    /// Download a message attachment or image to local disk.
+    /// 将消息附件或图片下载到本地磁盘
     Download(DownloadArgs),
 
-    /// Invoke an arbitrary /im/gateway/ command via dynamic protobuf reflection.
+    /// 通过动态 Protobuf 反射调用任意 /im/gateway/ 网关命令
     #[command(name = "raw-rpc")]
     RawRpc(RawRpcArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct ServeArgs {
-    /// Path to server configuration TOML file.
+    /// 服务端配置文件 server.toml 的路径
     #[arg(long, value_name = "PATH", default_value = "/data/server.toml")]
     pub config: PathBuf,
 }
@@ -122,27 +122,27 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Initialize a new config.toml file.
+    /// 初始化新的 config.toml 配置文件
     Init {
-        /// Overwrite existing config file if present.
+        /// 若配置文件已存在则强制覆盖
         #[arg(long)]
         force: bool,
     },
-    /// Create or update fields on a profile in config.toml.
+    /// 创建或更新 config.toml 中的配置方案字段
     Set {
-        /// Make the updated profile the active default_profile.
+        /// 将本次更新的配置方案设为默认（default_profile）
         #[arg(long)]
         set_default: bool,
     },
-    /// Display configured profiles (tokens redacted unless --reveal is passed).
+    /// 查看已保存的配置方案（默认隐藏令牌，传入 --reveal 可显示明文）
     Show {
-        /// Reveal raw API tokens in output.
+        /// 在输出中显示完整明文 API 令牌
         #[arg(long)]
         reveal: bool,
     },
-    /// Switch the active default_profile.
+    /// 切换当前生效的 default_profile
     Use {
-        /// Name of the profile to activate.
+        /// 要启用的配置方案名称
         profile: String,
     },
 }
@@ -164,15 +164,15 @@ impl From<RegionArg> for Region {
 
 #[derive(Debug, Args)]
 pub struct LoginArgs {
-    /// Account region (`feishu` for domestic feishu.cn, `lark` for international larksuite.com).
+    /// 账号所属区域（`feishu` 对应国内版 feishu.cn，`lark` 对应国际版 larksuite.com）
     #[arg(long, value_enum, default_value_t = RegionArg::Feishu)]
     pub region: RegionArg,
 
-    /// Import a browser Cookie string directly instead of QR code login.
+    /// 直接导入浏览器 Cookie 字符串以跳过二维码扫码登录
     #[arg(long)]
     pub cookie: Option<String>,
 
-    /// Long-poll wait duration in seconds for each QR status poll request.
+    /// 每次轮询扫码状态的长轮询等待时长（秒）
     #[arg(long, default_value_t = 20)]
     pub poll_wait: u64,
 }
@@ -185,23 +185,23 @@ pub struct AccountsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AccountsCommand {
-    /// List all accounts registered on the server.
+    /// 列出服务端已注册的全部账号
     List,
-    /// Show status for a specific account (or all accounts if omitted).
+    /// 查看指定账号的状态（省略时列出全部账号）
     Status {
-        /// Optional account alias (falls back to --account).
+        /// 可选账号别名（省略时回退至 --account）
         account_id: Option<String>,
     },
-    /// Trigger reconnect and backfill for an account.
+    /// 触发指定账号重新连接并执行缺口补拉
     Reconnect {
-        /// Optional account alias (falls back to --account / default_account).
+        /// 可选账号别名（省略时回退至 --account / default_account）
         account_id: Option<String>,
     },
-    /// Stop and remove an account from the server.
+    /// 停止并从服务端移除指定账号
     Remove {
-        /// Account alias to remove (falls back to --account / LARKPORT_ACCOUNT).
+        /// 要移除的账号别名（省略时回退至 --account / LARKPORT_ACCOUNT）
         account_id: Option<String>,
-        /// Also purge persisted messages and events for this account.
+        /// 同时清除该账号在服务端持久化的消息与事件数据
         #[arg(long)]
         purge_data: bool,
     },
@@ -209,65 +209,65 @@ pub enum AccountsCommand {
 
 #[derive(Debug, Args)]
 pub struct WatchArgs {
-    /// Path to atomic cursor file storing the last emitted seq_id.
+    /// 原子游标文件路径，用于持久化最后已输出的 seq_id
     #[arg(long, value_name = "PATH")]
     pub cursor_file: Option<PathBuf>,
 
-    /// Start streaming strictly after this seq_id.
+    /// 严格从此 seq_id 之后开始订阅事件
     #[arg(long, conflicts_with = "from_now")]
     pub since: Option<u64>,
 
-    /// On initial start (when cursor file does not yet exist), only receive events after now.
+    /// 首次启动（游标文件尚不存在）时，仅接收当前时刻之后产生的新事件
     #[arg(long, conflicts_with = "since")]
     pub from_now: bool,
 
-    /// Exclude gap-backfill events (`delivery_mode = "backfill"`).
+    /// 排除缺口补拉事件（`delivery_mode = "backfill"`）
     #[arg(long)]
     pub no_backfill: bool,
 
-    /// Emit server heartbeat frames to stdout (filtered out by default).
+    /// 将服务端心跳帧输出到 stdout（默认过滤心跳帧）
     #[arg(long)]
     pub include_heartbeats: bool,
 
-    /// Subscribe to all accounts even if a default_account is configured in config.toml.
+    /// 即使 config.toml 中配置了 default_account，仍订阅全部账号的事件
     #[arg(long)]
     pub all_accounts: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct ReplayArgs {
-    /// Maximum number of recent events to return.
+    /// 最多返回的近期事件条数
     #[arg(long)]
     pub last: Option<usize>,
 
-    /// Filter events to a specific chat_id.
+    /// 仅筛选指定 chat_id 的事件
     #[arg(long)]
     pub chat: Option<String>,
 
-    /// Return events strictly after this seq_id.
+    /// 仅返回严格晚于此 seq_id 的事件
     #[arg(long)]
     pub since: Option<u64>,
 
-    /// Return events at or after this RFC3339 timestamp.
+    /// 仅返回不早于此 RFC3339 时间戳的事件
     #[arg(long, value_name = "RFC3339")]
     pub since_time: Option<String>,
 
-    /// Return events at or before this RFC3339 timestamp.
+    /// 仅返回不晚于此 RFC3339 时间戳的事件
     #[arg(long, value_name = "RFC3339")]
     pub until_time: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct ChatsArgs {
-    /// Fuzzy name query filter.
+    /// 会话名称模糊查询关键词
     #[arg(long)]
     pub query: Option<String>,
 
-    /// Maximum number of chats to return.
+    /// 最多返回的会话数量
     #[arg(long)]
     pub limit: Option<usize>,
 
-    /// Force refresh from upstream Feishu / Lark inbox before returning.
+    /// 返回前强制向上游飞书 / Lark 刷新会话列表
     #[arg(long)]
     pub refresh: bool,
 }
@@ -291,18 +291,18 @@ impl From<HistorySourceArg> for HistorySource {
 
 #[derive(Debug, Args)]
 pub struct HistoryArgs {
-    /// Target chat ID.
+    /// 目标会话 ID
     pub chat_id: String,
 
-    /// Maximum number of messages to return.
+    /// 最多返回的消息条数
     #[arg(long)]
     pub limit: Option<usize>,
 
-    /// Fetch messages strictly before this chat position.
+    /// 仅拉取严格早于此会话位置（position）的消息
     #[arg(long)]
     pub before: Option<i64>,
 
-    /// History retrieval source policy (`auto`, `local`, or `remote`).
+    /// 历史消息获取策略（`auto`、`local` 或 `remote`）
     #[arg(long, value_enum, default_value_t = HistorySourceArg::Auto)]
     pub source: HistorySourceArg,
 }
@@ -328,21 +328,21 @@ impl From<SearchScopeArg> for SearchScope {
 
 #[derive(Debug, Args)]
 pub struct SearchArgs {
-    /// Search query string.
+    /// 搜索关键词
     pub query: String,
 
-    /// Search scope (`all`, `users`, `chats`, or `messages`).
+    /// 搜索范围（`all`、`users`、`chats` 或 `messages`）
     #[arg(long, value_enum, default_value_t = SearchScopeArg::All)]
     pub scope: SearchScopeArg,
 
-    /// Maximum hits per category.
+    /// 每个分类最多返回的命中数量
     #[arg(long)]
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Args)]
 pub struct P2pArgs {
-    /// Target Feishu/Lark user_id.
+    /// 目标飞书 / Lark 用户 user_id
     pub user_id: String,
 }
 
@@ -354,39 +354,39 @@ pub struct P2pArgs {
         .args(["text", "markdown", "file", "image"])
 ))]
 pub struct SendArgs {
-    /// Target chat ID.
+    /// 目标会话 ID
     #[arg(long)]
     pub chat: String,
 
-    /// Plain text message body.
+    /// 纯文本消息内容
     #[arg(long)]
     pub text: Option<String>,
 
-    /// Markdown rich-text message body.
+    /// Markdown 富文本消息内容
     #[arg(long)]
     pub markdown: Option<String>,
 
-    /// Path to a local file to upload and send.
+    /// 要上传并发送的本地文件路径
     #[arg(long, value_name = "PATH")]
     pub file: Option<PathBuf>,
 
-    /// Path to a local image to upload and send.
+    /// 要上传并发送的本地图片路径
     #[arg(long, value_name = "PATH")]
     pub image: Option<PathBuf>,
 
-    /// Optional title for `--markdown` post messages.
+    /// 配合 `--markdown` 富文本消息使用的可选标题
     #[arg(long)]
     pub title: Option<String>,
 
-    /// Explicit `@` mention in `<user_id>:<display_name>` format (repeatable).
+    /// 显式 `@` 提及成员，格式为 `<user_id>:<display_name>`（可重复指定）
     #[arg(long = "at", value_name = "UID:NAME")]
     pub mentions: Vec<String>,
 
-    /// Reply into a thread anchored at this root message ID.
+    /// 向以此根消息 ID 为锚点的话题中回复
     #[arg(long, conflicts_with = "quote")]
     pub root: Option<String>,
 
-    /// Quote-reply to this message ID in the main timeline.
+    /// 在主时间线中引用回复此消息 ID
     #[arg(long, conflicts_with = "root")]
     pub quote: Option<String>,
 }
@@ -414,107 +414,107 @@ impl From<ReplyModeArg> for ReplyMode {
         .args(["text", "markdown"])
 ))]
 pub struct ReplyArgs {
-    /// Target message ID to reply to.
+    /// 要回复的目标消息 ID
     pub msg_id: String,
 
-    /// Plain text reply body.
+    /// 纯文本回复内容
     #[arg(long)]
     pub text: Option<String>,
 
-    /// Markdown rich-text reply body.
+    /// Markdown 富文本回复内容
     #[arg(long)]
     pub markdown: Option<String>,
 
-    /// Optional title for `--markdown` post replies.
+    /// 配合 `--markdown` 富文本回复使用的可选标题
     #[arg(long)]
     pub title: Option<String>,
 
-    /// Reply mode (`thread` or `quote`). Auto-detected from message thread scope when omitted.
+    /// 回复模式（`thread` 或 `quote`）；省略时依据原消息所属话题范围自动判断
     #[arg(long, value_enum)]
     pub mode: Option<ReplyModeArg>,
 
-    /// Target chat ID (if omitted, automatically looked up via GET /api/v1/messages/{msg_id}).
+    /// 目标会话 ID（省略时自动通过 GET /api/v1/messages/{msg_id} 查询）
     #[arg(long)]
     pub chat: Option<String>,
 
-    /// Explicit `@` mention in `<user_id>:<display_name>` format (repeatable).
+    /// 显式 `@` 提及成员，格式为 `<user_id>:<display_name>`（可重复指定）
     #[arg(long = "at", value_name = "UID:NAME")]
     pub mentions: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct ReactArgs {
-    /// Target message ID.
+    /// 目标消息 ID
     pub msg_id: String,
 
-    /// Reaction key (e.g. `OK`, `THUMBSUP`).
+    /// 表情回应标识（例如 `OK`、`THUMBSUP`）
     pub reaction: String,
 
-    /// Remove the reaction instead of adding it.
+    /// 移除指定表情回应，而非添加
     #[arg(long)]
     pub remove: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct RecallArgs {
-    /// Message ID to recall.
+    /// 要撤回的消息 ID
     pub msg_id: String,
 }
 
 #[derive(Debug, Args)]
 pub struct ForwardArgs {
-    /// Destination chat ID.
+    /// 目标转发会话 ID
     #[arg(long = "to")]
     pub to_chat_id: String,
 
-    /// Combine messages into a single merged-forward bundle.
+    /// 将多条消息合并为一条合并转发消息发送
     #[arg(long)]
     pub merge: bool,
 
-    /// Message IDs to forward.
+    /// 要转发的消息 ID 列表
     #[arg(required = true, num_args = 1..)]
     pub msg_ids: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct ReadArgs {
-    /// Target chat ID.
+    /// 目标会话 ID
     pub chat_id: String,
 
-    /// Highest message position to mark as read.
+    /// 标记为已读的最高消息位置（position）
     #[arg(long)]
     pub max_position: Option<i64>,
 
-    /// Specific message IDs to mark as read (repeatable).
+    /// 要标记为已读的指定消息 ID（可重复指定）
     #[arg(long = "msg", value_name = "MSG_ID")]
     pub msg_ids: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct DownloadArgs {
-    /// Chat ID containing the message.
+    /// 消息所属的会话 ID
     #[arg(long)]
     pub chat: String,
 
-    /// Message ID containing the media attachment.
+    /// 包含目标附件的消息 ID
     #[arg(long)]
     pub msg: String,
 
-    /// Media key from `content.attachments[].media_key`.
+    /// 来自 `content.attachments[].media_key` 的媒体标识
     #[arg(long)]
     pub key: String,
 
-    /// Local output file path.
+    /// 本地保存文件路径
     #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: PathBuf,
 }
 
 #[derive(Debug, Args)]
 pub struct RawRpcArgs {
-    /// Gateway command ID, canonical name, or alias (e.g. `chats.PullChatMembersRequest`).
+    /// 网关命令 ID、规范名称或别名（例如 `chats.PullChatMembersRequest`）
     pub command: String,
 
-    /// JSON request payload object (defaults to `{}`).
+    /// JSON 请求负载对象（默认为 `{}`）
     #[arg(long)]
     pub payload: Option<String>,
 }

@@ -9,8 +9,8 @@ import {
 } from "../src/fetcher.ts";
 import { extractFromSources } from "../src/ast-extractor.ts";
 
-describe("fetcher", () => {
-  it("discovers script and preload JS URLs from HTML", () => {
+describe("fetcher（资源抓取与发现）", () => {
+  it("能够从 HTML 中提取 script 与 preload JS URL", () => {
     const html = `
       <html>
         <head>
@@ -31,7 +31,7 @@ describe("fetcher", () => {
     ]);
   });
 
-  it("discovers webpack dynamic chunk hash maps from JS bundles", () => {
+  it("能够从 JS Bundle 中发现 Webpack 动态分片哈希映射", () => {
     const js = `
       __webpack_require__.u = (e) => ({ 12: "deadbeef", "im-proto": "1234abcd" })[e] + ".chunk.js";
       const extra = "https://cdn.example.test/assets/sdk-proto.chunk.js";
@@ -42,7 +42,7 @@ describe("fetcher", () => {
     assert.ok(chunks.includes("https://cdn.example.test/static/im-proto.1234abcd.chunk.js"));
   });
 
-  it("crawls HTML + entry JS + dynamic chunk from a local HTTP server and extracts schemas", async () => {
+  it("能够从本地 HTTP 服务抓取 HTML、入口 JS 与动态分片并抽取 Schema", async () => {
     const server = http.createServer((req, res) => {
       if (req.url === "/messenger/") {
         res.writeHead(200, { "content-type": "text/html" });
@@ -85,7 +85,7 @@ describe("fetcher", () => {
     }
   });
 
-  it("detects login redirect and handles unreachable endpoints gracefully", async () => {
+  it("能够识别登录重定向并平滑处理不可达端点", async () => {
     const mockFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("feishu.cn/messenger")) {
@@ -95,7 +95,7 @@ describe("fetcher", () => {
         });
         return res;
       }
-      throw new Error("simulated offline CDN");
+      throw new Error("模拟离线 CDN");
     };
 
     const report = await fetchLiveWebChunks({
@@ -103,7 +103,7 @@ describe("fetcher", () => {
       fetchImpl: mockFetch,
     });
     assert.equal(report.authRedirectDetected, true);
-    assert.ok(report.warnings.some((w) => w.includes("redirected to login page")));
-    assert.ok(report.warnings.some((w) => w.includes("simulated offline CDN")));
+    assert.ok(report.warnings.some((w) => w.includes("重定向至登录页")));
+    assert.ok(report.warnings.some((w) => w.includes("模拟离线 CDN")));
   });
 });

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Unified LarkPort binary providing both 'larkport serve' and thin client commands"
+description = "LarkPort 统一可执行程序，同时提供 larkport serve 服务端与轻量命令行客户端"
 
 [[bin]]
 name = "larkport"
@@ -48,6 +48,6 @@ uuid.workspace = true
 axum.workspace = true
 tempfile.workspace = true
 
-# Temporary for skeleton crate; remove once all pre-wired dependencies are used in Wave 2.
+# 允许在禁用部分 feature（如 --no-default-features）时存在未直接使用的依赖项。
 [lints.cargo]
 unused_dependencies = "allow"

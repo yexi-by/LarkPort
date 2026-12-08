@@ -71,7 +71,7 @@ const READER_METHOD_TO_PROTO_TYPE: Record<string, ProtoScalarType> = {
 };
 
 /**
- * Convert camelCase / PascalCase / SCREAMING_SNAKE_CASE identifiers to proto snake_case.
+ * 将 camelCase / PascalCase / SCREAMING_SNAKE_CASE 标识符转换为 Protobuf snake_case。
  */
 export function toSnakeCase(input: string): string {
   const cleaned = input.replace(/[^A-Za-z0-9_]/g, "_");
@@ -87,7 +87,7 @@ export function toSnakeCase(input: string): string {
 }
 
 /**
- * Normalize command names like PUT_MESSAGE or put_message or PutMessage -> PutMessage.
+ * 将 PUT_MESSAGE、put_message 或 PutMessage 等命令名统一规范为 PascalCase（如 PutMessage）。
  */
 export function normalizeCommandName(rawName: string): string {
   const trimmed = rawName.trim();
@@ -261,7 +261,7 @@ function mergeMessageIntoFile(file: ProtoFileIR, incoming: ProtoMessageIR): void
       existing.fields.push(field);
       byNumber.set(field.number, field);
     } else if (current.type === "bytes" && field.type !== "bytes") {
-      // Prefer more specific type over raw bytes fallback
+      // 优先采用更具体的字段类型，覆盖原始 bytes 兜底类型
       current.type = field.type;
       current.rule = field.rule;
       current.keyType = field.keyType;
@@ -299,7 +299,7 @@ function mergeEnumIntoFile(file: ProtoFileIR, incoming: ProtoEnumIR): void {
 }
 
 /**
- * Pattern 1: Parse protobufjs JSON reflection descriptor objects ({ nested: { ... } }).
+ * 模式 1：解析 protobufjs JSON 反射描述对象（{ nested: { ... } }）。
  */
 function parseProtobufJsJsonNode(
   name: string,
@@ -309,7 +309,7 @@ function parseProtobufJsJsonNode(
   stats: ExtractionReport["stats"],
   defaultPackage: string,
 ): ProtoMessageIR | ProtoEnumIR | null {
-  // Enum definition: { values: { NAME: number, ... } }
+  // 枚举定义：{ values: { NAME: number, ... } }
   if (isRecord(node.values) && !isRecord(node.fields)) {
     const values: ProtoEnumValueIR[] = [];
     for (const [valName, valNum] of Object.entries(node.values)) {
@@ -328,7 +328,7 @@ function parseProtobufJsJsonNode(
     }
   }
 
-  // Message definition: { fields: { fieldName: { id, type, rule?, keyType? } } }
+  // 消息定义：{ fields: { fieldName: { id, type, rule?, keyType? } } }
   if (isRecord(node.fields)) {
     const oneofMemberToGroup = new Map<string, string>();
     const oneofs: string[] = [];
@@ -416,7 +416,7 @@ function parseProtobufJsJsonNode(
     return msgIr;
   }
 
-  // Namespace container: { nested: { ... } }
+  // 命名空间容器：{ nested: { ... } }
   if (isRecord(node.nested)) {
     const nextPath = name ? [...parentPath, name] : [...parentPath];
     const pkgName = nextPath.length > 0 ? nextPath.join(".") : defaultPackage;
@@ -454,7 +454,7 @@ function looksLikeProtobufJsRoot(obj: Record<string, StaticJsonValue>): boolean 
     for (const val of Object.values(current)) {
       if (!isRecord(val)) continue;
       if (isRecord(val.fields)) {
-        // Verify at least one field has numeric id and string type
+        // 校验至少存在一个同时具备数字 id 与字符串 type 的字段
         for (const f of Object.values(val.fields)) {
           if (isRecord(f) && typeof f.id === "number" && typeof f.type === "string") {
             return true;
@@ -476,7 +476,7 @@ function looksLikeProtobufJsRoot(obj: Record<string, StaticJsonValue>): boolean 
 }
 
 /**
- * Pattern 2: Extract static protobufjs decode(reader, length) message codecs.
+ * 模式 2：从 protobufjs 静态编解码函数 decode(reader, length) 中抽取消息定义。
  */
 function resolveDottedName(node: acorn.Expression | acorn.Super | acorn.Pattern): string | null {
   if (node.type === "Identifier") {
@@ -499,7 +499,7 @@ function isWireTagShift(expr: acorn.Expression): boolean {
 }
 
 function inferTypeFromReaderCall(expr: acorn.Expression): { type: string; isMessage: boolean } | null {
-  // Handle e.g. `reader.string()` or `r.int32()`
+  // 匹配如 `reader.string()` 或 `r.int32()` 的标量读取调用
   if (expr.type === "CallExpression") {
     if (expr.callee.type === "MemberExpression" && !expr.callee.computed && expr.callee.property.type === "Identifier") {
       const method = expr.callee.property.name;
@@ -516,7 +516,7 @@ function inferTypeFromReaderCall(expr: acorn.Expression): { type: string; isMess
       }
     }
   }
-  // Handle Long/number conversion wrapper like `Number(reader.int64())` or `reader.int64().toString()`
+  // 匹配 Long/数值转换包装调用，如 `Number(reader.int64())` 或 `reader.int64().toString()`
   if (expr.type === "CallExpression" && expr.arguments.length === 1 && expr.arguments[0]?.type !== "SpreadElement") {
     const inner = inferTypeFromReaderCall(expr.arguments[0] as acorn.Expression);
     if (inner) return inner;
@@ -537,7 +537,7 @@ function extractFieldFromSwitchCase(
 ): ProtoFieldIR | null {
   let detectedField: ProtoFieldIR | null = null;
 
-  // First check for map entry sub-switch (nested switch on tag >>> 3 with case 1 = key, case 2 = value)
+  // 优先检查 map 条目子 switch（内层基于 tag >>> 3，case 1 为 key，case 2 为 value）
   let nestedMapKeyType: ProtoScalarType | undefined;
   let nestedMapValType: string | undefined;
   let mapFieldName: string | undefined;
@@ -575,7 +575,7 @@ function extractFieldFromSwitchCase(
       }
     },
     AssignmentExpression(assign) {
-      // Map assignment: message.headers[k] = v  (computed MemberExpression)
+      // Map 赋值：message.headers[k] = v（计算属性 MemberExpression）
       if (
         assign.left.type === "MemberExpression" &&
         assign.left.computed &&
@@ -587,7 +587,7 @@ function extractFieldFromSwitchCase(
         return;
       }
 
-      // Direct assignment: message.chatId = reader.string()  OR  message.content = Content.decode(...)
+      // 直接赋值：message.chatId = reader.string() 或 message.content = Content.decode(...)
       if (
         assign.left.type === "MemberExpression" &&
         !assign.left.computed &&
@@ -605,7 +605,7 @@ function extractFieldFromSwitchCase(
       }
     },
     CallExpression(call) {
-      // Repeated field: message.items.push(reader.string()) or message.items.push(Item.decode(...))
+      // 重复字段：message.items.push(reader.string()) 或 message.items.push(Item.decode(...))
       if (
         call.callee.type === "MemberExpression" &&
         !call.callee.computed &&
@@ -653,7 +653,7 @@ function extractMessageFromDecodeFunction(
   walk.simple(fnNode.body, {
     SwitchStatement(sw) {
       if (!isWireTagShift(sw.discriminant)) return;
-      // Ignore inner map-entry switches (those only have case 1 and 2 and assign to local key/value vars)
+      // 忽略仅含 case 1/2 且赋值给局部 key/value 变量的内层 map 条目 switch
       for (const sc of sw.cases) {
         const num = extractNumericLiteral(sc.test);
         if (num === null || num <= 0 || seenNumbers.has(num)) continue;
@@ -675,7 +675,7 @@ function extractMessageFromDecodeFunction(
 }
 
 /**
- * Pattern 3: Detect IM Gateway Command enum tables (TS IIFE enums & plain object maps).
+ * 模式 3：识别 IM 网关 Command 枚举表（TS IIFE 反向映射枚举与普通对象映射）。
  */
 function looksLikeCommandTable(tableName: string | null, entries: Map<string, number>): boolean {
   if (entries.size === 0) return false;
@@ -727,7 +727,7 @@ function recordCommandsFromTable(
 }
 
 /**
- * Extract schemas and command mappings from one or more JS source files.
+ * 从一个或多个 JS 源码单元中抽取 Protobuf Schema 与命令映射。
  */
 export function extractFromSources(
   sources: SourceUnit[],
@@ -748,7 +748,7 @@ export function extractFromSources(
   for (const source of sources) {
     const { ast, warning } = parseJsAst(source.code);
     if (!ast) {
-      parseWarnings.push(`${source.sourceName}: failed to parse JS (${warning ?? "unknown error"})`);
+      parseWarnings.push(`${source.sourceName}：解析 JS 失败（${warning ?? "未知错误"}）`);
       continue;
     }
 
@@ -764,9 +764,9 @@ export function extractFromSources(
     }> = [];
 
     walk.ancestor(ast, {
-      // Pattern 1: collect protobufjs JSON reflection root candidates (post-order safe)
+      // 模式 1：收集 protobufjs JSON 反射根候选节点（便于后续去重）
       ObjectExpression(node, _state, ancestors) {
-        // Fast pre-check: does object have a "nested" property?
+        // 快速预检：对象是否包含 "nested" 属性
         const hasNestedProp = node.properties.some(
           (p) => p.type === "Property" && getPropertyKeyName(p.key, p.computed) === "nested",
         );
@@ -775,7 +775,7 @@ export function extractFromSources(
           return;
         }
 
-        // Pattern 3a: Plain JS object Command table (const Command = { PUT_MESSAGE: 5, ... })
+        // 模式 3a：普通 JS 对象形式的 Command 表（const Command = { PUT_MESSAGE: 5, ... }）
         const numericEntries = new Map<string, number>();
         let allNumeric = node.properties.length >= 2;
         for (const prop of node.properties) {
@@ -815,7 +815,7 @@ export function extractFromSources(
           }
         }
 
-        // Pattern 4a: RPC dispatch object { [Command.PUT_MESSAGE]: { request: PutMessageRequest, response: PutMessageResponse } }
+        // 模式 4a：RPC 分发映射对象 { [Command.PUT_MESSAGE]: { request: PutMessageRequest, response: PutMessageResponse } }
         for (const prop of node.properties) {
           if (prop.type !== "Property" || prop.value.type !== "ObjectExpression") continue;
           let cmdRef: number | undefined;
@@ -852,7 +852,7 @@ export function extractFromSources(
         }
       },
 
-      // Pattern 3b: TypeScript reverse-mapped enum IIFE:
+      // 模式 3b：TypeScript 反向映射枚举 IIFE：
       // (function(e) { e[e.PUT_MESSAGE = 5] = "PUT_MESSAGE"; })(Command || (Command = {}))
       CallExpression(node) {
         if (
@@ -911,7 +911,7 @@ export function extractFromSources(
           }
         }
 
-        // Pattern 4b: registerCommand(5, "PutMessage", PutMessageRequest, PutMessageResponse)
+        // 模式 4b：registerCommand(5, "PutMessage", PutMessageRequest, PutMessageResponse)
         const calleeName = node.callee.type !== "Super" ? resolveDottedName(node.callee) : null;
         if (calleeName && /(registerCommand|defineCommand|registerRpc|defineGatewayRpc)/i.test(calleeName)) {
           if (node.arguments.length === 1 && node.arguments[0]?.type === "ObjectExpression") {
@@ -974,7 +974,7 @@ export function extractFromSources(
         }
       },
 
-      // Pattern 2a: Static codec assignment: Foo.decode = function(reader, length) { ... }
+      // 模式 2a：静态编解码方法赋值 Foo.decode = function(reader, length) { ... }
       AssignmentExpression(node) {
         if (
           node.left.type === "MemberExpression" &&
@@ -994,7 +994,7 @@ export function extractFromSources(
         }
       },
 
-      // Pattern 2b: ES Class with static decode(reader, length) { ... }
+      // 模式 2b：包含 static decode(reader, length) { ... } 的 ES Class
       ClassDeclaration(node) {
         if (!node.id) return;
         for (const elem of node.body.body) {
@@ -1015,7 +1015,7 @@ export function extractFromSources(
         }
       },
 
-      // Pattern 2c: Variable holding object literal with decode(reader, length) method
+      // 模式 2c：包含 decode(reader, length) 方法的对象字面量变量声明
       VariableDeclarator(node) {
         if (node.id.type !== "Identifier" || node.init?.type !== "ObjectExpression") return;
         for (const prop of node.init.properties) {
@@ -1035,7 +1035,7 @@ export function extractFromSources(
       },
     });
 
-    // Parse only outermost valid protobufjs JSON reflection roots (avoid double-counting nested namespaces)
+    // 仅解析最外层合法的 protobufjs JSON 反射根节点，避免重复统计嵌套命名空间
     const validRootNodes = new Map<acorn.ObjectExpression, Record<string, StaticJsonValue>>();
     for (const candidate of jsonRootCandidates) {
       const val = extractStaticValue(candidate.node);
@@ -1053,7 +1053,7 @@ export function extractFromSources(
       parseProtobufJsJsonNode("", val, [], packages, stats, defaultPackage);
     }
 
-    // Resolve deferred RPC route table bindings against discovered command IDs
+    // 将延迟收集的 RPC 路由表绑定解析并关联到已发现的命令 ID
     for (const binding of pendingRpcBindings) {
       const cmd =
         binding.cmdRef ??

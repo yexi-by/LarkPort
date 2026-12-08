@@ -5,10 +5,10 @@ use prost::Message as _;
 
 use crate::im;
 
-/// Encodes an outbound [`SendContent`] into a protobuf [`im::PutMessageRequest`].
+/// 将出站 [`SendContent`] 编码为 Protobuf [`im::PutMessageRequest`]。
 ///
-/// Supports `Text`, `Markdown` (converted to RichText post with real `@` mentions),
-/// `Image` (by `media_key`), and `File` (with filename/size/mime metadata).
+/// 支持 `Text`、`Markdown`（转换为包含真实 `@` 节点的 RichText 富文本帖子）、
+/// `Image`（通过 `media_key`）与 `File`（携带文件名、大小及 MIME 元数据）。
 pub fn encode_send_message_request(
     chat_id: &str,
     content: &SendContent,
@@ -20,13 +20,13 @@ pub fn encode_send_message_request(
     let chat_id = chat_id.trim();
     if chat_id.is_empty() {
         return Err(LarkPortError::InvalidArgument(
-            "chat_id must not be empty".to_owned(),
+            "chat_id 不能为空".to_owned(),
         ));
     }
     let cid = cid.trim();
     if cid.is_empty() {
         return Err(LarkPortError::InvalidArgument(
-            "cid must not be empty".to_owned(),
+            "cid 不能为空".to_owned(),
         ));
     }
 
@@ -56,7 +56,7 @@ pub fn encode_send_message_request(
             let key = media_key.trim();
             if key.is_empty() {
                 return Err(LarkPortError::InvalidArgument(
-                    "image media_key must not be empty".to_owned(),
+                    "图片消息的 media_key 不能为空".to_owned(),
                 ));
             }
             let body = im::ImageContent {
@@ -82,12 +82,12 @@ pub fn encode_send_message_request(
             let name = filename.trim();
             if key.is_empty() {
                 return Err(LarkPortError::InvalidArgument(
-                    "file media_key must not be empty".to_owned(),
+                    "文件消息的 media_key 不能为空".to_owned(),
                 ));
             }
             if name.is_empty() {
                 return Err(LarkPortError::InvalidArgument(
-                    "file filename must not be empty".to_owned(),
+                    "文件消息的 filename 不能为空".to_owned(),
                 ));
             }
             let body = im::FileContent {
@@ -127,7 +127,7 @@ pub fn encode_send_message_request(
     })
 }
 
-/// Converts plain text + explicit mentions into a structured [`im::RichText`].
+/// 将纯文本与显式 `@` 提及项转换为结构化 [`im::RichText`]。
 #[must_use]
 pub fn build_plain_rich_text(text: &str, mentions: &[SendMention]) -> im::RichText {
     let mut builder = RichTextBuilder::new();
@@ -154,16 +154,16 @@ pub fn build_plain_rich_text(text: &str, mentions: &[SendMention]) -> im::RichTe
     builder.finish()
 }
 
-/// Converts Markdown text + explicit mentions into a Feishu [`im::RichText`] tree.
+/// 将 Markdown 文本与显式 `@` 提及项转换为飞书 [`im::RichText`] 节点树。
 ///
-/// Supports headings (`#`, `##`, `###`), fenced code blocks, blockquotes, horizontal rules,
-/// unordered/ordered lists, inline bold/italic/code/links, and real `@` mention nodes.
+/// 支持标题（`#`、`##`、`###`）、围栏代码块、引用块、分割线、
+/// 无序/有序列表、行内粗体/斜体/代码/链接以及真实 `@` 提及节点。
 #[must_use]
 pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::RichText {
     let mut builder = RichTextBuilder::new();
     let mut used_mentions = HashSet::new();
 
-    // Prepend any explicit mentions not referenced verbatim as `@name` in markdown.
+    // 将未在 Markdown 中以 `@name` 原样出现的显式提及前置补充。
     let missing_mentions: Vec<&SendMention> = mentions
         .iter()
         .filter(|m| !markdown.contains(&format!("@{}", m.name)))
@@ -192,7 +192,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             continue;
         }
 
-        // Fenced code block ```lang ... ```
+        // 围栏代码块 ```lang ... ```
         if let Some(lang) = trimmed.strip_prefix("```") {
             let language = lang.trim().to_owned();
             idx += 1;
@@ -202,14 +202,14 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
                 idx += 1;
             }
             if idx < lines.len() {
-                idx += 1; // skip closing fence
+                idx += 1; // 跳过结束围栏
             }
             let code_id = builder.add_code_block(&language, &code_lines.join("\n"));
             builder.root_ids.push(code_id);
             continue;
         }
 
-        // Horizontal rule
+        // 水平分割线
         if trimmed == "---" || trimmed == "***" || trimmed == "___" {
             let hr_id = builder.add_block(im::RichTextElementTag::RichTextTagHr, Vec::new());
             builder.root_ids.push(hr_id);
@@ -217,7 +217,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             continue;
         }
 
-        // Headings
+        // 标题行
         if let Some(rest) = trimmed.strip_prefix("### ") {
             let children = builder.parse_inline(rest, mentions, &mut used_mentions);
             let h_id = builder.add_block(im::RichTextElementTag::RichTextTagH3, children);
@@ -240,7 +240,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             continue;
         }
 
-        // Blockquote
+        // 引用块
         if let Some(rest) = trimmed.strip_prefix("> ") {
             let children = builder.parse_inline(rest, mentions, &mut used_mentions);
             let q_id = builder.add_block(im::RichTextElementTag::RichTextTagQuote, children);
@@ -249,7 +249,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             continue;
         }
 
-        // Unordered list
+        // 无序列表
         if is_unordered_list_item(trimmed) {
             let mut list_items = Vec::new();
             while idx < lines.len() && is_unordered_list_item(lines[idx].trim()) {
@@ -263,7 +263,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             continue;
         }
 
-        // Ordered list
+        // 有序列表
         if strip_ordered_list_prefix(trimmed).is_some() {
             let mut list_items = Vec::new();
             while idx < lines.len()
@@ -278,7 +278,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             continue;
         }
 
-        // Standard paragraph line
+        // 普通段落行
         let children = builder.parse_inline(line, mentions, &mut used_mentions);
         let p_id = builder.add_block(im::RichTextElementTag::RichTextTagP, children);
         builder.root_ids.push(p_id);
@@ -502,7 +502,7 @@ impl RichTextBuilder {
         let mut rest = input;
 
         while !rest.is_empty() {
-            // Find earliest inline markdown token: `code`, **bold**, *italic*, [label](href)
+            // 查找最早出现的行内 Markdown 标记：`code`、**bold**、*italic*、[label](href)
             let next_pos = find_next_inline_token(rest);
             let Some((pos, token)) = next_pos else {
                 self.push_text_with_mentions(rest, mentions, used_mentions, &mut out);
@@ -642,7 +642,7 @@ fn find_next_inline_token(s: &str) -> Option<(usize, InlineToken<'_>)> {
             }
             _ => {}
         }
-        // Advance to next UTF-8 char boundary.
+        // 推进到下一个 UTF-8 字符边界。
         let ch_len = s[i..].chars().next().map_or(1, char::len_utf8);
         i += ch_len;
     }

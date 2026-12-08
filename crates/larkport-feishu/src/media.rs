@@ -9,10 +9,10 @@ use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, ORIGIN, REFERER
 
 use crate::endpoints::EndpointOverrides;
 
-/// Default chunk size for 3-phase CRC32 file uploads (4 MiB).
+/// 三阶段 CRC32 文件上传的默认分片大小（4 MiB）。
 pub const DEFAULT_UPLOAD_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
-/// Shared account transport context for media upload/download calls.
+/// 媒体上传与下载共用的账号传输上下文。
 pub(crate) struct MediaContext<'a> {
     pub client: &'a reqwest::Client,
     pub endpoints: &'a EndpointOverrides,
@@ -21,11 +21,11 @@ pub(crate) struct MediaContext<'a> {
     pub default_chunk_size: usize,
 }
 
-/// Uploads an image or file to the Feishu / Lark file service.
+/// 向飞书 / Lark 文件服务上传图片或文件。
 ///
-/// - [`MediaUploadKind::Image`]: multipart upload to `/im/image/upload` with CRC32 header.
-/// - [`MediaUploadKind::File`]: 3-step CRC32 chunked upload
-///   (`/upload/create` -> `/upload/part` with `crc32fast` verification -> `/upload/complete`).
+/// - [`MediaUploadKind::Image`]：携带 CRC32 请求头以 multipart 方式上传至 `/im/image/upload`。
+/// - [`MediaUploadKind::File`]：三阶段 CRC32 分片上传
+///   （`/upload/create` -> `/upload/part`（`crc32fast` 校验）-> `/upload/complete`）。
 pub(crate) async fn upload_media(
     ctx: &MediaContext<'_>,
     kind: MediaUploadKind,
@@ -36,7 +36,7 @@ pub(crate) async fn upload_media(
     let filename = filename.trim();
     if filename.is_empty() {
         return Err(LarkPortError::InvalidArgument(
-            "upload filename must not be empty".to_owned(),
+            "上传文件名不能为空".to_owned(),
         ));
     }
     let effective_mime = if mime.trim().is_empty() {
@@ -66,7 +66,7 @@ async fn upload_image(
     let part = reqwest::multipart::Part::bytes(data.to_vec())
         .file_name(filename.to_owned())
         .mime_str(mime)
-        .map_err(|err| LarkPortError::InvalidArgument(format!("invalid image mime '{mime}': {err}")))?;
+        .map_err(|err| LarkPortError::InvalidArgument(format!("图片 MIME 类型 '{mime}' 无效：{err}")))?;
 
     let form = reqwest::multipart::Form::new()
         .text("file_name", filename.to_owned())
@@ -92,13 +92,13 @@ async fn upload_image(
     }
 
     let resp = req.send().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("image upload transport error: {err}"),
+        message: format!("图片上传网络传输错误：{err}"),
         retryable: true,
     })?;
-    check_media_http_status(resp.status(), ctx.account_id, "image upload")?;
+    check_media_http_status(resp.status(), ctx.account_id, "图片上传")?;
 
     let json: serde_json::Value = resp.json().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("image upload returned invalid JSON: {err}"),
+        message: format!("图片上传返回的 JSON 无效：{err}"),
         retryable: false,
     })?;
 
@@ -114,7 +114,7 @@ async fn upload_image(
         ],
     )
     .ok_or_else(|| LarkPortError::Upstream {
-        message: "image upload response missing image_key".to_owned(),
+        message: "图片上传响应缺少 image_key".to_owned(),
         retryable: false,
     })?;
 
@@ -138,7 +138,7 @@ async fn upload_file_chunked(
     let cookie_header = ctx.credentials.cookie_header();
     let referer = format!("{}/", ctx.endpoints.web_origin.trim_end_matches('/'));
 
-    // Step 1: POST /upload/create
+    // 步骤 1：POST /upload/create
     let mut create_req = ctx
         .client
         .post(ctx.endpoints.upload_create_url())
@@ -159,14 +159,14 @@ async fn upload_file_chunked(
     }
 
     let create_resp = create_req.send().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("upload/create transport error: {err}"),
+        message: format!("upload/create 网络传输错误：{err}"),
         retryable: true,
     })?;
     check_media_http_status(create_resp.status(), ctx.account_id, "upload/create")?;
 
     let create_json: serde_json::Value =
         create_resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/create returned invalid JSON: {err}"),
+            message: format!("upload/create 返回的 JSON 无效：{err}"),
             retryable: false,
         })?;
 
@@ -175,7 +175,7 @@ async fn upload_file_chunked(
         &["/data/upload_id", "/upload_id", "/data/id", "/id"],
     )
     .ok_or_else(|| LarkPortError::Upstream {
-        message: "upload/create response missing upload_id".to_owned(),
+        message: "upload/create 响应缺少 upload_id".to_owned(),
         retryable: false,
     })?;
 
@@ -187,7 +187,7 @@ async fn upload_file_chunked(
         .filter(|&n| n > 0)
         .unwrap_or(default_chunk_size);
 
-    // Step 2: POST /upload/part for each chunk with CRC32 checksum verification
+    // 步骤 2：逐片 POST /upload/part 并进行 CRC32 校验
     let mut parts_manifest = Vec::new();
     let mut offset = 0usize;
     let mut part_number = 1usize;
@@ -221,7 +221,7 @@ async fn upload_file_chunked(
         }
 
         let part_resp = part_req.send().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/part #{part_number} transport error: {err}"),
+            message: format!("upload/part 分片 #{part_number} 网络传输错误：{err}"),
             retryable: true,
         })?;
         check_media_http_status(part_resp.status(), ctx.account_id, "upload/part")?;
@@ -237,7 +237,7 @@ async fn upload_file_chunked(
         {
             return Err(LarkPortError::Upstream {
                 message: format!(
-                    "upload/part #{part_number} CRC32 mismatch: client={part_crc32}, server={server_crc}"
+                    "upload/part 分片 #{part_number} CRC32 校验不一致：本地={part_crc32}，服务端={server_crc}"
                 ),
                 retryable: true,
             });
@@ -256,7 +256,7 @@ async fn upload_file_chunked(
         }
     }
 
-    // Step 3: POST /upload/complete
+    // 步骤 3：POST /upload/complete
     let mut complete_req = ctx
         .client
         .post(ctx.endpoints.upload_complete_url())
@@ -281,14 +281,14 @@ async fn upload_file_chunked(
         .send()
         .await
         .map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/complete transport error: {err}"),
+            message: format!("upload/complete 网络传输错误：{err}"),
             retryable: true,
         })?;
     check_media_http_status(complete_resp.status(), ctx.account_id, "upload/complete")?;
 
     let complete_json: serde_json::Value =
         complete_resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/complete returned invalid JSON: {err}"),
+            message: format!("upload/complete 返回的 JSON 无效：{err}"),
             retryable: false,
         })?;
 
@@ -304,7 +304,7 @@ async fn upload_file_chunked(
         ],
     )
     .ok_or_else(|| LarkPortError::Upstream {
-        message: "upload/complete response missing file_key".to_owned(),
+        message: "upload/complete 响应缺少 file_key".to_owned(),
         retryable: false,
     })?;
 
@@ -316,7 +316,7 @@ async fn upload_file_chunked(
     })
 }
 
-/// Streams a media blob (image/file/video/audio) from the Feishu / Lark file service.
+/// 从飞书 / Lark 文件服务流式下载媒体内容（图片/文件/视频/语音）。
 pub(crate) async fn download_media(
     ctx: &MediaContext<'_>,
     chat_id: &str,
@@ -325,7 +325,7 @@ pub(crate) async fn download_media(
 ) -> Result<MediaDownloadData> {
     if media_key.trim().is_empty() {
         return Err(LarkPortError::InvalidArgument(
-            "media_key must not be empty".to_owned(),
+            "media_key 不能为空".to_owned(),
         ));
     }
 
@@ -346,11 +346,11 @@ pub(crate) async fn download_media(
         .send()
         .await
         .map_err(|err| LarkPortError::Upstream {
-            message: format!("media download transport error: {err}"),
+            message: format!("媒体下载网络传输错误：{err}"),
             retryable: true,
         })?;
 
-    check_media_http_status(resp.status(), ctx.account_id, "media download")?;
+    check_media_http_status(resp.status(), ctx.account_id, "媒体下载")?;
 
     let mime = resp
         .headers()
@@ -375,7 +375,7 @@ pub(crate) async fn download_media(
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|err| LarkPortError::Upstream {
-            message: format!("media download stream interrupted: {err}"),
+            message: format!("媒体下载流异常中断：{err}"),
             retryable: true,
         })?;
         buf.extend_from_slice(&chunk);
@@ -399,20 +399,20 @@ fn check_media_http_status(status: StatusCode, account_id: &str, op: &str) -> Re
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         return Err(LarkPortError::AccountAuthExpired {
             account_id: account_id.to_owned(),
-            reason: format!("{op} rejected session with HTTP {status}"),
+            reason: format!("{op}拒绝当前会话（HTTP {status}）"),
         });
     }
     if status == StatusCode::NOT_FOUND {
-        return Err(LarkPortError::NotFound(format!("{op} resource not found")));
+        return Err(LarkPortError::NotFound(format!("{op}目标资源不存在")));
     }
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Err(LarkPortError::RateLimited {
-            message: format!("{op} rate limited (HTTP 429)"),
+            message: format!("{op}触发限流（HTTP 429）"),
             retry_after_ms: Some(3_000),
         });
     }
     Err(LarkPortError::Upstream {
-        message: format!("{op} failed with HTTP {status}"),
+        message: format!("{op}失败（HTTP {status}）"),
         retryable: status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT,
     })
 }

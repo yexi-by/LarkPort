@@ -275,7 +275,7 @@ LarkPort/
 │   └── server.example.toml     # 服务端配置模板
 ├── crates/                     # Rust Workspace（协议 / 飞书传输 / 核心存储 / 服务端 / CLI）
 ├── proto/                      # 核心 .proto 与抽取生成的二进制描述符
-├── tools/proto-extractor/      # Clean-room TypeScript 协议与命令表抽取工具
+├── tools/proto-extractor/      # 独立实现的 TypeScript 协议与命令表抽取工具
 ├── skills/larkport/
 │   ├── SKILL.md                # 通用 Agent 技能手册
 │   └── examples/               # Antigravity / 通用监听脚本模板与单测

@@ -12,29 +12,29 @@ use crate::{frontier, im};
 
 static NEXT_FRAME_SEQID: AtomicU64 = AtomicU64::new(1);
 
-/// Default Frontier service ID for IM traffic.
+/// IM 通信使用的默认 Frontier 服务 ID。
 pub const DEFAULT_FRONTIER_SERVICE: i32 = 1;
-/// Default Frontier method ID for binary protobuf packet frames.
+/// 二进制 Protobuf 数据包帧使用的默认 Frontier 方法 ID。
 pub const DEFAULT_FRONTIER_METHOD: i32 = 1;
 
-/// Decoded result of [`unwrap_ws_frame`].
+/// [`unwrap_ws_frame`] 的解包结果。
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnwrappedWsFrame {
-    /// Standard Frontier protobuf `Packet`.
+    /// 标准 Frontier Protobuf `Packet`。
     Packet {
         frame: frontier::Frame,
         packet: frontier::Packet,
     },
-    /// JSON control frame (handshake acknowledgement, notice, or control event).
+    /// JSON 控制帧（握手确认、通知或控制事件）。
     JsonControl {
         frame: frontier::Frame,
         payload: serde_json::Value,
     },
-    /// Frame with an empty payload (e.g. bare keepalive or status frame).
+    /// 空载荷帧（例如纯保活或状态帧）。
     Empty { frame: frontier::Frame },
 }
 
-/// Wire layout of `PushSidRequest` payloads sent inside `cmd=6000` packets.
+/// `cmd=6000` 数据包中承载的 `PushSidRequest` 载荷线格式。
 #[derive(Clone, PartialEq, prost::Message)]
 struct PushSidPayload {
     #[prost(string, tag = "1")]
@@ -43,7 +43,7 @@ struct PushSidPayload {
     compacted_sids: Vec<String>,
 }
 
-/// Wraps an inner [`frontier::Packet`] inside a Frontier [`frontier::Frame`].
+/// 将内部 [`frontier::Packet`] 封装进 Frontier [`frontier::Frame`]。
 #[must_use]
 pub fn wrap_packet_frame(packet: &frontier::Packet) -> frontier::Frame {
     let seqid = NEXT_FRAME_SEQID.fetch_add(1, Ordering::Relaxed);
@@ -55,10 +55,10 @@ pub fn wrap_packet_frame(packet: &frontier::Packet) -> frontier::Frame {
         DEFAULT_FRONTIER_METHOD,
         false,
     )
-    .expect("uncompressed frame encoding cannot fail")
+    .expect("未压缩帧编码不会失败")
 }
 
-/// Wraps an inner [`frontier::Packet`] inside a [`frontier::Frame`] with explicit metadata and optional gzip compression.
+/// 按显式元数据与可选 Gzip 压缩将内部 [`frontier::Packet`] 封装进 [`frontier::Frame`]。
 pub fn wrap_packet_frame_with_options(
     packet: &frontier::Packet,
     seqid: u64,
@@ -71,10 +71,10 @@ pub fn wrap_packet_frame_with_options(
     let (payload_encoding, payload) = if compress_gzip {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&raw_payload).map_err(|err| {
-            LarkPortError::Internal(format!("failed to gzip-compress Frontier frame: {err}"))
+            LarkPortError::Internal(format!("Frontier 帧 Gzip 压缩失败：{err}"))
         })?;
         let compressed = encoder.finish().map_err(|err| {
-            LarkPortError::Internal(format!("failed to finish gzip Frontier frame: {err}"))
+            LarkPortError::Internal(format!("完成 Frontier 帧 Gzip 压缩流失败：{err}"))
         })?;
         ("gzip".to_owned(), compressed)
     } else {
@@ -96,7 +96,7 @@ pub fn wrap_packet_frame_with_options(
     })
 }
 
-/// Builds a `cmd=1` Frontier ACK frame for a downstream `sid`.
+/// 为下行 `sid` 构造 `cmd=1` Frontier ACK 帧。
 #[must_use]
 pub fn build_ack_frame(sid: &str) -> frontier::Frame {
     let pkt = frontier::Packet {
@@ -110,7 +110,7 @@ pub fn build_ack_frame(sid: &str) -> frontier::Frame {
     wrap_packet_frame(&pkt)
 }
 
-/// Builds a `cmd=4` Frontier keepalive heartbeat frame.
+/// 构造 `cmd=4` Frontier 保活心跳帧。
 #[must_use]
 pub fn build_heartbeat_frame() -> frontier::Frame {
     let pkt = frontier::Packet {
@@ -124,8 +124,8 @@ pub fn build_heartbeat_frame() -> frontier::Frame {
     wrap_packet_frame(&pkt)
 }
 
-/// Unwraps a raw Frontier WebSocket binary/text frame, handling `gzip`, `deflate`/`zlib`,
-/// `identity`/`pb`, and `json` control frames.
+/// 解包原始 Frontier WebSocket 二进制或文本帧，支持 `gzip`、`deflate`/`zlib`、
+/// `identity`/`pb` 以及 `json` 控制帧。
 pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
     if raw.is_empty() {
         return Ok(UnwrappedWsFrame::Empty {
@@ -133,7 +133,7 @@ pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
         });
     }
 
-    // Some Frontier servers send raw JSON control text frames directly without protobuf Frame wrapper.
+    // 部分 Frontier 服务端会直接下发原始 JSON 控制文本帧，而不包裹外层 Protobuf Frame。
     if let Some(first) = raw.iter().copied().find(|b| !b.is_ascii_whitespace())
         && (first == b'{' || first == b'[')
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw)
@@ -149,7 +149,7 @@ pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
     }
 
     let frame = frontier::Frame::decode(raw).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode Frontier Frame: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 Frontier Frame 失败：{err}"))
     })?;
 
     if frame.payload.is_empty() {
@@ -171,7 +171,7 @@ pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
     if is_json_declared {
         let val = serde_json::from_slice::<serde_json::Value>(&decompressed).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to parse Frontier JSON control frame: {err}"
+                "解析 Frontier JSON 控制帧失败：{err}"
             ))
         })?;
         return Ok(UnwrappedWsFrame::JsonControl {
@@ -183,7 +183,7 @@ pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
     match frontier::Packet::decode(decompressed.as_slice()) {
         Ok(packet) => Ok(UnwrappedWsFrame::Packet { frame, packet }),
         Err(pb_err) => {
-            // Fallback: if payload_type wasn't declared explicitly and payload is valid JSON, treat as JSON control.
+            // 兜底处理：若未显式声明 payload_type 且载荷为有效 JSON，则按 JSON 控制帧处理。
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&decompressed) {
                 return Ok(UnwrappedWsFrame::JsonControl {
                     frame,
@@ -191,30 +191,30 @@ pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
                 });
             }
             Err(LarkPortError::InvalidArgument(format!(
-                "failed to decode Frontier Packet from frame payload: {pb_err}"
+                "从帧载荷解码 Frontier Packet 失败：{pb_err}"
             )))
         }
     }
 }
 
-/// Decodes a `cmd=6` (`PushMessages`) packet payload into [`im::PushMessagesRequest`].
+/// 将 `cmd=6`（`PushMessages`）数据包载荷解码为 [`im::PushMessagesRequest`]。
 pub fn decode_push_messages(payload: &[u8]) -> Result<im::PushMessagesRequest> {
     im::PushMessagesRequest::decode(payload).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode PushMessagesRequest: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 PushMessagesRequest 失败：{err}"))
     })
 }
 
-/// Decodes a `cmd=134` (`PushMessageForward` / `PushBatchCopyMessages`) packet payload.
+/// 解码 `cmd=134`（`PushMessageForward` / `PushBatchCopyMessages`）数据包载荷。
 pub fn decode_batch_copy_messages(payload: &[u8]) -> Result<im::PushMessageForwardRequest> {
     im::PushMessageForwardRequest::decode(payload).map_err(|err| {
         LarkPortError::InvalidArgument(format!(
-            "failed to decode PushMessageForwardRequest (cmd=134): {err}"
+            "解码 PushMessageForwardRequest（cmd=134）失败：{err}"
         ))
     })
 }
 
-/// Extracts `sid` and `compacted_sids` from an already-decoded [`frontier::Packet`],
-/// including any nested `PushSidRequest` carried in `packet.payload`.
+/// 从已解码的 [`frontier::Packet`] 中提取 `sid` 与 `compacted_sids`，
+/// 包含嵌套在 `packet.payload` 内的 `PushSidRequest`。
 #[must_use]
 pub fn extract_packet_sids(packet: &frontier::Packet) -> Vec<String> {
     let mut out = Vec::new();
@@ -243,8 +243,7 @@ pub fn extract_packet_sids(packet: &frontier::Packet) -> Vec<String> {
     out
 }
 
-/// Extracts `sid` and `compacted_sids` from raw Frontier `Frame` bytes, raw `Packet` bytes,
-/// or a raw `PushSid` payload.
+/// 从原始 Frontier `Frame` 字节、原始 `Packet` 字节或原始 `PushSid` 载荷中提取 `sid` 与 `compacted_sids`。
 pub fn decode_push_sids(raw_frame_or_packet: &[u8]) -> Result<Vec<String>> {
     if raw_frame_or_packet.is_empty() {
         return Ok(Vec::new());
@@ -276,7 +275,7 @@ pub fn decode_push_sids(raw_frame_or_packet: &[u8]) -> Result<Vec<String>> {
         }
     }
 
-    // Also support JSON control form: {"sid": "...", "compacted_sids": [...]}
+    // 同时兼容 JSON 控制格式：{"sid": "...", "compacted_sids": [...]}
     if let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw_frame_or_packet) {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -347,7 +346,7 @@ fn decompress_payload(payload: &[u8], encoding: Option<&str>) -> Result<Vec<u8>>
             let mut decoder = GzDecoder::new(payload);
             let mut out = Vec::new();
             decoder.read_to_end(&mut out).map_err(|err| {
-                LarkPortError::InvalidArgument(format!("failed to gunzip Frontier frame: {err}"))
+                LarkPortError::InvalidArgument(format!("Frontier 帧 Gzip 解压失败：{err}"))
             })?;
             Ok(out)
         }
@@ -356,13 +355,13 @@ fn decompress_payload(payload: &[u8], encoding: Option<&str>) -> Result<Vec<u8>>
             let mut out = Vec::new();
             decoder.read_to_end(&mut out).map_err(|err| {
                 LarkPortError::InvalidArgument(format!(
-                    "failed to zlib-inflate Frontier frame: {err}"
+                    "Frontier 帧 Zlib 解压失败：{err}"
                 ))
             })?;
             Ok(out)
         }
         Some("deflate") => {
-            // Try RFC 1950 zlib wrapper first, then fall back to RFC 1951 raw deflate.
+            // 优先按 RFC 1950 Zlib 封装解压，失败后回退至 RFC 1951 原始 Deflate 流。
             let mut zlib_out = Vec::new();
             if ZlibDecoder::new(payload).read_to_end(&mut zlib_out).is_ok() {
                 return Ok(zlib_out);
@@ -372,14 +371,14 @@ fn decompress_payload(payload: &[u8], encoding: Option<&str>) -> Result<Vec<u8>>
                 .read_to_end(&mut raw_out)
                 .map_err(|err| {
                     LarkPortError::InvalidArgument(format!(
-                        "failed to deflate-inflate Frontier frame: {err}"
+                        "Frontier 帧 Deflate 解压失败：{err}"
                     ))
                 })?;
             Ok(raw_out)
         }
         Some("" | "identity" | "none" | "pb" | "pb2" | "plain" | "json") => Ok(payload.to_vec()),
         None => {
-            // Opportunistically detect gzip magic bytes when header omits payload_encoding.
+            // 当帧头未声明 payload_encoding 时，按魔数尝试自动识别 Gzip 载荷。
             if payload.len() >= 2 && payload[0] == 0x1f && payload[1] == 0x8b {
                 let mut decoder = GzDecoder::new(payload);
                 let mut out = Vec::new();
@@ -390,7 +389,7 @@ fn decompress_payload(payload: &[u8], encoding: Option<&str>) -> Result<Vec<u8>>
             Ok(payload.to_vec())
         }
         Some(other) => Err(LarkPortError::InvalidArgument(format!(
-            "unsupported Frontier payload encoding '{other}'"
+            "不支持的 Frontier 载荷编码 '{other}'"
         ))),
     }
 }

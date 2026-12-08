@@ -1,4 +1,4 @@
-// Realistic webpack-style chunk containing protobufjs JSON reflection schema + TS Command enum.
+// 模拟包含 protobufjs JSON 反射 Schema 与 TS Command 枚举的 Webpack 分片。
 export const protoReflectionRoot = {
   nested: {
     larkport: {

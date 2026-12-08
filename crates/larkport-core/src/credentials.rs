@@ -15,17 +15,17 @@ const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 const HEADER_LEN: usize = MAGIC.len() + 1 + NONCE_LEN;
 
-/// Validates an account alias so it is safe as a directory name and identifier.
+/// 校验账号别名格式，确保可安全用作目录名与标识符。
 pub fn validate_account_id(account_id: &str) -> Result<()> {
     let trimmed = account_id.trim();
     if trimmed.is_empty() || trimmed != account_id {
         return Err(LarkPortError::InvalidArgument(
-            "account_id must not be empty or contain leading/trailing whitespace".to_owned(),
+            "account_id 不能为空，且不能包含首尾空白字符".to_owned(),
         ));
     }
     if account_id.len() > 64 {
         return Err(LarkPortError::InvalidArgument(
-            "account_id must be at most 64 characters".to_owned(),
+            "account_id 长度不能超过 64 个字符".to_owned(),
         ));
     }
     if account_id.starts_with('.')
@@ -34,17 +34,17 @@ pub fn validate_account_id(account_id: &str) -> Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(LarkPortError::InvalidArgument(format!(
-            "invalid account_id '{account_id}': only ASCII letters, digits, '-', '_', '.' are allowed"
+            "account_id '{account_id}' 无效：仅允许 ASCII 字母、数字、'-'、'_'、'.'，且不能以 '.' 开头"
         )));
     }
     Ok(())
 }
 
-/// Encrypted-at-rest credential store backed by ChaCha20-Poly1305 AEAD.
+/// 基于 ChaCha20-Poly1305 AEAD 的落盘加密凭证存储。
 ///
-/// Layout:
-/// - `<data_dir>/master.key` (auto-generated 32-byte hex key if not configured via env/config)
-/// - `<data_dir>/accounts/<account_id>/credentials.enc` (atomic temp-file rename)
+/// 目录结构：
+/// - `<data_dir>/master.key`（未通过环境变量或配置指定时自动生成的 32 字节十六进制主密钥）
+/// - `<data_dir>/accounts/<account_id>/credentials.enc`（通过临时文件原子重命名写入）
 #[derive(Clone)]
 pub struct CredentialStore {
     data_dir: PathBuf,
@@ -55,22 +55,22 @@ impl fmt::Debug for CredentialStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialStore")
             .field("data_dir", &self.data_dir)
-            .field("master_key", &"<redacted>")
+            .field("master_key", &"<已脱敏>")
             .finish()
     }
 }
 
 impl CredentialStore {
-    /// Opens a [`CredentialStore`] using [`ServerConfig::resolve_master_key`].
+    /// 使用 [`ServerConfig::resolve_master_key`] 打开 [`CredentialStore`]。
     ///
-    /// If no master key is configured in env or config, loads `<data_dir>/master.key`
-    /// or generates and persists a new random 32-byte master key.
+    /// 若环境变量和配置均未指定主密钥，则加载 `<data_dir>/master.key`，
+    /// 不存在时自动生成并持久化新的 32 字节随机主密钥。
     pub fn open(config: &ServerConfig) -> Result<Self> {
         let explicit_key = config.resolve_master_key()?;
         Self::from_data_dir(&config.server.data_dir, explicit_key)
     }
 
-    /// Opens a [`CredentialStore`] rooted at `data_dir` with an optional explicit 32-byte key.
+    /// 以 `data_dir` 为根目录打开 [`CredentialStore`]，可选传入显式 32 字节主密钥。
     pub fn from_data_dir(
         data_dir: impl Into<PathBuf>,
         explicit_key: Option<[u8; 32]>,
@@ -79,7 +79,7 @@ impl CredentialStore {
         let accounts_dir = data_dir.join("accounts");
         fs::create_dir_all(&accounts_dir).map_err(|err| {
             LarkPortError::Internal(format!(
-                "failed to create accounts directory '{}': {err}",
+                "创建账号目录 '{}' 失败: {err}",
                 accounts_dir.display()
             ))
         })?;
@@ -95,13 +95,13 @@ impl CredentialStore {
         })
     }
 
-    /// Returns the path of the auto-managed master key file.
+    /// 返回自动管理的主密钥文件路径。
     #[must_use]
     pub fn master_key_path(&self) -> PathBuf {
         self.data_dir.join("master.key")
     }
 
-    /// Returns the encrypted credential file path for `account_id`.
+    /// 返回指定 `account_id` 的加密凭证文件路径。
     pub fn credentials_path(&self, account_id: &str) -> Result<PathBuf> {
         validate_account_id(account_id)?;
         Ok(self
@@ -111,20 +111,20 @@ impl CredentialStore {
             .join("credentials.enc"))
     }
 
-    /// Encrypts and atomically persists `creds` for `account_id`.
+    /// 加密并原子持久化 `account_id` 的凭证 `creds`。
     pub fn save(&self, account_id: &str, creds: &AccountCredentials) -> Result<()> {
         let path = self.credentials_path(account_id)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|err| {
                 LarkPortError::Internal(format!(
-                    "failed to create credential directory '{}': {err}",
+                    "创建凭证目录 '{}' 失败: {err}",
                     parent.display()
                 ))
             })?;
         }
 
         let plaintext = serde_json::to_vec(creds).map_err(|err| {
-            LarkPortError::Internal(format!("failed to serialize credentials: {err}"))
+            LarkPortError::Internal(format!("序列化凭证失败: {err}"))
         })?;
 
         let mut nonce_bytes = [0u8; NONCE_LEN];
@@ -142,7 +142,7 @@ impl CredentialStore {
                 },
             )
             .map_err(|err| {
-                LarkPortError::Internal(format!("failed to encrypt credentials: {err}"))
+                LarkPortError::Internal(format!("加密凭证失败: {err}"))
             })?;
 
         let mut blob = Vec::with_capacity(HEADER_LEN + ciphertext.len());
@@ -154,9 +154,9 @@ impl CredentialStore {
         atomic_write(&path, &blob, true)
     }
 
-    /// Loads and decrypts stored credentials for `account_id`.
+    /// 加载并解密 `account_id` 的已存凭证。
     ///
-    /// Returns `Ok(None)` if no credential file exists for this account.
+    /// 若该账号尚无凭证文件，返回 `Ok(None)`。
     pub fn load(&self, account_id: &str) -> Result<Option<AccountCredentials>> {
         let path = self.credentials_path(account_id)?;
         let blob = match fs::read(&path) {
@@ -164,7 +164,7 @@ impl CredentialStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => {
                 return Err(LarkPortError::Internal(format!(
-                    "failed to read credentials '{}': {err}",
+                    "读取凭证文件 '{}' 失败: {err}",
                     path.display()
                 )));
             }
@@ -172,21 +172,21 @@ impl CredentialStore {
 
         if blob.len() < HEADER_LEN + TAG_LEN {
             return Err(LarkPortError::Internal(format!(
-                "corrupted credential file '{}': truncated payload",
+                "凭证文件 '{}' 已损坏：数据被截断",
                 path.display()
             )));
         }
         if &blob[..4] != MAGIC {
             return Err(LarkPortError::Internal(format!(
-                "corrupted credential file '{}': invalid magic header",
+                "凭证文件 '{}' 已损坏：文件头魔数无效",
                 path.display()
             )));
         }
         if blob[4] != FORMAT_VERSION {
             return Err(LarkPortError::Internal(format!(
-                "unsupported credential format version {} in '{}'",
-                blob[4],
-                path.display()
+                "凭证文件 '{}' 格式版本 {} 不受支持",
+                path.display(),
+                blob[4]
             )));
         }
 
@@ -207,19 +207,19 @@ impl CredentialStore {
             )
             .map_err(|_| {
                 LarkPortError::Internal(format!(
-                    "failed to decrypt credentials for account '{account_id}' (wrong master key or tampered file)"
+                    "解密账号 '{account_id}' 的凭证失败（主密钥不匹配或文件被篡改）"
                 ))
             })?;
 
         let creds: AccountCredentials = serde_json::from_slice(&plaintext).map_err(|err| {
             LarkPortError::Internal(format!(
-                "failed to decode credentials JSON for account '{account_id}': {err}"
+                "解析账号 '{account_id}' 的凭证 JSON 失败: {err}"
             ))
         })?;
         Ok(Some(creds))
     }
 
-    /// Loads all saved account credentials sorted by `account_id`.
+    /// 加载所有已保存的账号凭证，按 `account_id` 升序排列。
     pub fn load_all(&self) -> Result<Vec<(String, AccountCredentials)>> {
         let accounts_dir = self.data_dir.join("accounts");
         let entries = match fs::read_dir(&accounts_dir) {
@@ -227,7 +227,7 @@ impl CredentialStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => {
                 return Err(LarkPortError::Internal(format!(
-                    "failed to list accounts directory '{}': {err}",
+                    "列出账号目录 '{}' 失败: {err}",
                     accounts_dir.display()
                 )));
             }
@@ -236,10 +236,10 @@ impl CredentialStore {
         let mut result = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|err| {
-                LarkPortError::Internal(format!("failed to read accounts dir entry: {err}"))
+                LarkPortError::Internal(format!("读取账号目录项失败: {err}"))
             })?;
             let file_type = entry.file_type().map_err(|err| {
-                LarkPortError::Internal(format!("failed to inspect accounts dir entry: {err}"))
+                LarkPortError::Internal(format!("检查账号目录项类型失败: {err}"))
             })?;
             if !file_type.is_dir() {
                 continue;
@@ -259,7 +259,7 @@ impl CredentialStore {
         Ok(result)
     }
 
-    /// Deletes stored credentials for `account_id`. Returns `true` if a file existed.
+    /// 删除 `account_id` 的已存凭证；若文件原本存在则返回 `true`。
     pub fn delete(&self, account_id: &str) -> Result<bool> {
         let path = self.credentials_path(account_id)?;
         let existed = match fs::remove_file(&path) {
@@ -267,14 +267,14 @@ impl CredentialStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
             Err(err) => {
                 return Err(LarkPortError::Internal(format!(
-                    "failed to delete credentials '{}': {err}",
+                    "删除凭证文件 '{}' 失败: {err}",
                     path.display()
                 )));
             }
         };
 
         if let Some(parent) = path.parent() {
-            // Best-effort cleanup of now-empty account directory.
+            // 尽量清理已变空的账号目录。
             let _ = fs::remove_dir(parent);
         }
 
@@ -287,13 +287,13 @@ fn load_or_generate_master_key(path: &Path) -> Result<[u8; 32]> {
         Ok(raw) => {
             let decoded = hex::decode(raw.trim()).map_err(|err| {
                 LarkPortError::Internal(format!(
-                    "invalid master key file '{}': {err}",
+                    "主密钥文件 '{}' 格式无效: {err}",
                     path.display()
                 ))
             })?;
             decoded.try_into().map_err(|v: Vec<u8>| {
                 LarkPortError::Internal(format!(
-                    "invalid master key length in '{}': expected 32 bytes, got {}",
+                    "主密钥文件 '{}' 长度无效：期望 32 字节，实际 {} 字节",
                     path.display(),
                     v.len()
                 ))
@@ -307,7 +307,7 @@ fn load_or_generate_master_key(path: &Path) -> Result<[u8; 32]> {
             Ok(key)
         }
         Err(err) => Err(LarkPortError::Internal(format!(
-            "failed to read master key '{}': {err}",
+            "读取主密钥文件 '{}' 失败: {err}",
             path.display()
         ))),
     }
@@ -315,11 +315,11 @@ fn load_or_generate_master_key(path: &Path) -> Result<[u8; 32]> {
 
 pub(crate) fn atomic_write(path: &Path, content: &[u8], restrict_permissions: bool) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        LarkPortError::Internal(format!("invalid file path '{}'", path.display()))
+        LarkPortError::Internal(format!("文件路径 '{}' 无效", path.display()))
     })?;
     fs::create_dir_all(parent).map_err(|err| {
         LarkPortError::Internal(format!(
-            "failed to create parent directory '{}': {err}",
+            "创建父目录 '{}' 失败: {err}",
             parent.display()
         ))
     })?;
@@ -350,7 +350,7 @@ pub(crate) fn atomic_write(path: &Path, content: &[u8], restrict_permissions: bo
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(LarkPortError::Internal(format!(
-            "failed to write temp file '{}': {err}",
+            "写入临时文件 '{}' 失败: {err}",
             tmp_path.display()
         )));
     }
@@ -358,7 +358,7 @@ pub(crate) fn atomic_write(path: &Path, content: &[u8], restrict_permissions: bo
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(LarkPortError::Internal(format!(
-            "failed to rename '{}' to '{}': {err}",
+            "将临时文件 '{}' 重命名为 '{}' 失败: {err}",
             tmp_path.display(),
             path.display()
         )));

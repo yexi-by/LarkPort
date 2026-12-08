@@ -15,8 +15,8 @@ import { compileProtoSources } from "../src/descriptor-compiler.ts";
 
 const FIXTURES_DIR = path.join(import.meta.dirname, "fixtures");
 
-describe("ast-extractor", () => {
-  it("normalizes identifiers and command names accurately", () => {
+describe("ast-extractor（AST 协议抽取）", () => {
+  it("能够准确规范化标识符与命令名称", () => {
     assert.equal(toSnakeCase("chatId"), "chat_id");
     assert.equal(toSnakeCase("messagesAtMe"), "messages_at_me");
     assert.equal(toSnakeCase("HTTPSProxyURL"), "https_proxy_url");
@@ -27,7 +27,7 @@ describe("ast-extractor", () => {
     assert.equal(normalizeCommandName("PullFeedCards"), "PullFeedCards");
   });
 
-  it("extracts protobufjs JSON reflection trees, TS reverse-mapped Command enum, and RPC dispatch table", async () => {
+  it("能够抽取 protobufjs JSON 反射树、TS 反向映射 Command 枚举及 RPC 分发表", async () => {
     const code = await readFile(path.join(FIXTURES_DIR, "sample-protobufjs-bundle.js"), "utf8");
     const report = extractFromSources([{ sourceName: "sample-protobufjs-bundle.js", code }]);
 
@@ -37,10 +37,10 @@ describe("ast-extractor", () => {
     assert.equal(report.stats.enumsExtracted, 1);
 
     const pkg = report.packages.get("larkport.im.v1");
-    assert.ok(pkg, "expected larkport.im.v1 package");
+    assert.ok(pkg, "应包含 larkport.im.v1 包");
 
     const draftReq = pkg.messages.find((m) => m.name === "PutDraftRequest");
-    assert.ok(draftReq, "expected PutDraftRequest message");
+    assert.ok(draftReq, "应包含 PutDraftRequest 消息");
     assert.equal(draftReq.fields.length, 6);
     assert.deepEqual(
       draftReq.fields.map((f) => [f.name, f.number, f.rule, f.type, f.keyType]),
@@ -55,7 +55,7 @@ describe("ast-extractor", () => {
     );
     assert.equal(draftReq.fields[5]?.proto3Optional, true);
 
-    // Check extracted Command entries + RPC binding resolution
+    // 校验抽取的 Command 条目与 RPC 绑定解析结果
     const putMsg = report.commands.find((c) => c.cmd === 5);
     assert.equal(putMsg?.normalizedName, "PutMessage");
 
@@ -70,7 +70,7 @@ describe("ast-extractor", () => {
     assert.equal(putDraft?.responseType, "PutDraftResponse");
   });
 
-  it("extracts static protobufjs Reader/Writer decode codecs including maps, repeated messages, and registerCommand", async () => {
+  it("能够抽取静态 protobufjs Reader/Writer 解码器（含 map、repeated 消息与 registerCommand）", async () => {
     const code = await readFile(path.join(FIXTURES_DIR, "sample-static-proto-bundle.js"), "utf8");
     const report = extractFromSources([{ sourceName: "sample-static-proto-bundle.js", code }]);
 
@@ -108,7 +108,7 @@ describe("ast-extractor", () => {
     assert.equal(pullPins?.responseType, "PullPinnedMessagesResponse");
   });
 
-  it("normalizes extracted JS schemas into compilable proto3 files and valid cmd_map.json", async () => {
+  it("能够将抽取的 JS Schema 规范化为可编译的 proto3 文件与合法的 cmd_map.json", async () => {
     const [b1, b2] = await Promise.all([
       readFile(path.join(FIXTURES_DIR, "sample-protobufjs-bundle.js"), "utf8"),
       readFile(path.join(FIXTURES_DIR, "sample-static-proto-bundle.js"), "utf8"),
@@ -122,12 +122,12 @@ describe("ast-extractor", () => {
     const protoFiles = renderNormalizedProtoFiles([...report.packages.values()]);
     assert.equal(protoFiles.length, 1);
     const protoText = protoFiles[0]!.content;
-    // DraftStatus lacked value 0 in source JSON; normalizer must inject DRAFT_STATUS_UNSPECIFIED = 0
+    // 源码 JSON 中的 DraftStatus 缺少 0 值，规范化器必须自动补齐 DRAFT_STATUS_UNSPECIFIED = 0
     assert.match(protoText, /DRAFT_STATUS_UNSPECIFIED = 0;/);
     assert.match(protoText, /map<string, string> labels = 4;/);
     assert.match(protoText, /optional string reply_target_id = 6;/);
 
-    // Extracted normalized proto must compile cleanly into a valid FileDescriptorSet
+    // 抽取并规范化后的 proto 必须可无错编译为合法的 FileDescriptorSet
     const compiled = compileProtoSources(
       protoFiles.map((p) => ({ name: p.relativePath, content: p.content })),
     );
@@ -140,7 +140,7 @@ describe("ast-extractor", () => {
     assert.ok(cmdMap.commands.some((c) => c.cmd === 7002 && c.name === "PullPinnedMessages"));
   });
 
-  it("gracefully records parse warnings on malformed JS without failing valid chunks", () => {
+  it("遇到非法 JS 时平滑记录解析告警，且不影响其余合法分片", () => {
     const report = extractFromSources([
       { sourceName: "broken.js", code: "function {{{ not valid js" },
       {

@@ -138,7 +138,7 @@ fn check_auth(headers: &HeaderMap, state: &SharedState) -> Result<(), Response> 
             StatusCode::FORBIDDEN,
             Json(ApiErrorResponse::new(
                 ErrorCode::Forbidden,
-                "token forbidden",
+                "令牌无权访问",
                 false,
                 None,
             )),
@@ -148,7 +148,7 @@ fn check_auth(headers: &HeaderMap, state: &SharedState) -> Result<(), Response> 
             StatusCode::UNAUTHORIZED,
             Json(ApiErrorResponse::new(
                 ErrorCode::Unauthorized,
-                "invalid or missing Bearer token",
+                "缺少或无效的 Bearer 令牌",
                 false,
                 None,
             )),
@@ -254,7 +254,7 @@ async fn spawn_mock_api_server() -> (SocketAddr, SharedState) {
                             session_id,
                             status: QrLoginStatus::Expired,
                             account: None,
-                            message: Some("QR code timed out".to_owned()),
+                            message: Some("二维码已超时".to_owned()),
                         }
                     } else if count == 1 {
                         QrLoginPollResponse {
@@ -340,7 +340,7 @@ async fn spawn_mock_api_server() -> (SocketAddr, SharedState) {
                             StatusCode::CONFLICT,
                             Json(ApiErrorResponse::new(
                                 ErrorCode::AccountAuthExpired,
-                                "account expired_acc needs re-login",
+                                "账号 expired_acc 需要重新登录",
                                 false,
                                 Some(serde_json::json!({"account_id": "expired_acc"})),
                             )),
@@ -571,7 +571,7 @@ async fn spawn_mock_api_server() -> (SocketAddr, SharedState) {
                             StatusCode::NOT_FOUND,
                             Json(ApiErrorResponse::new(
                                 ErrorCode::NotFound,
-                                "message not found",
+                                "未找到指定消息",
                                 false,
                                 None,
                             )),
@@ -733,7 +733,7 @@ async fn config_lifecycle_redaction_and_precedence() {
     let cfg_str = cfg_path.to_string_lossy().into_owned();
     let ctx = empty_env_ctx();
 
-    // 1. config init
+    // 1. 初始化配置（config init）
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -762,10 +762,10 @@ async fn config_lifecycle_redaction_and_precedence() {
     assert_eq!(init_json["settings"]["url"], "http://prod.local:8787");
     assert!(
         !out.as_string().contains(VALID_TOKEN),
-        "raw token must never appear in redacted init output"
+        "脱敏后的 init 输出中不应出现明文令牌"
     );
 
-    // 2. second config init without --force fails with exit 2
+    // 2. 未传 --force 再次执行 config init 应以退出码 2 失败
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         ["larkport", "--cli-config", &cfg_str, "config", "init", "--json"],
@@ -778,7 +778,7 @@ async fn config_lifecycle_redaction_and_precedence() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "INVALID_ARGUMENT");
 
-    // 3. config set creates second profile
+    // 3. 通过 config set 创建第二个配置方案
     let (mut io, _out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -803,7 +803,7 @@ async fn config_lifecycle_redaction_and_precedence() {
     .await;
     assert_eq!(code, exit_code::SUCCESS, "stderr: {}", err.as_string());
 
-    // 4. config show redacts tokens by default, reveals with --reveal
+    // 4. config show 默认脱敏令牌，传入 --reveal 后展示明文
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(
         ["larkport", "--cli-config", &cfg_str, "config", "show", "--json"],
@@ -834,7 +834,7 @@ async fn config_lifecycle_redaction_and_precedence() {
     assert!(out.as_string().contains(VALID_TOKEN));
     assert!(out.as_string().contains("lp_staging_secret_abcdef1234"));
 
-    // 5. config use switches active default_profile
+    // 5. config use 切换当前生效的 default_profile
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -854,7 +854,7 @@ async fn config_lifecycle_redaction_and_precedence() {
     let use_json: Value = serde_json::from_str(out.as_string().trim()).unwrap();
     assert_eq!(use_json["default_profile"], "staging");
 
-    // 6. Precedence: CLI flags > env vars > active config.toml profile
+    // 6. 参数优先级：命令行参数 > 环境变量 > config.toml 当前配置方案
     let (addr, state) = spawn_mock_api_server().await;
     let mock_url = format!("http://{addr}");
     let env_ctx = map_env_ctx(HashMap::from([
@@ -901,7 +901,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
     let ctx = empty_env_ctx();
 
-    // Exit 0: public /health works WITHOUT token and sends no Authorization header
+    // 退出码 0：公开接口 /health 无需令牌即可访问，且不发送 Authorization 请求头
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -922,7 +922,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     assert!(health.ok);
     assert_eq!(state.lock().unwrap().recorded_auth_headers.last().unwrap(), &None);
 
-    // Exit 2: missing token for authenticated endpoint
+    // 退出码 2：访问受保护接口时缺少令牌
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -943,7 +943,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "INVALID_ARGUMENT");
 
-    // Exit 2: clap invalid argument
+    // 退出码 2：clap 参数解析错误
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(["larkport", "send", "--chat", "c1", "--json"], &mut io, &ctx).await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
@@ -951,7 +951,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "INVALID_ARGUMENT");
 
-    // Exit 3: 401 unauthorized
+    // 退出码 3：HTTP 401 未授权
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -974,7 +974,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "UNAUTHORIZED");
 
-    // Exit 3: 403 forbidden
+    // 退出码 3：HTTP 403 禁止访问
     let (mut io, _out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -996,7 +996,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "FORBIDDEN");
 
-    // Exit 4: Feishu account auth expired (ACCOUNT_AUTH_EXPIRED)
+    // 退出码 4：飞书账号会话失效（ACCOUNT_AUTH_EXPIRED）
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1021,7 +1021,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "ACCOUNT_AUTH_EXPIRED");
 
-    // Exit 1: business error (404 NOT_FOUND)
+    // 退出码 1：业务错误（404 NOT_FOUND）
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1045,7 +1045,7 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "NOT_FOUND");
 
-    // Exit 5: network/server unreachable
+    // 退出码 5：网络故障或服务端不可达
     let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let closed_addr = closed_listener.local_addr().unwrap();
     drop(closed_listener);
@@ -1108,17 +1108,17 @@ async fn login_qr_renders_to_stderr_polls_to_confirmation_and_keeps_json_stdout_
     .await;
     assert_eq!(code, exit_code::SUCCESS, "stderr: {}", err.as_string());
 
-    // QR code half-block characters and status prompts MUST go to stderr only.
+    // 二维码半块字符与状态提示必须仅输出到 stderr。
     let stderr_str = err.as_string();
     assert!(
         stderr_str.chars().any(|c| matches!(c, '█' | '▀' | '▄')),
-        "expected UTF-8 half-block QR code on stderr"
+        "期望在 stderr 输出 UTF-8 半块字符二维码"
     );
-    assert!(stderr_str.contains("Waiting for QR code scan"));
-    assert!(stderr_str.contains("QR code scanned"));
-    assert!(stderr_str.contains("Login confirmed"));
+    assert!(stderr_str.contains("正在等待扫描二维码"));
+    assert!(stderr_str.contains("二维码已扫描"));
+    assert!(stderr_str.contains("登录已确认"));
 
-    // stdout MUST be strictly valid single JSON object with zero QR artifacts.
+    // stdout 必须严格为单个合法 JSON 对象，且不包含任何二维码字符。
     let stdout_str = out.as_string();
     assert!(!stdout_str.contains('█'));
     let parsed: QrLoginPollResponse = serde_json::from_str(stdout_str.trim()).unwrap();
@@ -1126,7 +1126,7 @@ async fn login_qr_renders_to_stderr_polls_to_confirmation_and_keeps_json_stdout_
     assert_eq!(parsed.account.unwrap().account_id, "work");
     assert_eq!(state.lock().unwrap().qr_poll_count, 3);
 
-    // Cookie import path
+    // Cookie 导入登录分支
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1155,7 +1155,7 @@ async fn login_qr_renders_to_stderr_polls_to_confirmation_and_keeps_json_stdout_
     assert_eq!(summary.account_id, "intl");
     assert_eq!(summary.region, Region::Lark);
 
-    // Expired QR returns exit 1
+    // 二维码过期应返回退出码 1
     state.lock().unwrap().qr_expire_mode = true;
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(
@@ -1195,7 +1195,7 @@ async fn send_file_and_image_uploads_multipart_then_sends_with_idempotency_key()
 
     let ctx = empty_env_ctx();
 
-    // 1. send --file
+    // 1. 发送文件（send --file）
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1223,7 +1223,7 @@ async fn send_file_and_image_uploads_multipart_then_sends_with_idempotency_key()
     let resp: SendMessageResponse = serde_json::from_str(out.as_string().trim()).unwrap();
     assert_eq!(resp.msg_id, "m_sent_777");
 
-    // 2. send --image
+    // 2. 发送图片（send --image）
     let (mut io, _out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1274,16 +1274,16 @@ async fn send_file_and_image_uploads_multipart_then_sends_with_idempotency_key()
             assert_eq!(*size, Some(26));
             assert_eq!(mime.as_deref(), Some("application/pdf"));
         }
-        other => panic!("expected SendContent::File, got {other:?}"),
+        other => panic!("期望得到 SendContent::File，实际为 {other:?}"),
     }
     match &guard.recorded_sends[1].content {
         SendContent::Image { media_key } => {
             assert_eq!(media_key, "image_key_uploaded_987");
         }
-        other => panic!("expected SendContent::Image, got {other:?}"),
+        other => panic!("期望得到 SendContent::Image，实际为 {other:?}"),
     }
 
-    // Verify UUID Idempotency-Key headers were generated and distinct
+    // 校验每次发送均生成了互不相同的 UUID Idempotency-Key 请求头
     assert_eq!(guard.recorded_idempotency_keys.len(), 2);
     let k1 = guard.recorded_idempotency_keys[0].as_deref().unwrap();
     let k2 = guard.recorded_idempotency_keys[1].as_deref().unwrap();
@@ -1300,7 +1300,7 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
     let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
     let ctx = empty_env_ctx();
 
-    // reply without --chat automatically looks up GET /api/v1/messages/{msg_id}
+    // reply 省略 --chat 时自动通过 GET /api/v1/messages/{msg_id} 解析会话与话题锚点
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1339,7 +1339,7 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
         assert_eq!(reply.target_msg_id, "m_topic_root");
     }
 
-    // replay streams valid NDJSON lines
+    // replay 流式输出合法的 NDJSON 事件行
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1378,7 +1378,7 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
     assert_eq!(e1.seq_id, 201);
     assert_eq!(e2.seq_id, 202);
 
-    // accounts list / status / reconnect / remove --purge-data
+    // accounts 子命令：list / status / reconnect / remove --purge-data
     for argv in [
         vec!["larkport", "--cli-config", &empty_cfg, "accounts", "list", "--url", &url, "--token", VALID_TOKEN, "--json"],
         vec!["larkport", "--cli-config", &empty_cfg, "accounts", "status", "work", "--url", &url, "--token", VALID_TOKEN, "--json"],
@@ -1391,7 +1391,7 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
         let _: Value = serde_json::from_str(out.as_string().trim()).unwrap();
     }
 
-    // history, search, p2p, react add & remove, recall, forward, read, download, raw-rpc
+    // 其他 REST 子命令：history、search、p2p、react 添加/移除、recall、forward、read、download、raw-rpc
     let download_target = dir.path().join("out").join("trace.pdf");
     let download_str = download_target.to_string_lossy().into_owned();
 
@@ -1457,9 +1457,9 @@ async fn watch_reconnects_after_dropped_connection_persists_cursor_and_emits_zer
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let shutdown_trigger = shutdown_tx.clone();
 
-    // Raw TCP SSE server simulating an abrupt drop after seq 11, then replaying duplicate seq 11 + new seq 12.
+    // 原始 TCP SSE 测试服务：在推送 seq 11 后模拟异常断连，重连后刻意重发重复 seq 11 以及新事件 seq 12。
     let server_task = tokio::spawn(async move {
-        // Connection 1: send seq 10, heartbeat, seq 11, then abruptly close TCP socket!
+        // 连接 1：发送 seq 10、心跳、seq 11，随后立即关闭 TCP 连接。
         let (mut sock1, _) = listener.accept().await.unwrap();
         let req1 = read_http_request_head(&mut sock1).await;
         captured_clone.lock().unwrap().push(req1);
@@ -1480,7 +1480,7 @@ async fn watch_reconnects_after_dropped_connection_persists_cursor_and_emits_zer
         sock1.shutdown().await.unwrap();
         drop(sock1);
 
-        // Connection 2: intentionally send duplicate seq 11 + new seq 12, then keep open briefly.
+        // 连接 2：刻意发送重复的 seq 11 与新的 seq 12，然后短暂保持连接。
         let (mut sock2, _) = listener.accept().await.unwrap();
         let req2 = read_http_request_head(&mut sock2).await;
         captured_clone.lock().unwrap().push(req2);
@@ -1496,7 +1496,7 @@ async fn watch_reconnects_after_dropped_connection_persists_cursor_and_emits_zer
         sock2.write_all(resp2.as_bytes()).await.unwrap();
         sock2.flush().await.unwrap();
 
-        // Give client a short moment to flush stdout & atomic cursor file, then trigger clean shutdown.
+        // 留出短暂时间让客户端刷新 stdout 与原子游标文件，然后触发优雅停机。
         tokio::time::sleep(Duration::from_millis(120)).await;
         let _ = shutdown_trigger.send(true);
     });
@@ -1540,22 +1540,22 @@ async fn watch_reconnects_after_dropped_connection_persists_cursor_and_emits_zer
     server_task.await.unwrap();
     assert_eq!(code, exit_code::SUCCESS);
 
-    // Verify stdout contains ONLY valid EventEnvelope NDJSON lines: 10, 11, 12 (zero dupes, zero heartbeats).
+    // 校验 stdout 仅包含合法的 EventEnvelope NDJSON 行：10、11、12（无重复、无心跳帧）。
     let stdout_str = out.as_string();
     let events: Vec<EventEnvelope> = stdout_str
         .lines()
-        .map(|l| serde_json::from_str(l).expect("every stdout line must be valid JSON"))
+        .map(|l| serde_json::from_str(l).expect("stdout 的每一行都必须是合法 JSON"))
         .collect();
     let seqs: Vec<u64> = events.iter().map(|e| e.seq_id).collect();
     assert_eq!(seqs, vec![10, 11, 12]);
 
-    // Verify atomic cursor file persisted final seq_id = 12.
+    // 校验原子游标文件已持久化最终 seq_id = 12。
     assert_eq!(std::fs::read_to_string(&cursor_path).unwrap().trim(), "12");
 
-    // Verify reconnect notice went to stderr (never stdout).
-    assert!(err.as_string().contains("reconnecting"));
+    // 校验重连提示仅输出至 stderr（绝不污染 stdout）。
+    assert!(err.as_string().contains("重连"));
 
-    // Verify HTTP headers & resume parameters on both connections.
+    // 校验两次连接的 HTTP 请求头与断点续传参数。
     let reqs = captured_requests.lock().unwrap();
     assert_eq!(reqs.len(), 2);
     assert!(reqs[0].to_ascii_lowercase().contains(&format!("authorization: bearer {VALID_TOKEN}").to_ascii_lowercase()));
@@ -1575,7 +1575,7 @@ async fn watch_stall_watchdog_triggers_clean_reconnect_and_resumes_from_cursor_f
     let shutdown_trigger = shutdown_tx.clone();
 
     let server_task = tokio::spawn(async move {
-        // Connection 1: send seq 26 then hang silently until client's stall watchdog disconnects!
+        // 连接 1：发送 seq 26 后保持静默挂起，直至客户端心跳停滞看门狗主动断开重连。
         let (mut sock1, _) = listener.accept().await.unwrap();
         let req1 = read_http_request_head(&mut sock1).await;
         captured_clone.lock().unwrap().push(req1);
@@ -1588,7 +1588,7 @@ async fn watch_stall_watchdog_triggers_clean_reconnect_and_resumes_from_cursor_f
         sock1.write_all(resp1.as_bytes()).await.unwrap();
         sock1.flush().await.unwrap();
 
-        // Keep sock1 alive so ONLY the stall watchdog can trigger reconnect.
+        // 保持 sock1 不断开，确保仅靠客户端停滞看门狗触发重连。
         let (mut sock2, _) = listener.accept().await.unwrap();
         drop(sock1);
         let req2 = read_http_request_head(&mut sock2).await;
@@ -1609,7 +1609,7 @@ async fn watch_stall_watchdog_triggers_clean_reconnect_and_resumes_from_cursor_f
     let dir = tempfile::tempdir().unwrap();
     let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
     let cursor_path = dir.path().join("resume.seq");
-    // Pre-existing cursor file MUST override --from-now so restarts never lose events.
+    // 已存在的游标文件必须覆盖 --from-now，确保重启不丢失事件。
     std::fs::write(&cursor_path, "25\n").unwrap();
 
     let mut ctx = empty_env_ctx();
@@ -1651,7 +1651,7 @@ async fn watch_stall_watchdog_triggers_clean_reconnect_and_resumes_from_cursor_f
         .collect();
     assert_eq!(seqs, vec![26, 27]);
     assert_eq!(std::fs::read_to_string(&cursor_path).unwrap().trim(), "27");
-    assert!(err.as_string().contains("heartbeat stall timeout"));
+    assert!(err.as_string().contains("心跳停滞超时"));
 
     let reqs = captured_requests.lock().unwrap();
     assert_eq!(reqs.len(), 2);
@@ -1671,7 +1671,7 @@ async fn watch_stops_immediately_on_fatal_auth_error() {
         let _ = read_http_request_head(&mut sock).await;
         let body = serde_json::to_string(&ApiErrorResponse::new(
             ErrorCode::Unauthorized,
-            "bad bearer token",
+            "无效的 Bearer 令牌",
             false,
             None,
         ))
@@ -1715,7 +1715,7 @@ async fn watch_stops_immediately_on_fatal_auth_error() {
 
 #[tokio::test]
 async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_seed_and_include_heartbeats() {
-    // Part A: ACCOUNT_AUTH_EXPIRED returns exit 4 immediately without retrying.
+    // 第一部分：遇到 ACCOUNT_AUTH_EXPIRED 应直接以退出码 4 终止，不重试。
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
@@ -1724,7 +1724,7 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
         let _ = read_http_request_head(&mut sock).await;
         let body = serde_json::to_string(&ApiErrorResponse::new(
             ErrorCode::AccountAuthExpired,
-            "feishu session expired",
+            "飞书会话已失效",
             false,
             Some(serde_json::json!({"account_id": "work"})),
         ))
@@ -1764,8 +1764,8 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "ACCOUNT_AUTH_EXPIRED");
 
-    // Part B: --from-now receives heartbeat(latest_seq_id=50) -> disconnects -> reconnects with
-    // since_seq=50 (not from_now=true!) and --include-heartbeats emits heartbeat without corrupting cursor.
+    // 第二部分：--from-now 收到 heartbeat(latest_seq_id=50) 后断连，重连时应携带
+    // since_seq=50（而非继续 from_now=true），且 --include-heartbeats 输出心跳但不污染游标文件。
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
     let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1860,7 +1860,7 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (addr, _state) = spawn_mock_api_server().await;
     let url = format!("http://{addr}");
 
-    // --title without --markdown => exit 2
+    // 未传 --markdown 却使用 --title => 退出码 2
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1874,7 +1874,7 @@ async fn validation_edge_cases_and_serve_config_checks() {
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
     assert!(out.as_string().is_empty());
 
-    // Malformed --at mention => exit 2
+    // --at 提及格式错误 => 退出码 2
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1887,7 +1887,7 @@ async fn validation_edge_cases_and_serve_config_checks() {
     .await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
 
-    // Invalid --since-time RFC3339 => exit 2
+    // --since-time 非合法 RFC3339 时间戳 => 退出码 2
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1900,7 +1900,7 @@ async fn validation_edge_cases_and_serve_config_checks() {
     .await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
 
-    // Invalid JSON --payload in raw-rpc => exit 2
+    // raw-rpc 的 --payload 不是合法 JSON => 退出码 2
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1913,7 +1913,7 @@ async fn validation_edge_cases_and_serve_config_checks() {
     .await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
 
-    // accounts remove without account => exit 2
+    // accounts remove 未指定账号 => 退出码 2
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -1926,7 +1926,7 @@ async fn validation_edge_cases_and_serve_config_checks() {
     .await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
 
-    // serve with nonexistent server.toml => exit 2
+    // serve 指定的 server.toml 不存在 => 退出码 2
     let missing_srv = dir.path().join("no_server.toml").to_string_lossy().into_owned();
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
@@ -1937,11 +1937,11 @@ async fn validation_edge_cases_and_serve_config_checks() {
     .await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
 
-    // --help exits 0
+    // --help 返回退出码 0，并输出中文帮助文案
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(["larkport", "--help"], &mut io, &ctx).await;
     assert_eq!(code, exit_code::SUCCESS);
-    assert!(out.as_string().contains("LarkPort"));
+    assert!(out.as_string().contains("LarkPort 飞书 / Lark 双向 IM 接入工具"));
 }
 
 #[cfg(feature = "server-runtime")]
@@ -1950,7 +1950,7 @@ async fn real_full_stack_serve_wiring_boots_and_answers_cli_commands() {
     let dir = tempfile::tempdir().unwrap();
     let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
 
-    // Reserve a free ephemeral port on loopback.
+    // 在回环地址上预占一个空闲临时端口。
     let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bind_addr = probe.local_addr().unwrap();
     drop(probe);
@@ -1973,7 +1973,7 @@ async fn real_full_stack_serve_wiring_boots_and_answers_cli_commands() {
     let url = format!("http://{bind_addr}");
     let ctx = empty_env_ctx();
 
-    // Wait briefly for the real server to start accepting connections.
+    // 短暂等待真实服务端开始接收请求。
     let mut ready = false;
     for _ in 0..30 {
         let (mut io, out, _err) = CliIo::buffered();
@@ -1999,9 +1999,9 @@ async fn real_full_stack_serve_wiring_boots_and_answers_cli_commands() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(ready, "real LarkPort server failed to pass health check");
+    assert!(ready, "真实 LarkPort 服务端健康检查未通过");
 
-    // Wrong token -> exit 3 against real Axum auth middleware
+    // 错误令牌访问真实 Axum 鉴权中间件 => 返回退出码 3
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -2024,7 +2024,7 @@ async fn real_full_stack_serve_wiring_boots_and_answers_cli_commands() {
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
     assert_eq!(err_json["error"]["code"], "UNAUTHORIZED");
 
-    // Valid token -> real SQLite-backed status & accounts list succeed with exit 0
+    // 合法令牌访问基于真实 SQLite 的 status 与 accounts list => 返回退出码 0
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
@@ -2069,10 +2069,10 @@ async fn real_full_stack_serve_wiring_boots_and_answers_cli_commands() {
     let accs: AccountsResponse = serde_json::from_str(out.as_string().trim()).unwrap();
     assert!(accs.accounts.is_empty());
 
-    // Graceful shutdown
+    // 触发优雅停机
     let _ = shutdown_tx.send(());
     let serve_res = server_task.await.unwrap();
-    assert!(serve_res.is_ok(), "server shutdown error: {serve_res:?}");
+    assert!(serve_res.is_ok(), "服务端优雅停机返回错误：{serve_res:?}");
 }
 
 async fn read_http_request_head(sock: &mut tokio::net::TcpStream) -> String {

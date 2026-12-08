@@ -12,8 +12,8 @@ import type { CmdMapFile } from "../src/types.ts";
 
 const FIXTURES_DIR = path.join(import.meta.dirname, "fixtures");
 
-describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
-  it("runs extract -> compile -> diff via CLI on fixture JS bundles", async () => {
+describe("端到端 CLI 流水线与生成的基线产物", () => {
+  it("能够在示例 JS 分片上通过 CLI 完整运行 extract -> compile -> diff", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "larkport-extractor-test-"));
     try {
       const extractedDir = path.join(tmpDir, "extracted");
@@ -49,7 +49,7 @@ describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
       const descBytes = new Uint8Array(await readFile(compiledDescPath));
       assert.equal(descBytes[0], 0x0a);
 
-      // Diff generated workspace baseline against merged extraction
+      // 将仓库基线与合并抽取结果做差异对比
       const mergedDir = path.join(tmpDir, "merged");
       const mergeCode = await main([
         "extract",
@@ -71,14 +71,14 @@ describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
         "--fail-on-breaking",
         "--json",
       ]);
-      // Merged extraction only adds new commands (7001..7004), so no breaking changes
+      // 合并抽取仅新增 7001..7004 命令，不存在破坏性变更
       assert.equal(diffCode, 0);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it("verifies proto/generated/cmd_map.json and proto/generated/descriptor.bin cover all core IM commands and round-trip Protobuf", async () => {
+  it("校验 proto/generated/cmd_map.json 与 descriptor.bin 覆盖全部核心 IM 命令并支持 Protobuf 往返编解码", async () => {
     const cmdMapPath = path.join(DEFAULT_GENERATED_DIR, "cmd_map.json");
     const descriptorPath = path.join(DEFAULT_GENERATED_DIR, "descriptor.bin");
 
@@ -90,7 +90,7 @@ describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
     assert.ok(descriptorBytes.byteLength > 2000);
     assert.equal(descriptorBytes[0], 0x0a);
 
-    // Verify all required core commands & known command numbers exist
+    // 校验全部必备核心命令及已知命令编号均存在
     const byName = new Map(cmdMap.commands.map((c) => [c.name, c]));
     assert.equal(byName.get("Ack")?.cmd, 1);
     assert.equal(byName.get("Ping")?.cmd, 4);
@@ -122,10 +122,10 @@ describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
       "UpdateChat",
     ];
     for (const name of requiredNames) {
-      assert.ok(byName.has(name), `Missing required command: ${name}`);
+      assert.ok(byName.has(name), `缺少必备命令：${name}`);
     }
 
-    // Verify descriptor.bin structure & load into protobuf.Root.fromDescriptor
+    // 校验 descriptor.bin 结构并加载至 protobuf.Root.fromDescriptor
     const decoded = decodeDescriptorSetBytes(descriptorBytes);
     assert.equal(decoded.file.length, 2);
     assert.equal(decoded.file[0]?.name, "larkport/im/v1/common.proto");
@@ -135,7 +135,7 @@ describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
     const root = protobuf.Root.fromDescriptor(descriptorBytes);
     root.resolveAll();
 
-    // Every request_type and response_type in cmd_map.json must resolve and round-trip encode/decode
+    // cmd_map.json 中每个 request_type 与 response_type 都必须可解析并完成编解码往返
     for (const entry of cmdMap.commands) {
       const reqType = root.lookupType(entry.request_type);
       const reqBuf = reqType.encode(reqType.create({})).finish();
@@ -148,7 +148,7 @@ describe("end-to-end CLI pipeline & generated baseline artifacts", () => {
       }
     }
 
-    // Deep JSON <-> Protobuf round-trip on rich nested PushMessagesRequest & PutMessageRequest
+    // 对深度嵌套的 PushMessagesRequest 执行 JSON <-> Protobuf 往返编解码校验
     const PushMessagesRequest = root.lookupType("larkport.im.v1.PushMessagesRequest");
     const pushPayload = {
       messages: {

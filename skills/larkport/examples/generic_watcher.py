@@ -348,7 +348,7 @@ def build_wakeup_prompt(batch: ChatBatch, history: list[JsonDict] | None = None)
         "- 若决定回复，请自行调用 `larkport reply <msg_id> --text ... --json` 或 `larkport send --chat <chat_id> ... --json`。",
         "",
         "## 会话摘要",
-        f"- account_id: {batch.account_id or '(default)'}",
+        f"- account_id: {batch.account_id or '(默认)'}",
         f"- chat_id: {batch.chat_id}",
         f"- chat_name: {batch.chat_label}",
         f"- chat_type: {batch.chat_type}",

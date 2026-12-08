@@ -14,8 +14,8 @@ function makeCmdMap(commands: CmdMapFile["commands"]): CmdMapFile {
   };
 }
 
-describe("schema-diff", () => {
-  it("reports zero differences for identical schemas", () => {
+describe("schema-diff（Schema 差异比对）", () => {
+  it("相同 Schema 应报告零差异", () => {
     const proto = 'syntax = "proto3"; package larkport.im.v1; message Ping { int64 ts = 1; }';
     const compiled = compileProtoSources([{ name: "ping.proto", content: proto }]);
     const cmdMap = makeCmdMap([
@@ -40,10 +40,10 @@ describe("schema-diff", () => {
 
     assert.equal(diff.hasBreakingChanges, false);
     assert.equal(diff.items.length, 0);
-    assert.match(formatDiffReport(diff), /No differences detected/);
+    assert.match(formatDiffReport(diff), /未检测到差异/);
   });
 
-  it("classifies breaking command/field/enum changes vs non-breaking additions", () => {
+  it("能够准确区分破坏性命令/字段/枚举变更与兼容新增项", () => {
     const baseProto = `
       syntax = "proto3";
       package larkport.im.v1;
@@ -94,7 +94,7 @@ describe("schema-diff", () => {
         category: "message",
         request_type: "larkport.im.v1.PutMessageRequest",
         response_type: null,
-        description: "Send",
+        description: "发送消息",
       },
       {
         cmd: 99,
@@ -104,30 +104,30 @@ describe("schema-diff", () => {
         category: "message",
         request_type: "larkport.im.v1.PutMessageRequest",
         response_type: null,
-        description: "Old",
+        description: "旧命令",
       },
     ]);
 
     const nextCmdMap = makeCmdMap([
       {
-        cmd: 55, // renumbered!
+        cmd: 55, // 编号变更
         name: "PutMessage",
         aliases: [],
         direction: "rpc",
         category: "message",
         request_type: "larkport.im.v1.PutMessageRequest",
         response_type: null,
-        description: "Send",
+        description: "发送消息",
       },
       {
-        cmd: 7001, // added!
+        cmd: 7001, // 新增命令
         name: "PutDraft",
         aliases: [],
         direction: "rpc",
         category: "message",
         request_type: "larkport.im.v1.PutDraftRequest",
         response_type: null,
-        description: "Draft",
+        description: "草稿",
       },
     ]);
 
@@ -152,7 +152,7 @@ describe("schema-diff", () => {
     assert.ok(diff.items.some((i) => i.severity === "non_breaking" && i.scope === "field" && i.target.includes("tags#4")));
 
     const formatted = formatDiffReport(diff);
-    assert.match(formatted, /\[BREAKING\]/);
-    assert.match(formatted, /\[ADDED\]/);
+    assert.match(formatted, /\[破坏性\]/);
+    assert.match(formatted, /\[新增\]/);
   });
 });

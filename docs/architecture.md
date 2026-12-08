@@ -1,6 +1,6 @@
 # LarkPort 架构与接口设计文档
 
-> **文档状态**：Draft v1.0  
+> **文档状态**：草案 v1.0  
 > **目标定位**：面向通用 Agent 的个人飞书 / Lark 双向协议端口（Bidirectional IM Port）  
 > **技术栈**：Rust（Edition 2024）单二进制 C/S + Docker 部署 + 本地 CLI + Agent Skill + TypeScript 协议抽取工具链
 
@@ -19,7 +19,7 @@
 ### 1.2 工程边界与核心约定
 
 1. **单二进制双模式与极简本地界面**：同一个 Rust 编译产物 `larkport` 同时承担服务端（`larkport serve`，运行于 Docker）与本地薄客户端（`larkport <command>`），共享核心 DTO 与事件 Schema，消除前后端协议漂移；本地面向 Agent 的交互面严格收敛为薄 CLI（`larkport`）与技能手册（`SKILL.md`），不引入额外协议适配层。
-2. **Clean-room 自研与可维护性**：全部协议层与业务代码独立实现，采用宽松开源协议（MIT / Apache-2.0）。上游 Web 协议字段与命令映射通过独立 TypeScript 抽取流水线自动生成二进制描述符（`FileDescriptorSet`）与路由表，降低飞书发版带来的维护成本。
+2. **独立自研与可维护性**：全部协议层与业务代码独立实现，采用宽松开源协议（MIT / Apache-2.0）。上游 Web 协议字段与命令映射通过独立 TypeScript 抽取流水线自动生成二进制描述符（`FileDescriptorSet`）与路由表，降低飞书发版带来的维护成本。
 3. **基础设施与业务逻辑严格分层**：
    - `LarkPort` 承担全部底层协议与可靠性保障：扫码登录、双区隔离、WS 心跳与 ACK、断线重连、`position` 缺口补拉、富文本/多图/卡片归一化、防回环指纹标记、媒体分块传输、限流退避。
    - 监听脚本聚焦业务逻辑：按行消费 CLI 吐出的标准 NDJSON 事件，免写重连代码、免碰 Protobuf。
@@ -30,7 +30,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Upstream["Feishu / Lark Web 上游"]
+    subgraph Upstream["飞书 / Lark Web 上游"]
         WS["Frontier WebSocket (wss)"]
         GW["IM Gateway RPC (/im/gateway/)"]
         FS["File Service (上传 / 下载)"]
@@ -107,7 +107,7 @@ LarkPort/
 │       ├── SKILL.md                # 通用 Agent 技能手册（主动操作 + 监听脚本编写指南）
 │       └── examples/               # 监听脚本参考模板（Antigravity / Claude Code / 通用）
 ├── tools/
-│   └── proto-extractor/            # 独立 TypeScript Clean-room 协议与命令表抽取工具
+│   └── proto-extractor/            # 独立 TypeScript 协议与命令表抽取工具
 └── crates/
     ├── larkport-types/             # 共享领域模型、EventEnvelope、RichText AST、API DTO、错误码
     ├── larkport-proto/             # 静态 prost 类型 + prost-reflect 动态池 + 消息编解码归一化
@@ -665,7 +665,7 @@ services:
 
 | 阶段 | 核心交付物 | 验收标准 |
 | :--- | :--- | :--- |
-| **M0：工程基建与协议源头** | Cargo Workspace 骨架、`tools/proto-extractor` Clean-room 抽取工具链、单元测试基线 | 能从飞书 Web 公开前端稳定产出 `descriptor.bin` 与 `cmd_map.json`，`cargo test` 全绿 |
+| **M0：工程基建与协议源头** | Cargo Workspace 骨架、`tools/proto-extractor` 独立协议抽取工具链、单元测试基线 | 能从飞书 Web 公开前端稳定产出 `descriptor.bin` 与 `cmd_map.json`，`cargo test` 全绿 |
 | **M1：Rust 飞书协议核心** | `larkport-proto` + `larkport-feishu`（双区配置、纯 HTTP 扫码、Frontier WS `cmd 6/6000/134`、网关发文本/富文本、凭证加密） | 独立集成测试可完成扫码登录、实时收消息并成功回复 |
 | **M2：C/S 闭环与 Docker 化** | `larkport-core`（SQLite WAL + `seq_id` + 缺口补拉 + 防回环）+ `larkport-server`（HTTP/SSE + 鉴权）+ `larkport-cli`（`login`/`watch`/`replay`/`chats`/`history`/`send`/`reply`）+ Docker 构建 | 远端容器部署跑通；本地终端扫码、断网恢复后 `watch` 无漏续传、`replay` 回放验证通过 |
 | **M3：富媒体与协同完备化** | 多图富文本 AST、图片/文件流式上传下载与缓存、撤回/转发/表情/搜索、多账号池、限流抖动、`raw/rpc` 逃生舱 | 支持图文混合、大文件收发、话题群与普通群回复无异常、多账号稳定长跑 |

@@ -42,7 +42,7 @@ static DOWNLOAD_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 type EnvLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Runtime hooks injected into command execution so every command is cleanly testable in-process.
+/// 注入命令执行流程的运行时钩子，便于在进程内完整测试所有 CLI 命令。
 pub struct CliContext {
     env_lookup: EnvLookup,
     pub watch_timing: WatchTiming,
@@ -86,7 +86,7 @@ impl CliContext {
     }
 }
 
-/// Dispatches a parsed [`Cli`] command.
+/// 分发并执行已解析的 [`Cli`] 命令。
 pub async fn execute(cli: Cli, io: &mut CliIo, ctx: &CliContext) -> CliResult<()> {
     let json = cli.json;
     let overrides = CliOverrides {
@@ -122,7 +122,7 @@ pub async fn execute(cli: Cli, io: &mut CliIo, ctx: &CliContext) -> CliResult<()
             if !resp.ok {
                 return Err(CliError::business(
                     "UPSTREAM_ERROR",
-                    "server reported unhealthy status",
+                    "服务端报告运行状态异常",
                     true,
                 ));
             }
@@ -315,7 +315,7 @@ async fn handle_login(
 
     if let Some(cookie) = args.cookie {
         if cookie.trim().is_empty() {
-            return Err(CliError::invalid_arg("--cookie must not be empty"));
+            return Err(CliError::invalid_arg("--cookie 不能为空"));
         }
         let summary = client
             .import_cookie(account_id, &CookieImportRequest { region, cookie })
@@ -329,7 +329,7 @@ async fn handle_login(
 
     let qr = render_qr_terminal(&start.qr_content)?;
     io.write_stderr_line(&format!(
-        "Scan this QR code with the {} app to log in account '{}' (expires in {}s):",
+        "请使用 {} 客户端扫描下方二维码登录账号 '{}'（有效期 {} 秒）：",
         region, account_id, start.expires_in
     ));
     io.write_stderr_line(&qr);
@@ -347,25 +347,25 @@ async fn handle_login(
             last_status = Some(poll.status);
             match poll.status {
                 QrLoginStatus::Waiting => {
-                    io.write_stderr_line("Waiting for QR code scan...");
+                    io.write_stderr_line("正在等待扫描二维码...");
                 }
                 QrLoginStatus::Scanned => {
-                    io.write_stderr_line("QR code scanned; please confirm login on your device...");
+                    io.write_stderr_line("二维码已扫描，请在手机端确认登录...");
                 }
                 QrLoginStatus::Confirmed => {
-                    io.write_stderr_line("Login confirmed.");
+                    io.write_stderr_line("登录已确认。");
                     return print_qr_login_result(io, &poll, json);
                 }
                 QrLoginStatus::Expired => {
                     let msg = poll
                         .message
-                        .unwrap_or_else(|| "QR login session expired".to_owned());
+                        .unwrap_or_else(|| "二维码登录会话已过期".to_owned());
                     return Err(CliError::business("UPSTREAM_ERROR", msg, false));
                 }
                 QrLoginStatus::Canceled => {
                     let msg = poll
                         .message
-                        .unwrap_or_else(|| "QR login canceled by user".to_owned());
+                        .unwrap_or_else(|| "用户已取消二维码登录".to_owned());
                     return Err(CliError::business("UPSTREAM_ERROR", msg, false));
                 }
             }
@@ -376,7 +376,7 @@ async fn handle_login(
         if Instant::now() >= deadline {
             return Err(CliError::business(
                 "UPSTREAM_ERROR",
-                "timed out waiting for QR login confirmation",
+                "等待二维码登录确认超时",
                 true,
             ));
         }
@@ -417,7 +417,7 @@ async fn handle_accounts(
                     .ok_or_else(|| {
                         CliError::business(
                             "ACCOUNT_NOT_FOUND",
-                            format!("account '{target_id}' not found"),
+                            format!("未找到账号 '{target_id}'"),
                             false,
                         )
                     })?;
@@ -440,7 +440,7 @@ async fn handle_accounts(
             if let Ok(summary) = serde_json::from_value::<larkport_types::AccountSummary>(resp.clone()) {
                 return print_account_summary(io, &summary, false);
             }
-            io.write_stdout_line(&format!("reconnect requested for account '{target}'"))
+            io.write_stdout_line(&format!("已为账号 '{target}' 发起重连请求"))
                 .map_err(|e| map_stdout_io_err(&e))
         }
         AccountsCommand::Remove {
@@ -465,15 +465,15 @@ async fn handle_accounts(
                 .or(env_account)
                 .ok_or_else(|| {
                     CliError::invalid_arg(
-                        "missing account_id to remove; pass <account_id> or --account <id>",
+                        "缺少要移除的 account_id；请传入 <account_id> 或 --account <id>",
                     )
                 })?;
 
             let resp = client.delete_account(&target, purge_data).await?;
             let label = if purge_data {
-                format!("removed account '{target}' (purged data)")
+                format!("移除账号 '{target}'（同时清除历史数据）")
             } else {
-                format!("removed account '{target}'")
+                format!("移除账号 '{target}'")
             };
             print_ok(io, &resp, &label, json)
         }
@@ -569,7 +569,7 @@ async fn handle_replay(
         let parsed: EventReplayResponse = serde_json::from_str(&body).map_err(|err| {
             CliError::business(
                 "UPSTREAM_ERROR",
-                format!("failed to decode replay response: {err}"),
+                format!("解析回放响应失败：{err}"),
                 false,
             )
         })?;
@@ -584,7 +584,7 @@ async fn handle_replay(
         return Ok(());
     }
 
-    // Stream NDJSON line-by-line with UTF-8 boundary-safe buffering.
+    // 使用 UTF-8 字符边界安全的行缓冲逐行流式解析 NDJSON。
     let mut line_buf: Vec<u8> = Vec::new();
     while let Some(chunk) = resp
         .chunk()
@@ -626,7 +626,7 @@ fn emit_replay_ndjson_line(buf: &[u8], json: bool, io: &mut CliIo) -> CliResult<
     let envelope: EventEnvelope = serde_json::from_str(trimmed).map_err(|err| {
         CliError::business(
             "UPSTREAM_ERROR",
-            format!("server returned invalid NDJSON event line: {err}"),
+            format!("服务端返回了无效的 NDJSON 事件行：{err}"),
             false,
         )
     })?;
@@ -680,7 +680,7 @@ async fn handle_search(
     io: &mut CliIo,
 ) -> CliResult<()> {
     if args.query.trim().is_empty() {
-        return Err(CliError::invalid_arg("search query must not be empty"));
+        return Err(CliError::invalid_arg("搜索关键词不能为空"));
     }
     let query = SearchQuery {
         account: resolved_account,
@@ -719,12 +719,12 @@ async fn handle_send(
 
     if args.title.is_some() && args.markdown.is_none() {
         return Err(CliError::invalid_arg(
-            "--title can only be used together with --markdown",
+            "--title 只能与 --markdown 配合使用",
         ));
     }
     if !mentions.is_empty() && (args.file.is_some() || args.image.is_some()) {
         return Err(CliError::invalid_arg(
-            "--at mentions are only supported with --text or --markdown",
+            "--at 提及参数仅支持与 --text 或 --markdown 配合使用",
         ));
     }
 
@@ -757,7 +757,7 @@ async fn handle_send(
         }
     } else {
         return Err(CliError::invalid_arg(
-            "one of --text, --markdown, --file, or --image is required",
+            "必须提供 --text、--markdown、--file 或 --image 之一",
         ));
     };
 
@@ -795,7 +795,7 @@ async fn handle_reply(
 
     if args.title.is_some() && args.markdown.is_none() {
         return Err(CliError::invalid_arg(
-            "--title can only be used together with --markdown",
+            "--title 只能与 --markdown 配合使用",
         ));
     }
 
@@ -843,7 +843,7 @@ async fn handle_reply(
         }
     } else {
         return Err(CliError::invalid_arg(
-            "either --text or --markdown is required for reply",
+            "回复消息必须提供 --text 或 --markdown",
         ));
     };
 
@@ -881,9 +881,9 @@ async fn handle_react(
     };
 
     let action = if args.remove {
-        format!("removed reaction '{}'", args.reaction)
+        format!("移除表情回应 '{}'", args.reaction)
     } else {
-        format!("added reaction '{}'", args.reaction)
+        format!("添加表情回应 '{}'", args.reaction)
     };
     print_ok(io, &resp, &action, json)
 }
@@ -898,7 +898,7 @@ async fn handle_recall(
     let resp = client
         .recall_message(&args.msg_id, &RecallRequest { account_id })
         .await?;
-    print_ok(io, &resp, &format!("recalled {}", args.msg_id), json)
+    print_ok(io, &resp, &format!("撤回消息 {}", args.msg_id), json)
 }
 
 async fn handle_forward(
@@ -928,7 +928,7 @@ async fn handle_read(
 ) -> CliResult<()> {
     if args.max_position.is_none() && args.msg_ids.is_empty() {
         return Err(CliError::invalid_arg(
-            "at least one of --max-position or --msg must be provided",
+            "--max-position 与 --msg 至少需要提供一个",
         ));
     }
 
@@ -942,7 +942,7 @@ async fn handle_read(
             },
         )
         .await?;
-    print_ok(io, &resp, &format!("marked read {}", args.chat_id), json)
+    print_ok(io, &resp, &format!("标记会话 {} 为已读", args.chat_id), json)
 }
 
 async fn handle_download(
@@ -966,7 +966,7 @@ async fn handle_download(
     {
         fs::create_dir_all(parent).map_err(|err| {
             CliError::invalid_arg(format!(
-                "failed to create output directory '{}': {err}",
+                "创建输出目录 '{}' 失败：{err}",
                 parent.display()
             ))
         })?;
@@ -978,7 +978,7 @@ async fn handle_download(
     let stream_res: CliResult<()> = async {
         let mut file = fs::File::create(&tmp_path).map_err(|err| {
             CliError::invalid_arg(format!(
-                "failed to create temporary download file '{}': {err}",
+                "创建临时下载文件 '{}' 失败：{err}",
                 tmp_path.display()
             ))
         })?;
@@ -989,13 +989,13 @@ async fn handle_download(
             .map_err(|err| CliError::from_reqwest(&err))?
         {
             file.write_all(&chunk).map_err(|err| {
-                CliError::business("INTERNAL_ERROR", format!("failed to write download file: {err}"), false)
+                CliError::business("INTERNAL_ERROR", format!("写入下载文件失败：{err}"), false)
             })?;
             written_bytes = written_bytes.saturating_add(chunk.len() as u64);
         }
 
         file.sync_all().map_err(|err| {
-            CliError::business("INTERNAL_ERROR", format!("failed to sync download file: {err}"), false)
+            CliError::business("INTERNAL_ERROR", format!("刷盘下载文件失败：{err}"), false)
         })?;
         Ok(())
     }
@@ -1009,7 +1009,7 @@ async fn handle_download(
     if let Err(err) = fs::rename(&tmp_path, &args.output) {
         let _ = fs::remove_file(&tmp_path);
         return Err(CliError::invalid_arg(format!(
-            "failed to finalize download '{}': {err}",
+            "落盘下载文件 '{}' 失败：{err}",
             args.output.display()
         )));
     }
@@ -1035,7 +1035,7 @@ async fn handle_raw_rpc(
 ) -> CliResult<()> {
     let payload: serde_json::Value = match args.payload {
         Some(raw) => serde_json::from_str(&raw).map_err(|err| {
-            CliError::invalid_arg(format!("invalid JSON for --payload: {err}"))
+            CliError::invalid_arg(format!("--payload 不是合法的 JSON：{err}"))
         })?,
         None => serde_json::json!({}),
     };
@@ -1055,7 +1055,7 @@ fn parse_rfc3339(raw: &str, flag: &str) -> CliResult<chrono::DateTime<chrono::Ut
         .map(|dt| dt.with_timezone(&chrono::Utc))
         .map_err(|err| {
             CliError::invalid_arg(format!(
-                "invalid RFC3339 timestamp '{raw}' for {flag}: {err}"
+                "{flag} 的 RFC3339 时间戳 '{raw}' 格式无效：{err}"
             ))
         })
 }
@@ -1065,14 +1065,14 @@ pub fn parse_mentions(entries: &[String]) -> CliResult<Vec<SendMention>> {
     for entry in entries {
         let Some((uid, name)) = entry.split_once(':') else {
             return Err(CliError::invalid_arg(format!(
-                "invalid --at value '{entry}'; expected '<user_id>:<name>'"
+                "--at 参数值 '{entry}' 格式无效，应为 '<user_id>:<name>'"
             )));
         };
         let uid = uid.trim();
         let name = name.trim();
         if uid.is_empty() || name.is_empty() {
             return Err(CliError::invalid_arg(format!(
-                "invalid --at value '{entry}'; both user_id and name must be non-empty"
+                "--at 参数值 '{entry}' 格式无效，user_id 与 name 均不能为空"
             )));
         }
         mentions.push(SendMention {
@@ -1086,7 +1086,7 @@ pub fn parse_mentions(entries: &[String]) -> CliResult<Vec<SendMention>> {
 fn read_upload_file(path: &Path) -> CliResult<(String, &'static str, Vec<u8>)> {
     let bytes = fs::read(path).map_err(|err| {
         CliError::invalid_arg(format!(
-            "failed to read local file '{}': {err}",
+            "读取本地文件 '{}' 失败：{err}",
             path.display()
         ))
     })?;

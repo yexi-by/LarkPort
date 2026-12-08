@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Multi-account manager, SQLite WAL storage, global seq_id, backfill engine, and event broadcast bus"
+description = "LarkPort 核心引擎：多账号管理、SQLite WAL 存储、全局 seq_id、消息补拉与事件广播总线"
 
 [dependencies]
 async-trait.workspace = true
@@ -28,6 +28,6 @@ uuid.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-# Temporary for skeleton crate; remove once all pre-wired dependencies are used in Wave 2.
+# 临时保留：允许声明但暂未直接使用的预置工作区依赖。
 [lints.cargo]
 unused_dependencies = "allow"

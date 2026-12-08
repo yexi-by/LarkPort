@@ -1,7 +1,7 @@
 {
   "name": "@larkport/proto-extractor",
   "version": "0.1.0",
-  "description": "Clean-room TypeScript protocol extractor and FileDescriptorSet compiler for LarkPort",
+  "description": "LarkPort 独立实现的 TypeScript 协议抽取器与 FileDescriptorSet 编译器",
   "private": true,
   "type": "module",
   "engines": {

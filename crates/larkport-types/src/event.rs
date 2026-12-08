@@ -10,10 +10,10 @@ use crate::error::LarkPortError;
 use crate::message::NormalizedMessage;
 use crate::region::Region;
 
-/// Current Event Envelope schema version.
+/// 当前事件信封（Event Envelope）Schema 版本号。
 pub const EVENT_SCHEMA_VERSION_V1: u32 = 1;
 
-/// Delivery source of an event in the unified event stream.
+/// 统一事件流中事件的投递来源模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryMode {
@@ -22,7 +22,7 @@ pub enum DeliveryMode {
     System,
 }
 
-/// Discriminator values for [`EventData`].
+/// [`EventData`] 的事件类型判别值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EventType {
     #[serde(rename = "message.received")]
@@ -63,16 +63,16 @@ impl FromStr for EventType {
             "account.status_changed" => Ok(Self::AccountStatusChanged),
             "heartbeat" => Ok(Self::Heartbeat),
             other => Err(LarkPortError::InvalidArgument(format!(
-                "unknown event type '{other}'"
+                "未知的事件类型 '{other}'"
             ))),
         }
     }
 }
 
-/// Payload for `message.received` events.
+/// `message.received` 事件的数据载荷。
 pub type MessageReceivedData = NormalizedMessage;
 
-/// Payload for `message.recalled` events.
+/// `message.recalled` 事件的数据载荷。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRecalledData {
     pub chat_id: String,
@@ -82,7 +82,7 @@ pub struct MessageRecalledData {
     pub recalled_at: DateTime<Utc>,
 }
 
-/// Payload for `account.status_changed` events.
+/// `account.status_changed` 事件的数据载荷。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountStatusChangedData {
     pub previous_status: AccountStatus,
@@ -92,14 +92,14 @@ pub struct AccountStatusChangedData {
     pub action_required: bool,
 }
 
-/// Payload for SSE `heartbeat` keepalive events.
+/// SSE `heartbeat` 保活事件的数据载荷。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeartbeatData {
     pub server_time: DateTime<Utc>,
     pub latest_seq_id: u64,
 }
 
-/// Typed event payload paired with its `event_type` tag on the wire.
+/// 在传输层与 `event_type` 标签配对的强类型事件载荷。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event_type", content = "data")]
 pub enum EventData {
@@ -125,7 +125,7 @@ impl EventData {
     }
 }
 
-/// Versioned Event Envelope v1 shared across SSE, CLI `watch`, and `replay`.
+/// 在 SSE、CLI `watch` 与 `replay` 间共享的 Event Envelope v1 版本化事件信封。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventEnvelope {
     pub schema_version: u32,
@@ -142,7 +142,7 @@ pub struct EventEnvelope {
 }
 
 impl EventEnvelope {
-    /// Creates a `message.received` envelope with schema v1 and a fresh UUIDv7.
+    /// 创建 schema v1 版本、带全新 UUIDv7 的 `message.received` 事件信封。
     #[must_use]
     pub fn message_received(
         seq_id: u64,
@@ -163,7 +163,7 @@ impl EventEnvelope {
         }
     }
 
-    /// Creates a `message.recalled` envelope.
+    /// 创建 `message.recalled` 事件信封。
     #[must_use]
     pub fn message_recalled(
         seq_id: u64,
@@ -183,7 +183,7 @@ impl EventEnvelope {
         }
     }
 
-    /// Creates an `account.status_changed` envelope.
+    /// 创建 `account.status_changed` 事件信封。
     #[must_use]
     pub fn account_status_changed(
         seq_id: u64,
@@ -203,7 +203,7 @@ impl EventEnvelope {
         }
     }
 
-    /// Creates a server keepalive `heartbeat` envelope (not persisted to SQLite, `seq_id = 0`).
+    /// 创建服务端保活 `heartbeat` 事件信封（不持久化至 SQLite，`seq_id = 0`）。
     #[must_use]
     pub fn heartbeat(latest_seq_id: u64) -> Self {
         let now = Utc::now();

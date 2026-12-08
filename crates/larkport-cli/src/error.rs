@@ -3,23 +3,23 @@ use std::fmt;
 use larkport_types::{ApiErrorBody, ApiErrorResponse, ErrorCode, LarkPortError};
 use serde::Serialize;
 
-/// Standard CLI exit codes defined in `docs/architecture.md` section 8.2.
+/// 标准 CLI 退出码定义（对应 `docs/architecture.md` 第 8.2 节）。
 pub mod exit_code {
-    /// Command completed successfully.
+    /// 命令执行成功。
     pub const SUCCESS: i32 = 0;
-    /// General business or upstream error.
+    /// 通用业务错误或上游接口错误。
     pub const BUSINESS_OR_UPSTREAM: i32 = 1;
-    /// Invalid command-line arguments or local configuration error.
+    /// 命令行参数无效或本地配置错误。
     pub const INVALID_ARGS_OR_CONFIG: i32 = 2;
-    /// Server Bearer token authentication/authorization failure (HTTP 401/403).
+    /// 服务端 Bearer 令牌鉴权或授权失败（HTTP 401/403）。
     pub const AUTH_FAILURE: i32 = 3;
-    /// Feishu / Lark account session expired (`ACCOUNT_AUTH_EXPIRED`); user must re-run `larkport login`.
+    /// 飞书 / Lark 账号会话已失效（`ACCOUNT_AUTH_EXPIRED`），需重新执行 `larkport login`。
     pub const ACCOUNT_AUTH_EXPIRED: i32 = 4;
-    /// Network failure or remote server unreachable.
+    /// 网络故障或远端服务不可达。
     pub const NETWORK_UNREACHABLE: i32 = 5;
 }
 
-/// Structured CLI error with deterministic exit code and JSON wire representation.
+/// 具备确定性退出码与 JSON 序列化格式的结构化 CLI 错误。
 #[derive(Debug)]
 pub struct CliError {
     pub exit_code: i32,
@@ -27,7 +27,7 @@ pub struct CliError {
     pub message: String,
     pub retryable: bool,
     pub details: Option<serde_json::Value>,
-    /// Optional raw clap output for human-readable parse errors.
+    /// 供人类可读参数解析报错使用的原始 clap 输出。
     pub raw_display: Option<String>,
 }
 
@@ -119,7 +119,7 @@ impl CliError {
         }
     }
 
-    /// Maps an HTTP status code and optional response body into a [`CliError`].
+    /// 将 HTTP 状态码与可选响应体映射为 [`CliError`]。
     #[must_use]
     pub fn from_http_response(status: reqwest::StatusCode, body: &str) -> Self {
         if let Ok(api_err) = serde_json::from_str::<ApiErrorResponse>(body) {
@@ -159,7 +159,7 @@ impl CliError {
         }
     }
 
-    /// Maps a structured API v1 error body and HTTP status code into a [`CliError`].
+    /// 将结构化 API v1 错误响应体与 HTTP 状态码映射为 [`CliError`]。
     #[must_use]
     pub fn from_api_error(status: u16, body: ApiErrorBody) -> Self {
         let code_str = error_code_str(body.code).to_owned();
@@ -179,17 +179,17 @@ impl CliError {
         }
     }
 
-    /// Classifies a `reqwest::Error` into network unreachable (exit 5) or business error (exit 1).
+    /// 将 `reqwest::Error` 归类为网络不可达（退出码 5）或业务/上游错误（退出码 1）。
     #[must_use]
     pub fn from_reqwest(err: &reqwest::Error) -> Self {
         if err.is_connect() || err.is_timeout() || err.is_request() || err.is_body() {
-            Self::network(format!("request failed: {err}"))
+            Self::network(format!("请求失败：{err}"))
         } else {
-            Self::business("UPSTREAM_ERROR", format!("HTTP client error: {err}"), true)
+            Self::business("UPSTREAM_ERROR", format!("HTTP 客户端错误：{err}"), true)
         }
     }
 
-    /// Renders this error as a compact JSON line (`{"error":{...}}`).
+    /// 将错误序列化为单行紧凑 JSON（`{"error":{...}}`）。
     #[must_use]
     pub fn to_json_line(&self) -> String {
         let envelope = CliErrorEnvelope {
@@ -201,11 +201,11 @@ impl CliError {
             },
         };
         serde_json::to_string(&envelope).unwrap_or_else(|_| {
-            r#"{"error":{"code":"INTERNAL_ERROR","message":"failed to serialize error","retryable":false}}"#.to_owned()
+            r#"{"error":{"code":"INTERNAL_ERROR","message":"错误对象序列化失败","retryable":false}}"#.to_owned()
         })
     }
 
-    /// Returns whether this error is fatal during `watch` reconnection loops.
+    /// 判断该错误在 `watch` 自动重连循环中是否属于不可恢复的致命错误。
     #[must_use]
     pub const fn is_fatal_for_watch(&self) -> bool {
         matches!(

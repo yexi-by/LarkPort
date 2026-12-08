@@ -1,9 +1,9 @@
-//! Feishu / Lark Web private protocol client crate.
+//! 飞书 / Lark Web 私有协议客户端 crate。
 //!
-//! Provides pure-HTTP QR login & cookie import, dual-region cookie-isolated HTTP transport,
-//! Frontier WebSocket event streaming (`cmd=6`, `cmd=6000`, `cmd=134`, heartbeat & ACK),
-//! `/im/gateway/` Protobuf RPCs, token-bucket send rate limiting with jitter, and streaming
-//! media download / CRC32 chunked upload.
+//! 提供纯 HTTP 扫码登录与 Cookie 导入、双区域 Cookie 隔离的 HTTP 传输层、
+//! Frontier WebSocket 事件流（`cmd=6`、`cmd=6000`、`cmd=134`、心跳与 ACK）、
+//! `/im/gateway/` Protobuf RPC、带随机抖动的令牌桶发送限流，
+//! 以及流式媒体下载与 CRC32 分片上传能力。
 
 pub mod auth;
 pub mod client;
@@ -26,7 +26,7 @@ pub use ws::{
     compute_frontier_access_key,
 };
 
-/// Canonical alias for the `[feishu]` server configuration section.
+/// 服务端配置中 `[feishu]` 分节的标准类型别名。
 pub type FeishuConfig = larkport_types::FeishuSection;
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 /**
- * Clean-room intermediate representation (IR) for extracted Protobuf schemas,
- * IM Gateway command mappings, compilation outputs, and schema diff reports.
+ * 独立实现的中间表示（IR），用于描述抽取出的 Protobuf Schema、
+ * IM 网关命令映射、编译产物与 Schema 差异报告。
  */
 
 export const PROTO_SCALAR_TYPES = new Set([
@@ -45,11 +45,11 @@ export interface ProtoFieldIR {
   number: number;
   type: string;
   rule: FieldRule;
-  /** Present when rule === "map" */
+  /** 当 rule === "map" 时存在 */
   keyType?: ProtoScalarType;
-  /** Optional proto3 explicit presence */
+  /** 可选：proto3 显式存在性标记 */
   proto3Optional?: boolean;
-  /** Optional oneof group name */
+  /** 可选：所属 oneof 分组名 */
   oneof?: string;
 }
 

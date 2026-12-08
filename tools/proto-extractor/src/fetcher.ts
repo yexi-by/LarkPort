@@ -18,7 +18,7 @@ export interface FetchLiveOptions {
   timeoutMs?: number;
   maxChunks?: number;
   maxConcurrency?: number;
-  /** Optional custom fetch implementation for unit tests */
+  /** 可选：用于单元测试的自定义 fetch 实现 */
   fetchImpl?: typeof globalThis.fetch;
 }
 
@@ -28,7 +28,7 @@ const DEFAULT_USER_AGENT =
 const JS_EXTENSIONS = new Set([".js", ".mjs", ".cjs"]);
 
 /**
- * Recursively collect local JS files from a single file or directory.
+ * 从单个文件或目录递归收集本地 JS 源码文件。
  */
 export async function loadLocalJsSources(inputPath: string): Promise<SourceUnit[]> {
   const resolved = path.resolve(inputPath);
@@ -40,7 +40,7 @@ export async function loadLocalJsSources(inputPath: string): Promise<SourceUnit[
   }
 
   if (!info.isDirectory()) {
-    throw new Error(`Input path is neither a file nor a directory: ${resolved}`);
+    throw new Error(`输入路径既不是文件也不是目录：${resolved}`);
   }
 
   const files: string[] = [];
@@ -71,7 +71,7 @@ export async function loadLocalJsSources(inputPath: string): Promise<SourceUnit[
 }
 
 /**
- * Extract script and JS chunk URLs from an HTML page.
+ * 从 HTML 页面中提取 script 标签与预加载 JS 分片 URL。
  */
 export function discoverScriptUrlsFromHtml(html: string, baseUrl: string): string[] {
   const found = new Set<string>();
@@ -89,7 +89,7 @@ export function discoverScriptUrlsFromHtml(html: string, baseUrl: string): strin
         const resolved = new URL(raw, baseUrl).toString();
         found.add(resolved);
       } catch {
-        // Skip malformed URLs
+        // 跳过格式非法的 URL
       }
     }
   }
@@ -98,19 +98,19 @@ export function discoverScriptUrlsFromHtml(html: string, baseUrl: string): strin
 }
 
 /**
- * Discover secondary webpack/rollup chunk URLs referenced inside an entry JS bundle.
+ * 从入口 JS Bundle 中发现引用的二级 Webpack/Rollup 动态分片 URL。
  */
 export function discoverChunkUrlsFromJs(jsCode: string, scriptUrl: string): string[] {
   const found = new Set<string>();
   const baseDir = scriptUrl.slice(0, scriptUrl.lastIndexOf("/") + 1);
 
-  // Direct absolute CDN chunk URLs
+  // 直接写死的绝对路径 CDN 分片 URL
   for (const m of jsCode.matchAll(/["'](https?:\/\/[^"'\s]+?(?:chunk|proto|im|messenger|sdk)[^"'\s]*?\.js(?:\?[^"'\s]*)?)["']/gi)) {
     const candidate = m[1];
     if (candidate) found.add(candidate);
   }
 
-  // Webpack chunk hash map pattern: ({ 12: "a1b2c3d4", "im-proto": "e5f6a7b8" })[e] + ".chunk.js"
+  // Webpack 分片哈希映射模式：({ 12: "a1b2c3d4", "im-proto": "e5f6a7b8" })[e] + ".chunk.js"
   const webpackMapRe = /\{([^{}]{6,8000})\}\s*\)?\s*\[[^\]]+\]\s*\+\s*["']([^"']*\.js)["']/g;
   for (const m of jsCode.matchAll(webpackMapRe)) {
     const mapBody = m[1];
@@ -124,7 +124,7 @@ export function discoverChunkUrlsFromJs(jsCode: string, scriptUrl: string): stri
       try {
         found.add(new URL(candidate, scriptUrl).toString());
       } catch {
-        // Ignore invalid URL
+        // 忽略非法 URL
       }
     }
   }
@@ -161,8 +161,8 @@ async function fetchWithTimeout(
 }
 
 /**
- * Fetch Feishu / Lark Web messenger HTML and discover/download JS bundles.
- * Gracefully degrades on network failure or unauthenticated login redirect.
+ * 抓取飞书 / Lark Web 消息页 HTML 并发现、下载关联的 JS 分片。
+ * 遇到网络失败或未登录跳转时平滑降级并记录告警。
  */
 export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promise<LiveFetchReport> {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -189,7 +189,7 @@ export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promis
     const res = await fetchWithTimeout(fetchImpl, entryUrl, headers, timeoutMs);
     finalUrl = res.url || entryUrl;
     if (!res.ok) {
-      warnings.push(`Entry page returned HTTP ${res.status} for ${entryUrl}`);
+      warnings.push(`入口页面 ${entryUrl} 返回异常状态码 HTTP ${res.status}`);
       return {
         entryUrl,
         finalUrl,
@@ -204,14 +204,14 @@ export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promis
     authRedirectDetected = isAuthRedirectUrl(entryUrl, finalUrl);
     if (authRedirectDetected) {
       warnings.push(
-        `Entry URL redirected to login page (${finalUrl}); unauthenticated requests only expose passport bundles. Pass --cookie or --input <local-chunks-dir> to inspect authenticated messenger chunks.`,
+        `入口 URL 已重定向至登录页（${finalUrl}）；未登录请求仅包含 passport 资源，请传入 --cookie 或使用 --input <本地分片目录> 扫描已登录的客户端分片。`,
       );
     }
 
     const initialScripts = discoverScriptUrlsFromHtml(html, finalUrl);
     for (const s of initialScripts) discovered.add(s);
 
-    // Download queue (BFS: initial scripts + discovered dynamic chunks up to maxChunks)
+    // 广度优先下载队列（包含初始脚本与动态发现的二级分片，受 maxChunks 上限约束）
     const queue: string[] = [...discovered];
     const attempted = new Set<string>();
 
@@ -222,7 +222,7 @@ export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promis
       try {
         const scriptRes = await fetchWithTimeout(fetchImpl, scriptUrl, headers, timeoutMs);
         if (!scriptRes.ok) {
-          warnings.push(`Skipped ${scriptUrl}: HTTP ${scriptRes.status}`);
+          warnings.push(`跳过 ${scriptUrl}：HTTP ${scriptRes.status}`);
           return;
         }
         const content = await scriptRes.text();
@@ -232,7 +232,7 @@ export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promis
           bytes: Buffer.byteLength(content, "utf8"),
         });
 
-        // Discover secondary chunks from this bundle
+        // 从当前分片中继续发现二级分片
         const subChunks = discoverChunkUrlsFromJs(content, scriptUrl);
         for (const sub of subChunks) {
           if (!discovered.has(sub)) {
@@ -242,7 +242,7 @@ export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promis
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        warnings.push(`Failed fetching ${scriptUrl}: ${msg}`);
+        warnings.push(`下载 ${scriptUrl} 失败：${msg}`);
       }
     };
 
@@ -253,7 +253,7 @@ export async function fetchLiveWebChunks(options: FetchLiveOptions = {}): Promis
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    warnings.push(`Failed to fetch entry page ${entryUrl}: ${msg}`);
+    warnings.push(`抓取入口页面 ${entryUrl} 失败：${msg}`);
   }
 
   return {

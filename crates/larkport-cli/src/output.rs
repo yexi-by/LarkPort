@@ -11,8 +11,8 @@ use serde::Serialize;
 use crate::config_store::{ConfigMutationOutput, ConfigShowOutput, ConfigUseOutput};
 use crate::error::{CliError, CliResult};
 
-/// Injectable stdout/stderr handles so every CLI command can be tested in-process
-/// with strict stdout vs stderr separation assertions.
+/// 可注入的 stdout/stderr 输出句柄，便于在进程内测试所有 CLI 命令
+/// 并严格校验标准输出与标准错误的分离。
 pub struct CliIo {
     pub stdout: Box<dyn Write + Send>,
     pub stderr: Box<dyn Write + Send>,
@@ -48,16 +48,16 @@ impl CliIo {
         let _ = self.stderr.flush();
     }
 
-    /// Writes a serialized JSON value to `stdout` as a single valid JSON document.
+    /// 将值序列化为单行合法 JSON 并写入 `stdout`。
     pub fn write_json<T: Serialize>(&mut self, value: &T) -> CliResult<()> {
         let serialized = serde_json::to_string(value).map_err(|err| {
-            CliError::business("INTERNAL_ERROR", format!("failed to serialize JSON output: {err}"), false)
+            CliError::business("INTERNAL_ERROR", format!("JSON 输出序列化失败：{err}"), false)
         })?;
         self.write_stdout_line(&serialized)
             .map_err(|err| map_stdout_io_err(&err))
     }
 
-    /// Writes an error to `stderr`, using structured JSON in `--json` mode.
+    /// 将错误写入 `stderr`；在 `--json` 模式下输出结构化 JSON。
     pub fn write_error(&mut self, err: &CliError, json_mode: bool) {
         if json_mode {
             self.write_stderr_line(&err.to_json_line());
@@ -67,7 +67,7 @@ impl CliIo {
     }
 }
 
-/// Thread-safe cloneable in-memory buffer implementing [`Write`] for integration tests.
+/// 线程安全、可克隆的内存缓冲区，实现了 [`Write`]，用于集成测试捕获输出。
 #[derive(Debug, Default, Clone)]
 pub struct SharedBuffer {
     inner: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
@@ -103,17 +103,17 @@ pub fn map_stdout_io_err(err: &io::Error) -> CliError {
         CliError {
             exit_code: crate::error::exit_code::SUCCESS,
             code: "BROKEN_PIPE".to_owned(),
-            message: "stdout closed by downstream consumer".to_owned(),
+            message: "下游消费方已关闭标准输出（stdout）".to_owned(),
             retryable: false,
             details: None,
             raw_display: None,
         }
     } else {
-        CliError::business("INTERNAL_ERROR", format!("failed to write stdout: {err}"), false)
+        CliError::business("INTERNAL_ERROR", format!("写入标准输出失败：{err}"), false)
     }
 }
 
-/// Download metadata emitted by `larkport download`.
+/// `larkport download` 输出的下载元数据。
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadOutput {
     pub path: String,
@@ -130,8 +130,8 @@ pub fn print_health(io: &mut CliIo, resp: &HealthResponse, json: bool) -> CliRes
     if json {
         return io.write_json(resp);
     }
-    let state = if resp.ok { "ok" } else { "unhealthy" };
-    io.write_stdout_line(&format!("{state} (version {})", resp.version))
+    let state = if resp.ok { "正常" } else { "异常" };
+    io.write_stdout_line(&format!("服务状态：{state}（版本 {}）", resp.version))
         .map_err(|e| map_stdout_io_err(&e))
 }
 
@@ -140,7 +140,7 @@ pub fn print_status(io: &mut CliIo, resp: &StatusResponse, json: bool) -> CliRes
         return io.write_json(resp);
     }
     io.write_stdout_line(&format!(
-        "LarkPort v{} | uptime={}s | latest_seq_id={} | accounts={}",
+        "LarkPort v{} | 运行时长={}秒 | 最新 seq_id={} | 账号数={}",
         resp.version,
         resp.uptime_sec,
         resp.latest_seq_id,
@@ -160,7 +160,7 @@ pub fn print_accounts(io: &mut CliIo, resp: &AccountsResponse, json: bool) -> Cl
     }
     if resp.accounts.is_empty() {
         return io
-            .write_stdout_line("No accounts configured.")
+            .write_stdout_line("尚未配置任何账号。")
             .map_err(|e| map_stdout_io_err(&e));
     }
     for acc in &resp.accounts {
@@ -188,12 +188,12 @@ pub fn print_qr_login_result(
     }
     if let Some(acc) = &resp.account {
         io.write_stdout_line(&format!(
-            "Login confirmed: {}",
+            "登录已确认：{}",
             format_account_line(acc)
         ))
         .map_err(|e| map_stdout_io_err(&e))
     } else {
-        io.write_stdout_line(&format!("Login confirmed (session {})", resp.session_id))
+        io.write_stdout_line(&format!("登录已确认（会话 {}）", resp.session_id))
             .map_err(|e| map_stdout_io_err(&e))
     }
 }
@@ -202,29 +202,29 @@ pub fn print_config_show(io: &mut CliIo, out: &ConfigShowOutput, json: bool) -> 
     if json {
         return io.write_json(out);
     }
-    io.write_stdout_line(&format!("config_path: {}", out.config_path))
+    io.write_stdout_line(&format!("配置文件：{}", out.config_path))
         .map_err(|e| map_stdout_io_err(&e))?;
     io.write_stdout_line(&format!(
-        "default_profile: {}",
-        out.default_profile.as_deref().unwrap_or("(none)")
+        "默认配置方案：{}",
+        out.default_profile.as_deref().unwrap_or("（无）")
     ))
     .map_err(|e| map_stdout_io_err(&e))?;
     if out.profiles.is_empty() {
         return io
-            .write_stdout_line("No profiles configured.")
+            .write_stdout_line("尚未配置任何配置方案。")
             .map_err(|e| map_stdout_io_err(&e));
     }
     for (name, view) in &out.profiles {
         let active = if out.default_profile.as_deref() == Some(name.as_str()) {
-            " (active)"
+            "（当前默认）"
         } else {
             ""
         };
         io.write_stdout_line(&format!(
-            "[{name}]{active} url={} token={} account={} timeout={}s",
+            "[{name}]{active} 地址={} 令牌={} 默认账号={} 超时={}秒",
             view.url,
-            if view.token.is_empty() { "(unset)" } else { &view.token },
-            view.default_account.as_deref().unwrap_or("(unset)"),
+            if view.token.is_empty() { "（未设置）" } else { &view.token },
+            view.default_account.as_deref().unwrap_or("（未设置）"),
             view.timeout_sec
         ))
         .map_err(|e| map_stdout_io_err(&e))?;
@@ -241,16 +241,16 @@ pub fn print_config_mutation(
         return io.write_json(out);
     }
     io.write_stdout_line(&format!(
-        "Saved profile '{}' to {} (url={}, token={}, account={}, timeout={}s)",
+        "已保存配置方案 '{}' 到 {}（地址={}，令牌={}，默认账号={}，超时={}秒）",
         out.profile,
         out.config_path,
         out.settings.url,
         if out.settings.token.is_empty() {
-            "(unset)"
+            "（未设置）"
         } else {
             &out.settings.token
         },
-        out.settings.default_account.as_deref().unwrap_or("(unset)"),
+        out.settings.default_account.as_deref().unwrap_or("（未设置）"),
         out.settings.timeout_sec
     ))
     .map_err(|e| map_stdout_io_err(&e))
@@ -261,7 +261,7 @@ pub fn print_config_use(io: &mut CliIo, out: &ConfigUseOutput, json: bool) -> Cl
         return io.write_json(out);
     }
     io.write_stdout_line(&format!(
-        "Switched default profile to '{}' ({})",
+        "已切换默认配置方案为 '{}'（{}）",
         out.default_profile, out.config_path
     ))
     .map_err(|e| map_stdout_io_err(&e))
@@ -273,7 +273,7 @@ pub fn print_chats(io: &mut CliIo, resp: &ChatListResponse, json: bool) -> CliRe
     }
     if resp.chats.is_empty() {
         return io
-            .write_stdout_line("No chats found.")
+            .write_stdout_line("未找到任何会话。")
             .map_err(|e| map_stdout_io_err(&e));
     }
     for chat in &resp.chats {
@@ -289,7 +289,7 @@ pub fn print_history(io: &mut CliIo, resp: &HistoryResponse, json: bool) -> CliR
     }
     if resp.messages.is_empty() {
         return io
-            .write_stdout_line(&format!("No messages in chat {}.", resp.chat_id))
+            .write_stdout_line(&format!("会话 {} 暂无消息。", resp.chat_id))
             .map_err(|e| map_stdout_io_err(&e));
     }
     for msg in &resp.messages {
@@ -297,7 +297,7 @@ pub fn print_history(io: &mut CliIo, resp: &HistoryResponse, json: bool) -> CliR
             .map_err(|e| map_stdout_io_err(&e))?;
     }
     if resp.has_more {
-        io.write_stdout_line("(more messages available; pass --before <position>)")
+        io.write_stdout_line("（还有更多历史消息，可传入 --before <position> 继续向前拉取）")
             .map_err(|e| map_stdout_io_err(&e))?;
     }
     Ok(())
@@ -309,22 +309,22 @@ pub fn print_search(io: &mut CliIo, resp: &SearchResponse, json: bool) -> CliRes
     }
     if resp.users.is_empty() && resp.chats.is_empty() && resp.messages.is_empty() {
         return io
-            .write_stdout_line("No results found.")
+            .write_stdout_line("未找到匹配结果。")
             .map_err(|e| map_stdout_io_err(&e));
     }
     for u in &resp.users {
         io.write_stdout_line(&format!(
-            "[user] {} ({:?}) id={}",
+            "[用户] {} ({:?}) id={}",
             u.name, u.chatter_type, u.user_id
         ))
         .map_err(|e| map_stdout_io_err(&e))?;
     }
     for c in &resp.chats {
-        io.write_stdout_line(&format!("[chat] {}", format_chat_line(c)))
+        io.write_stdout_line(&format!("[会话] {}", format_chat_line(c)))
             .map_err(|e| map_stdout_io_err(&e))?;
     }
     for m in &resp.messages {
-        io.write_stdout_line(&format!("[msg] {}", format_message_line(m)))
+        io.write_stdout_line(&format!("[消息] {}", format_message_line(m)))
             .map_err(|e| map_stdout_io_err(&e))?;
     }
     Ok(())
@@ -334,7 +334,7 @@ pub fn print_p2p(io: &mut CliIo, resp: &CreateP2pResponse, json: bool) -> CliRes
     if json {
         return io.write_json(resp);
     }
-    io.write_stdout_line(&format!("chat_id={} {}", resp.chat_id, format_chat_line(&resp.chat)))
+    io.write_stdout_line(&format!("会话 chat_id={} {}", resp.chat_id, format_chat_line(&resp.chat)))
         .map_err(|e| map_stdout_io_err(&e))
 }
 
@@ -347,7 +347,7 @@ pub fn print_send_response(
         return io.write_json(resp);
     }
     io.write_stdout_line(&format!(
-        "sent msg_id={} cid={} sent_at={}",
+        "发送成功 msg_id={} cid={} 发送时间={}",
         resp.msg_id,
         resp.cid,
         resp.sent_at.to_rfc3339()
@@ -360,7 +360,7 @@ pub fn print_forward_response(io: &mut CliIo, resp: &ForwardResponse, json: bool
         return io.write_json(resp);
     }
     io.write_stdout_line(&format!(
-        "forwarded count={} msg_ids=[{}] sent_at={}",
+        "转发成功 数量={} msg_ids=[{}] 发送时间={}",
         resp.msg_ids.len(),
         resp.msg_ids.join(","),
         resp.sent_at.to_rfc3339()
@@ -372,7 +372,8 @@ pub fn print_ok(io: &mut CliIo, resp: &OkResponse, label: &str, json: bool) -> C
     if json {
         return io.write_json(resp);
     }
-    io.write_stdout_line(&format!("{label}: ok={}", resp.ok))
+    let result = if resp.ok { "成功" } else { "失败" };
+    io.write_stdout_line(&format!("{label}：{result}"))
         .map_err(|e| map_stdout_io_err(&e))
 }
 
@@ -381,7 +382,7 @@ pub fn print_download(io: &mut CliIo, out: &DownloadOutput, json: bool) -> CliRe
         return io.write_json(out);
     }
     io.write_stdout_line(&format!(
-        "Downloaded {} bytes to {} ({})",
+        "已下载 {} 字节到 {}（{}）",
         out.bytes, out.path, out.mime
     ))
     .map_err(|e| map_stdout_io_err(&e))
@@ -393,7 +394,7 @@ pub fn print_raw_rpc(io: &mut CliIo, resp: &RawRpcResponse, json: bool) -> CliRe
     }
     let pretty = serde_json::to_string_pretty(&resp.payload).unwrap_or_else(|_| "{}".to_owned());
     io.write_stdout_line(&format!(
-        "command={} status={}\n{}",
+        "命令={} 状态码={}\n{}",
         resp.command, resp.status, pretty
     ))
     .map_err(|e| map_stdout_io_err(&e))
@@ -427,7 +428,7 @@ pub fn format_event_line(event: &EventEnvelope) -> String {
             )
         }
         EventData::MessageRecalled(recalled) => format!(
-            "#{} [{}] ({}) chat={} msg={}",
+            "#{} [{}] ({}) 会话={} 消息={}",
             event.seq_id,
             event.event_type(),
             account,
@@ -435,7 +436,7 @@ pub fn format_event_line(event: &EventEnvelope) -> String {
             recalled.msg_id
         ),
         EventData::AccountStatusChanged(changed) => format!(
-            "#{} [{}] ({}) {} -> {} reason={}",
+            "#{} [{}] ({}) {} -> {} 原因={}",
             event.seq_id,
             event.event_type(),
             account,
@@ -444,7 +445,7 @@ pub fn format_event_line(event: &EventEnvelope) -> String {
             changed.reason.as_deref().unwrap_or("-")
         ),
         EventData::Heartbeat(hb) => format!(
-            "#{} [heartbeat] server_time={} latest_seq_id={}",
+            "#{} [心跳] 服务端时间={} 最新 seq_id={}",
             event.seq_id,
             hb.server_time.to_rfc3339(),
             hb.latest_seq_id
@@ -461,18 +462,18 @@ fn format_account_line(acc: &AccountSummary) -> String {
     let err_part = acc
         .last_error
         .as_deref()
-        .map(|e| format!(" error={e}"))
+        .map(|e| format!(" 错误={e}"))
         .unwrap_or_default();
     format!(
-        "{} | region={} | status={} | user={}{}",
+        "{} | 区域={} | 状态={} | 用户={}{}",
         acc.account_id, acc.region, acc.status, user, err_part
     )
 }
 
 fn format_chat_line(chat: &ChatDetail) -> String {
-    let name = chat.summary.name.as_deref().unwrap_or("(unnamed)");
+    let name = chat.summary.name.as_deref().unwrap_or("（未命名）");
     format!(
-        "{} | {:?} | pos={} | {}",
+        "{} | {:?} | 位置={} | {}",
         chat.summary.chat_id, chat.summary.chat_type, chat.last_position, name
     )
 }
@@ -481,8 +482,8 @@ fn format_message_line(msg: &NormalizedMessage) -> String {
     let sender = msg.sender.name.as_deref().unwrap_or(&msg.sender.user_id);
     let pos = msg
         .position
-        .map(|p| format!("pos={p}"))
-        .unwrap_or_else(|| "pos=-".to_owned());
+        .map(|p| format!("位置={p}"))
+        .unwrap_or_else(|| "位置=-".to_owned());
     let text = msg.content.text.replace('\n', " ");
     format!(
         "{} | {} | {} | {}: {}",

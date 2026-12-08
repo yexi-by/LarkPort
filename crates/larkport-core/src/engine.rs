@@ -35,7 +35,7 @@ const EVENT_BUS_CAPACITY: usize = 4096;
 #[derive(Default)]
 struct AccountRegistry {
     supervisors: HashMap<String, Arc<AccountSupervisorHandle>>,
-    /// In-process uniqueness lock: `(region, user_id) -> account_id`.
+    /// 进程内唯一性锁：`(region, user_id) -> account_id`。
     active_users: HashMap<(Region, String), String>,
 }
 
@@ -59,28 +59,28 @@ impl AccountCoordinator {
         validate_account_id(account_id)?;
         if creds.user_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "credentials missing non-empty user_id".to_owned(),
+                "凭证缺少非空的 user_id".to_owned(),
             ));
         }
 
         let _guard = self.mutation_lock.lock().await;
 
-        // Enforce in-process uniqueness lock on `(region, user_id)`.
+        // 强制校验 `(region, user_id)` 的进程内唯一性。
         {
-            let reg = self.registry.read().expect("registry lock poisoned");
+            let reg = self.registry.read().expect("账号注册表锁已损坏");
             if let Some(existing) = reg
                 .active_users
                 .get(&(creds.region, creds.user_id.clone()))
                 && existing != account_id
             {
                 return Err(LarkPortError::Conflict(format!(
-                    "user '{}' in region '{}' is already connected under account '{}'",
-                    creds.user_id, creds.region, existing
+                    "区域 '{}' 中的用户 '{}' 已绑定到账号 '{}'",
+                    creds.region, creds.user_id, existing
                 )));
             }
         }
 
-        // Construct upstream client before mutating credentials or stopping existing supervisor.
+        // 先构造上游客户端，再落盘凭证或停止旧的监管任务。
         let client = self
             .client_factory
             .create_client(account_id.to_owned(), creds.clone())?;
@@ -89,9 +89,9 @@ impl AccountCoordinator {
             self.credentials.save(account_id, &creds)?;
         }
 
-        // Detach any existing supervisor for this account_id so it can be replaced cleanly.
+        // 摘除该 account_id 原有的监管任务，以便平滑替换。
         let previous = {
-            let mut reg = self.registry.write().expect("registry lock poisoned");
+            let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             let prev = reg.supervisors.remove(account_id);
             if let Some(ref old) = prev {
                 reg.active_users
@@ -126,7 +126,7 @@ impl AccountCoordinator {
         });
 
         {
-            let mut reg = self.registry.write().expect("registry lock poisoned");
+            let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             reg.active_users
                 .insert((creds.region, creds.user_id.clone()), account_id.to_owned());
             reg.supervisors.insert(account_id.to_owned(), handle);
@@ -151,7 +151,7 @@ impl AccountCoordinator {
     async fn stop_and_remove_account(&self, account_id: &str) -> bool {
         let _guard = self.mutation_lock.lock().await;
         let removed = {
-            let mut reg = self.registry.write().expect("registry lock poisoned");
+            let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             let prev = reg.supervisors.remove(account_id);
             if let Some(ref old) = prev {
                 reg.active_users
@@ -170,7 +170,7 @@ impl AccountCoordinator {
     async fn stop_all(&self) {
         let _guard = self.mutation_lock.lock().await;
         let handles: Vec<Arc<AccountSupervisorHandle>> = {
-            let mut reg = self.registry.write().expect("registry lock poisoned");
+            let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             reg.active_users.clear();
             reg.supervisors.drain().map(|(_, h)| h).collect()
         };
@@ -182,7 +182,7 @@ impl AccountCoordinator {
     fn get_handle(&self, account_id: &str) -> Option<Arc<AccountSupervisorHandle>> {
         self.registry
             .read()
-            .expect("registry lock poisoned")
+            .expect("账号注册表锁已损坏")
             .supervisors
             .get(account_id)
             .cloned()
@@ -197,14 +197,14 @@ impl AccountCoordinator {
                 account_id: account_id.to_owned(),
                 reason: handle
                     .current_last_error()
-                    .unwrap_or_else(|| "account authentication expired".to_owned()),
+                    .unwrap_or_else(|| "账号凭证已失效".to_owned()),
             });
         }
         Ok(handle)
     }
 
     fn active_account_ids(&self) -> Vec<String> {
-        let reg = self.registry.read().expect("registry lock poisoned");
+        let reg = self.registry.read().expect("账号注册表锁已损坏");
         let mut ids: Vec<String> = reg.supervisors.keys().cloned().collect();
         ids.sort();
         ids
@@ -222,7 +222,7 @@ impl AccountActivator for AccountCoordinator {
     }
 }
 
-/// Core multi-account orchestration engine implementing [`LarkPortEngine`].
+/// 实现 [`LarkPortEngine`] 的核心多账号编排引擎。
 pub struct LarkPortCore {
     config: ServerConfig,
     started_at: Instant,
@@ -245,8 +245,7 @@ impl std::fmt::Debug for LarkPortCore {
 }
 
 impl LarkPortCore {
-    /// Opens SQLite WAL storage, loads saved encrypted credentials, starts all account
-    /// supervisors and the periodic retention cleanup task.
+    /// 打开 SQLite WAL 存储，加载已保存的加密凭证，启动全部账号监管任务及定时清理任务。
     pub async fn open(
         config: ServerConfig,
         qr_driver: Arc<dyn QrLoginDriver>,
@@ -261,7 +260,7 @@ impl LarkPortCore {
         Self::open_internal(config, qr_driver, client_factory, timing, media_cache).await
     }
 
-    /// Opens [`LarkPortCore`] with custom timing and media cache limits (for deterministic tests).
+    /// 使用自定义定时参数与媒体缓存上限打开 [`LarkPortCore`]（用于确定性测试）。
     pub async fn open_with_options(
         config: ServerConfig,
         qr_driver: Arc<dyn QrLoginDriver>,
@@ -299,7 +298,7 @@ impl LarkPortCore {
         let qr_manager = QrSessionManager::new(qr_driver, timing.qr_poll_interval);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-        // Spawn periodic retention cleanup task (events + 24h outbound fingerprints + media cache TTL).
+        // 启动定时过期清理任务（事件表 + 24 小时发信指纹 + 媒体缓存 TTL）。
         let ret_store = store.clone();
         let ret_media = media_cache.clone();
         let retention_days = config.storage.event_retention_days;
@@ -320,22 +319,22 @@ impl LarkPortCore {
                         let now_ms = Utc::now().timestamp_millis();
                         match ret_store.prune_retention(retention_days, now_ms).await {
                             Ok((ev, fp)) if ev > 0 || fp > 0 => {
-                                info!(deleted_events = ev, deleted_fingerprints = fp, "retention cleanup completed");
+                                info!(deleted_events = ev, deleted_fingerprints = fp, "过期数据清理完成");
                             }
                             Ok(_) => {}
                             Err(err) => {
-                                warn!(error = %err, "SQLite retention cleanup failed");
+                                warn!(error = %err, "SQLite 过期数据清理失败");
                             }
                         }
                         if let Err(err) = ret_media.prune_expired().await {
-                            warn!(error = %err, "media cache expiration cleanup failed");
+                            warn!(error = %err, "媒体缓存过期清理失败");
                         }
                     }
                 }
             }
         });
 
-        // Load all persisted credentials and start their background supervisors.
+        // 加载全部已持久化凭证并启动对应的后台监管任务。
         let saved = coordinator.credentials.load_all()?;
         for (account_id, creds) in saved {
             let region = creds.region;
@@ -348,7 +347,7 @@ impl LarkPortCore {
                 error!(
                     account_id = %account_id,
                     error = %err,
-                    "failed to start saved account on boot"
+                    "启动时恢复已保存账号失败"
                 );
                 let _ = store
                     .upsert_account(&AccountSummary {
@@ -378,7 +377,7 @@ impl LarkPortCore {
         }))
     }
 
-    /// Gracefully cancels all account WS loops, backfill tasks, QR pollers, and retention task.
+    /// 优雅取消所有账号的 WebSocket 循环、补拉任务、扫码轮询及过期清理任务。
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         self.qr_manager.shutdown_all().await;
@@ -388,19 +387,19 @@ impl LarkPortCore {
         }
     }
 
-    /// Exposes the underlying [`Store`] for diagnostics or white-box integration tests.
+    /// 暴露底层 [`Store`] 供诊断或白盒集成测试使用。
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
     }
 
-    /// Exposes the [`CredentialStore`] handle.
+    /// 暴露 [`CredentialStore`] 句柄。
     #[must_use]
     pub fn credential_store(&self) -> &CredentialStore {
         &self.coordinator.credentials
     }
 
-    /// Exposes the [`MediaCache`] handle.
+    /// 暴露 [`MediaCache`] 句柄。
     #[must_use]
     pub fn media_cache(&self) -> &MediaCache {
         &self.media_cache
@@ -413,19 +412,19 @@ impl LarkPortCore {
 
         let active = self.coordinator.active_account_ids();
         match active.len() {
-            1 => Ok(active.into_iter().next().expect("len == 1")),
+            1 => Ok(active.into_iter().next().expect("活跃账号数量应为 1")),
             0 => {
                 let persisted = self.store.list_accounts().await?;
                 match persisted.len() {
                     1 => Ok(persisted[0].account_id.clone()),
                     0 => Err(LarkPortError::AccountNotFound("default".to_owned())),
                     _ => Err(LarkPortError::InvalidArgument(
-                        "multiple accounts configured; specify 'account_id'".to_owned(),
+                        "已配置多个账号，请显式指定 'account_id'".to_owned(),
                     )),
                 }
             }
             _ => Err(LarkPortError::InvalidArgument(
-                "multiple accounts configured; specify 'account_id'".to_owned(),
+                "已配置多个账号，请显式指定 'account_id'".to_owned(),
             )),
         }
     }
@@ -438,8 +437,8 @@ impl LarkPortCore {
         if let Err(ref err) = res
             && err.code() == ErrorCode::AccountAuthExpired
         {
-            *handle.status.write().expect("status lock poisoned") = AccountStatus::AuthRequired;
-            *handle.last_error.write().expect("last_error lock poisoned") = Some(err.to_string());
+            *handle.status.write().expect("账号状态锁已损坏") = AccountStatus::AuthRequired;
+            *handle.last_error.write().expect("最近错误锁已损坏") = Some(err.to_string());
             let _ = self
                 .store
                 .set_account_status_and_emit(
@@ -665,7 +664,7 @@ impl LarkPortEngine for LarkPortCore {
         validate_account_id(account_id)?;
         if req.cookie.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "cookie must not be empty".to_owned(),
+                "cookie 不能为空".to_owned(),
             ));
         }
 
@@ -756,7 +755,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn get_chat(&self, account_id: Option<&str>, chat_id: &str) -> Result<ChatDetail> {
         if chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id must not be empty".to_owned(),
+                "chat_id 不能为空".to_owned(),
             ));
         }
 
@@ -769,7 +768,7 @@ impl LarkPortEngine for LarkPortCore {
             Ok(id) => id,
             Err(_) => {
                 return Err(LarkPortError::NotFound(format!(
-                    "chat '{chat_id}' not found"
+                    "未找到会话 '{chat_id}'"
                 )));
             }
         };
@@ -786,7 +785,7 @@ impl LarkPortEngine for LarkPortCore {
         let detail = remote
             .into_iter()
             .find(|c| c.summary.chat_id == chat_id)
-            .ok_or_else(|| LarkPortError::NotFound(format!("chat '{chat_id}' not found")))?;
+            .ok_or_else(|| LarkPortError::NotFound(format!("未找到会话 '{chat_id}'")))?;
         self.store
             .upsert_chat_metadata(&resolved_account, &detail)
             .await?;
@@ -800,7 +799,7 @@ impl LarkPortEngine for LarkPortCore {
     ) -> Result<HistoryResponse> {
         if chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id must not be empty".to_owned(),
+                "chat_id 不能为空".to_owned(),
             ));
         }
 
@@ -875,7 +874,7 @@ impl LarkPortEngine for LarkPortCore {
                     });
                 }
 
-                // Insufficient local history: attempt automatic remote pull when an active client exists.
+                // 本地历史不足：若存在活跃客户端，自动回源拉取远端历史消息。
                 if let Some(aid) = inferred_account.as_deref()
                     && let Ok(handle) = self.coordinator.get_active_client(aid)
                 {
@@ -904,7 +903,7 @@ impl LarkPortEngine for LarkPortCore {
                                 account_id = %aid,
                                 chat_id = %chat_id,
                                 error = %err,
-                                "auto history remote fallback failed; returning local messages"
+                                "自动拉取远端历史消息失败，回退返回本地消息"
                             );
                         }
                     }
@@ -926,7 +925,7 @@ impl LarkPortEngine for LarkPortCore {
     ) -> Result<NormalizedMessage> {
         if msg_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id must not be empty".to_owned(),
+                "msg_id 不能为空".to_owned(),
             ));
         }
 
@@ -939,7 +938,7 @@ impl LarkPortEngine for LarkPortCore {
             Ok(id) => id,
             Err(_) => {
                 return Err(LarkPortError::NotFound(format!(
-                    "message '{msg_id}' not found"
+                    "未找到消息 '{msg_id}'"
                 )));
             }
         };
@@ -957,7 +956,7 @@ impl LarkPortEngine for LarkPortCore {
         let raw = pulled
             .into_iter()
             .find(|m| m.msg_id == msg_id)
-            .ok_or_else(|| LarkPortError::NotFound(format!("message '{msg_id}' not found")))?;
+            .ok_or_else(|| LarkPortError::NotFound(format!("未找到消息 '{msg_id}'")))?;
 
         let mut enriched = enrich_message_metadata(
             &self.store,
@@ -984,7 +983,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn search(&self, query: SearchQuery) -> Result<SearchResponse> {
         if query.q.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "search query 'q' must not be empty".to_owned(),
+                "搜索关键字 'q' 不能为空".to_owned(),
             ));
         }
         let account_id = self
@@ -999,7 +998,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn create_p2p(&self, req: CreateP2pRequest) -> Result<CreateP2pResponse> {
         if req.user_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "user_id must not be empty".to_owned(),
+                "user_id 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
@@ -1022,7 +1021,7 @@ impl LarkPortEngine for LarkPortCore {
     ) -> Result<SendMessageResponse> {
         if req.chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id must not be empty".to_owned(),
+                "chat_id 不能为空".to_owned(),
             ));
         }
         validate_send_content(&req.content)?;
@@ -1087,7 +1086,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn recall_message(&self, msg_id: &str, req: RecallRequest) -> Result<()> {
         if msg_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id must not be empty".to_owned(),
+                "msg_id 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
@@ -1098,7 +1097,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn add_reaction(&self, msg_id: &str, req: ReactionRequest) -> Result<()> {
         if msg_id.trim().is_empty() || req.reaction.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id and reaction must not be empty".to_owned(),
+                "msg_id 和 reaction 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
@@ -1112,7 +1111,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn remove_reaction(&self, msg_id: &str, account_id: &str, reaction: &str) -> Result<()> {
         if msg_id.trim().is_empty() || reaction.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_id and reaction must not be empty".to_owned(),
+                "msg_id 和 reaction 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(account_id)?;
@@ -1123,7 +1122,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn forward_messages(&self, req: ForwardRequest) -> Result<ForwardResponse> {
         if req.msg_ids.is_empty() || req.to_chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "msg_ids and to_chat_id must not be empty".to_owned(),
+                "msg_ids 和 to_chat_id 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
@@ -1156,7 +1155,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn mark_read(&self, chat_id: &str, req: MarkReadRequest) -> Result<()> {
         if chat_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id must not be empty".to_owned(),
+                "chat_id 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
@@ -1180,7 +1179,7 @@ impl LarkPortEngine for LarkPortCore {
     ) -> Result<MediaUploadResponse> {
         if filename.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "filename must not be empty".to_owned(),
+                "filename 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(account_id)?;
@@ -1197,7 +1196,7 @@ impl LarkPortEngine for LarkPortCore {
             || query.media_key.trim().is_empty()
         {
             return Err(LarkPortError::InvalidArgument(
-                "chat_id, msg_id, and media_key must not be empty".to_owned(),
+                "chat_id、msg_id 和 media_key 不能为空".to_owned(),
             ));
         }
 
@@ -1221,7 +1220,7 @@ impl LarkPortEngine for LarkPortCore {
                 account_id = %query.account_id,
                 media_key = %query.media_key,
                 error = %err,
-                "failed to populate media disk cache"
+                "写入媒体磁盘缓存失败"
             );
         }
 
@@ -1231,7 +1230,7 @@ impl LarkPortEngine for LarkPortCore {
     async fn raw_rpc(&self, req: RawRpcRequest) -> Result<RawRpcResponse> {
         if req.command.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "command must not be empty".to_owned(),
+                "command 不能为空".to_owned(),
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
@@ -1255,14 +1254,14 @@ fn validate_send_content(content: &SendContent) -> Result<()> {
         SendContent::Text { text, .. } | SendContent::Markdown { text, .. } => {
             if text.is_empty() {
                 return Err(LarkPortError::InvalidArgument(
-                    "message text must not be empty".to_owned(),
+                    "消息正文不能为空".to_owned(),
                 ));
             }
         }
         SendContent::Image { media_key } => {
             if media_key.trim().is_empty() {
                 return Err(LarkPortError::InvalidArgument(
-                    "image media_key must not be empty".to_owned(),
+                    "图片 media_key 不能为空".to_owned(),
                 ));
             }
         }
@@ -1273,7 +1272,7 @@ fn validate_send_content(content: &SendContent) -> Result<()> {
         } => {
             if media_key.trim().is_empty() || filename.trim().is_empty() {
                 return Err(LarkPortError::InvalidArgument(
-                    "file media_key and filename must not be empty".to_owned(),
+                    "文件 media_key 和 filename 不能为空".to_owned(),
                 ));
             }
         }

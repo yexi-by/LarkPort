@@ -14,46 +14,46 @@ import { buildNormalizedCmdMap, renderNormalizedProtoFiles } from "./proto-norma
 import { diffSchemas, formatDiffReport } from "./schema-diff.ts";
 import type { CmdMapFile } from "./types.ts";
 
-const HELP_TEXT = `larkport-proto-extractor — Clean-room Protobuf & IM command extractor for LarkPort
+const HELP_TEXT = `larkport-proto-extractor —— LarkPort 独立实现的 Protobuf 与 IM 命令抽取工具
 
-Usage:
+用法：
   larkport-proto-extractor <command> [options]
 
-Commands:
-  extract   Scan local JS bundles or fetch public Feishu/Lark Web assets into .proto + cmd_map.json
-  compile   Compile .proto files into a binary FileDescriptorSet (descriptor.bin) and validate cmd_map.json
-  diff      Compare two cmd_map.json (and optional descriptor.bin) baselines for schema drift
-  generate  Compile clean-room baseline schemas into proto/generated/{cmd_map.json,descriptor.bin}
+命令：
+  extract   扫描本地 JS Bundle 或抓取公开飞书 / Lark Web 资源，生成 .proto 与 cmd_map.json
+  compile   将 .proto 文件编译为二进制 FileDescriptorSet（descriptor.bin）并校验 cmd_map.json
+  diff      对比两份 cmd_map.json（及可选的 descriptor.bin）以检测 Schema 变更
+  generate  编译基线 Schema 并生成 proto/generated/{cmd_map.json,descriptor.bin}
 
-Options (extract):
-  -i, --input <path>        Local JS file or directory of JS chunks to scan
-  -u, --url <url>           Live Web messenger URL to fetch
-  -r, --region <region>     Region shortcut when fetching live: feishu | lark (default: feishu)
-      --cookie <string>     Optional Cookie header (or LARKPORT_FEISHU_COOKIE env)
-  -o, --out <dir>           Output directory for extracted .proto files and cmd_map.json (default: ./extracted)
-      --package <name>      Default protobuf package name (default: larkport.im.v1)
-      --merge-baseline      Merge extracted commands onto the clean-room baseline registry
-      --max-chunks <n>      Max JS chunks to download in live mode (default: 40)
-      --json                Emit machine-readable JSON summary to stdout
+选项（extract）：
+  -i, --input <path>        待扫描的本地 JS 文件或分片目录
+  -u, --url <url>           待抓取的在线 Web 消息页 URL
+  -r, --region <region>     在线抓取的区域快捷选项：feishu | lark（默认：feishu）
+      --cookie <string>     可选 Cookie 请求头（默认读取环境变量 LARKPORT_FEISHU_COOKIE）
+  -o, --out <dir>           输出抽取后的 .proto 与 cmd_map.json 的目录（默认：./extracted）
+      --package <name>      默认 Protobuf 包名（默认：larkport.im.v1）
+      --merge-baseline      将抽取结果合并到基线命令注册表之上
+      --max-chunks <n>      在线抓取模式下最多下载的 JS 分片数（默认：40）
+      --json                向 stdout 输出机器可读的 JSON 摘要
 
-Options (compile):
-  -i, --input <path>        Input .proto file or directory
-      --proto-root <dir>    Root directory for computing relative FileDescriptorProto names
-  -o, --out <file>          Output FileDescriptorSet path (default: ../../proto/generated/descriptor.bin)
-      --cmd-map <file>      Optional cmd_map.json to validate against compiled message descriptors
-      --json                Emit machine-readable JSON summary to stdout
+选项（compile）：
+  -i, --input <path>        输入的 .proto 文件或目录
+      --proto-root <dir>    用于计算 FileDescriptorProto 相对路径名的根目录
+  -o, --out <file>          输出 FileDescriptorSet 的文件路径（默认：../../proto/generated/descriptor.bin）
+      --cmd-map <file>      可选：与编译产物消息描述符交叉校验的 cmd_map.json
+      --json                向 stdout 输出机器可读的 JSON 摘要
 
-Options (diff):
-      --base <file>         Baseline cmd_map.json
-      --next <file>         Candidate cmd_map.json
-      --base-desc <file>    Optional baseline descriptor.bin
-      --next-desc <file>    Optional candidate descriptor.bin
-      --fail-on-breaking    Exit with status 2 if breaking changes are detected
-      --json                Emit machine-readable JSON diff report to stdout
+选项（diff）：
+      --base <file>         基线 cmd_map.json
+      --next <file>         待比对的新版 cmd_map.json
+      --base-desc <file>    可选：基线 descriptor.bin
+      --next-desc <file>    可选：待比对的新版 descriptor.bin
+      --fail-on-breaking    检测到破坏性变更时以退出码 2 结束
+      --json                向 stdout 输出机器可读的 JSON 差异报告
 
-Options (generate):
-  -o, --out-dir <dir>       Target directory (default: ../../proto/generated)
-      --json                Emit machine-readable JSON summary to stdout
+选项（generate）：
+  -o, --out-dir <dir>       产物输出目录（默认：../../proto/generated）
+      --json                向 stdout 输出机器可读的 JSON 摘要
 `;
 
 async function runExtract(args: string[]): Promise<number> {
@@ -142,10 +142,10 @@ async function runExtract(args: string[]): Promise<number> {
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
   } else {
     process.stdout.write(
-      `Extracted ${report.filesScanned} JS file(s): ${protoFiles.length} .proto file(s), ${cmdMap.commands.length} command(s) -> ${outDir}\n`,
+      `已扫描 ${report.filesScanned} 个 JS 文件：生成 ${protoFiles.length} 个 .proto 文件、${cmdMap.commands.length} 条命令 -> ${outDir}\n`,
     );
     for (const w of summary.warnings) {
-      process.stderr.write(`warn: ${w}\n`);
+      process.stderr.write(`警告：${w}\n`);
     }
   }
   return 0;
@@ -170,7 +170,7 @@ async function runCompile(args: string[]): Promise<number> {
   }
 
   if (!values.input) {
-    process.stderr.write("error: compile requires --input <proto-file-or-dir>\n");
+    process.stderr.write("错误：compile 命令必须提供 --input <proto文件或目录>\n");
     return 2;
   }
 
@@ -203,13 +203,13 @@ async function runCompile(args: string[]): Promise<number> {
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
   } else {
     process.stdout.write(
-      `Compiled ${result.fileCount} .proto file(s) (${result.messageCount} messages, ${result.enumCount} enums, ${result.descriptorBytes.byteLength} bytes) -> ${outPath}\n`,
+      `已编译 ${result.fileCount} 个 .proto 文件（${result.messageCount} 个消息，${result.enumCount} 个枚举，${result.descriptorBytes.byteLength} 字节）-> ${outPath}\n`,
     );
     if (result.validatedCommands > 0) {
-      process.stdout.write(`Validated ${result.validatedCommands} command mappings in cmd_map.json\n`);
+      process.stdout.write(`已校验 cmd_map.json 中的 ${result.validatedCommands} 条命令映射\n`);
     }
     for (const w of result.warnings) {
-      process.stderr.write(`warn: ${w}\n`);
+      process.stderr.write(`警告：${w}\n`);
     }
   }
   return 0;
@@ -235,7 +235,7 @@ async function runDiff(args: string[]): Promise<number> {
   }
 
   if (!values.base || !values.next) {
-    process.stderr.write("error: diff requires --base <cmd_map.json> and --next <cmd_map.json>\n");
+    process.stderr.write("错误：diff 命令必须提供 --base <cmd_map.json> 与 --next <cmd_map.json>\n");
     return 2;
   }
 
@@ -297,7 +297,7 @@ async function runGenerate(args: string[]): Promise<number> {
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
   } else {
     process.stdout.write(
-      `Generated baseline artifacts:\n  - ${result.cmdMapPath} (${result.cmdMap.commands.length} commands)\n  - ${result.descriptorPath} (${result.compileResult.descriptorBytes.byteLength} bytes, ${result.compileResult.messageCount} messages, ${result.compileResult.enumCount} enums)\n`,
+      `已生成基线产物：\n  - ${result.cmdMapPath}（${result.cmdMap.commands.length} 条命令）\n  - ${result.descriptorPath}（${result.compileResult.descriptorBytes.byteLength} 字节，${result.compileResult.messageCount} 个消息，${result.compileResult.enumCount} 个枚举）\n`,
     );
   }
   return 0;
@@ -320,12 +320,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     case "generate":
       return runGenerate(rest);
     default:
-      process.stderr.write(`error: unknown command "${command}"\n\n${HELP_TEXT}`);
+      process.stderr.write(`错误：未知命令 "${command}"\n\n${HELP_TEXT}`);
       return 2;
   }
 }
 
-// Run when invoked directly as CLI
+// 直接作为 CLI 执行时启动入口
 const isDirectExecution =
   process.argv[1] !== undefined &&
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
@@ -336,7 +336,7 @@ if (isDirectExecution) {
       process.exitCode = code;
     })
     .catch((err) => {
-      process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.stderr.write(`错误：${err instanceof Error ? err.message : String(err)}\n`);
       process.exitCode = 1;
     });
 }

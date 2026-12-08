@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# ---- Stage 1: Pure-Rust build (uses protox, no system protoc required) ----
+# ---- 阶段 1：纯 Rust 构建（基于 protox，无需安装系统 protoc） ----
 FROM rust:1-bookworm AS builder
 
 WORKDIR /app
@@ -12,7 +12,7 @@ COPY proto ./proto
 RUN cargo build --release --bin larkport \
     && strip /app/target/release/larkport
 
-# ---- Stage 2: Minimal non-root runtime ----
+# ---- 阶段 2：最小化非 root 运行时 ----
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \

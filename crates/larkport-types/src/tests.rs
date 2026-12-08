@@ -205,7 +205,7 @@ fn event_envelope_matches_architecture_v1_fixture() {
     assert_eq!(env.msg_id(), Some("7446123456789012345"));
 
     let EventData::MessageReceived(msg) = &env.data else {
-        panic!("expected MessageReceived variant");
+        panic!("预期为 MessageReceived 变体");
     };
     assert_eq!(msg.position, Some(819));
     assert_eq!(msg.msg_type, MessageType::Post);
@@ -216,7 +216,7 @@ fn event_envelope_matches_architecture_v1_fixture() {
     assert_eq!(msg.content.attachments[0].kind, AttachmentKind::Image);
     assert_eq!(msg.content.attachments[1].size, Some(48120));
 
-    // Roundtrip serialization must preserve top-level event_type and data fields.
+    // 往返序列化必须保留顶层 event_type 与 data 字段。
     let reserialized = serde_json::to_value(&env).unwrap();
     assert_eq!(reserialized["event_type"], "message.received");
     assert_eq!(reserialized["data"]["msg_id"], "7446123456789012345");
@@ -382,11 +382,11 @@ send_jitter_ms = [100, 400]
     assert_eq!(cfg.feishu.send_jitter_ms, [100, 400]);
     assert!(!format!("{cfg:?}").contains("lp_from_file"));
 
-    // Falls back to server.auth_token when env is absent.
+    // 未设置环境变量时回退至 server.auth_token。
     let token_from_file = cfg.resolve_auth_token_with(|_| None).unwrap();
     assert_eq!(token_from_file, "lp_from_file");
 
-    // Env var takes precedence over config file token.
+    // 环境变量优先级高于配置文件令牌。
     let token_from_env = cfg
         .resolve_auth_token_with(|name| {
             (name == "LARKPORT_TOKEN").then(|| "lp_from_env".to_owned())
@@ -394,12 +394,12 @@ send_jitter_ms = [100, 400]
         .unwrap();
     assert_eq!(token_from_env, "lp_from_env");
 
-    // Missing both env and file token is rejected.
+    // 环境变量与配置文件均缺失令牌时应拒绝。
     let empty_cfg = ServerConfig::default();
     let missing_err = empty_cfg.resolve_auth_token_with(|_| None).unwrap_err();
     assert_eq!(missing_err.code(), ErrorCode::InvalidArgument);
 
-    // Master key validation (valid 32-byte hex vs bad hex vs wrong length).
+    // 主密钥校验（合法 32 字节十六进制、非法字符与错误长度）。
     assert_eq!(cfg.resolve_master_key_with(|_| None).unwrap(), None);
     let valid_hex = "0123456789abcdef".repeat(4);
     let key = cfg
@@ -416,14 +416,14 @@ send_jitter_ms = [100, 400]
         .unwrap_err();
     assert_eq!(short_err.code(), ErrorCode::InvalidArgument);
 
-    // Invalid jitter bounds fail validation.
+    // 非法抖动区间应触发校验失败。
     let bad_jitter = r#"
 [feishu]
 send_jitter_ms = [500, 100]
 "#;
     assert!(ServerConfig::from_toml_str(bad_jitter).is_err());
 
-    // Roundtrip reading from disk.
+    // 磁盘读写往返验证。
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("server.toml");
     std::fs::write(&cfg_path, toml_str).unwrap();
@@ -451,7 +451,7 @@ default_account = "sandbox"
     let cfg = CliConfig::from_toml_str(toml_str).unwrap();
     assert!(!format!("{cfg:?}").contains("lp_prod_secret"));
 
-    // 1. Default profile with trailing slash stripped.
+    // 1. 默认 profile 且自动去除 URL 末尾斜杠。
     let resolved = cfg.resolve_with(&CliOverrides::default(), |_| None).unwrap();
     assert_eq!(resolved.profile_name.as_deref(), Some("prod"));
     assert_eq!(resolved.url, "https://lark.example.com");
@@ -459,7 +459,7 @@ default_account = "sandbox"
     assert_eq!(resolved.account.as_deref(), Some("work"));
     assert_eq!(resolved.timeout_sec, 45);
 
-    // 2. Env vars override default profile.
+    // 2. 环境变量覆盖默认 profile。
     let env_map = HashMap::from([
         (ENV_LARKPORT_PROFILE, "dev"),
         (ENV_LARKPORT_TOKEN, "lp_env_token"),
@@ -476,7 +476,7 @@ default_account = "sandbox"
     assert_eq!(resolved_env.account.as_deref(), Some("env_acc"));
     assert_eq!(resolved_env.timeout_sec, 30);
 
-    // 3. Explicit CLI flags override env vars and config.
+    // 3. 显式 CLI 参数优先级高于环境变量与配置文件。
     let resolved_flags = cfg
         .resolve_with(
             &CliOverrides {
@@ -494,7 +494,7 @@ default_account = "sandbox"
     assert_eq!(resolved_flags.account.as_deref(), Some("flag_acc"));
     assert_eq!(resolved_flags.timeout_sec, 10);
 
-    // 4. Unknown explicit profile errors cleanly.
+    // 4. 指定不存在的 profile 应清晰报错。
     let bad_profile = cfg
         .resolve_with(
             &CliOverrides {
@@ -506,13 +506,13 @@ default_account = "sandbox"
         .unwrap_err();
     assert_eq!(bad_profile.code(), ErrorCode::InvalidArgument);
 
-    // 5. Serialize back to TOML and parse again.
+    // 5. 重新序列化为 TOML 并反序列化校验。
     let serialized = cfg.to_toml_string().unwrap();
     let reparsed = CliConfig::from_toml_str(&serialized).unwrap();
     assert_eq!(reparsed, cfg);
 }
 
-// Verify all async service traits work cleanly behind `Arc<dyn ...>`.
+// 验证所有异步服务 trait 均可正常用于 `Arc<dyn ...>` 动态分发。
 struct MockDriver;
 struct MockClient;
 struct MockFactory;

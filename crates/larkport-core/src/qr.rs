@@ -17,7 +17,7 @@ use crate::credentials::validate_account_id;
 const MAX_LONG_POLL_SEC: u64 = 60;
 const FINISHED_SESSION_RETENTION: Duration = Duration::from_secs(600);
 
-/// Callback bridge invoked by [`QrSessionManager`] once upstream confirms a QR login.
+/// 上游确认扫码登录后，由 [`QrSessionManager`] 调用的账号激活回调桥接。
 #[async_trait]
 pub(crate) trait AccountActivator: Send + Sync {
     async fn activate_credentials(
@@ -44,7 +44,7 @@ struct QrSessionEntry {
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
-/// Manages active remote QR login sessions, background polling, and long-poll waiters.
+/// 管理活跃的远程扫码登录会话、后台轮询任务及长轮询等待方。
 pub(crate) struct QrSessionManager {
     driver: Arc<dyn QrLoginDriver>,
     poll_interval: Duration,
@@ -75,7 +75,7 @@ impl QrSessionManager {
             expires_in: handle.expires_in,
         };
 
-        // Cancel any previous non-terminal session for the same account alias.
+        // 取消同一账号别名下尚未结束的历史扫码会话。
         self.cancel_account_sessions(account_id);
 
         let initial_snapshot = QrSessionSnapshot {
@@ -108,7 +108,7 @@ impl QrSessionManager {
             task: tokio::sync::Mutex::new(Some(task)),
         });
 
-        let mut guard = self.sessions.lock().expect("qr sessions mutex poisoned");
+        let mut guard = self.sessions.lock().expect("扫码会话互斥锁已损坏");
         prune_old_sessions(&mut guard);
         guard.insert(handle.session_id, entry);
 
@@ -122,7 +122,7 @@ impl QrSessionManager {
         wait_sec: Option<u64>,
     ) -> Result<QrLoginPollResponse> {
         let entry = {
-            let guard = self.sessions.lock().expect("qr sessions mutex poisoned");
+            let guard = self.sessions.lock().expect("扫码会话互斥锁已损坏");
             guard
                 .get(session_id)
                 .filter(|e| e.account_id == account_id)
@@ -130,11 +130,11 @@ impl QrSessionManager {
         }
         .ok_or_else(|| {
             LarkPortError::NotFound(format!(
-                "QR login session '{session_id}' not found for account '{account_id}'"
+                "未找到账号 '{account_id}' 的扫码登录会话 '{session_id}'"
             ))
         })?;
 
-        // Wake the background poller immediately on first poll.
+        // 首次轮询时立即唤醒后台轮询器。
         entry.poll_now.notify_one();
 
         let mut rx = entry.state_rx.clone();
@@ -176,7 +176,7 @@ impl QrSessionManager {
     }
 
     pub(crate) fn cancel_account_sessions(&self, account_id: &str) {
-        let guard = self.sessions.lock().expect("qr sessions mutex poisoned");
+        let guard = self.sessions.lock().expect("扫码会话互斥锁已损坏");
         for entry in guard.values() {
             if entry.account_id == account_id {
                 let _ = entry.cancel_tx.send(true);
@@ -186,7 +186,7 @@ impl QrSessionManager {
 
     pub(crate) async fn shutdown_all(&self) {
         let entries: Vec<Arc<QrSessionEntry>> = {
-            let mut guard = self.sessions.lock().expect("qr sessions mutex poisoned");
+            let mut guard = self.sessions.lock().expect("扫码会话互斥锁已损坏");
             guard.drain().map(|(_, v)| v).collect()
         };
         for entry in entries {
@@ -212,14 +212,14 @@ async fn run_qr_poller(
 ) {
     let deadline = Instant::now() + Duration::from_secs(handle.expires_in.max(1));
 
-    // Wait briefly until first poll_qr_login call or one poll_interval elapses.
+    // 短暂等待，直至收到首次 poll_qr_login 调用或经过一个 poll_interval。
     let first_wait = poll_interval.min(deadline.saturating_duration_since(Instant::now()));
     tokio::select! {
         _ = poll_now.notified() => {}
         _ = tokio::time::sleep(first_wait) => {}
         _ = cancel_rx.changed() => {
             if *cancel_rx.borrow() {
-                set_terminal(&state_tx, QrLoginStatus::Canceled, None, Some("canceled".to_owned()), None);
+                set_terminal(&state_tx, QrLoginStatus::Canceled, None, Some("已取消".to_owned()), None);
                 return;
             }
         }
@@ -231,7 +231,7 @@ async fn run_qr_poller(
                 &state_tx,
                 QrLoginStatus::Canceled,
                 None,
-                Some("canceled".to_owned()),
+                Some("已取消".to_owned()),
                 None,
             );
             return;
@@ -241,7 +241,7 @@ async fn run_qr_poller(
                 &state_tx,
                 QrLoginStatus::Expired,
                 None,
-                Some("QR login session expired".to_owned()),
+                Some("扫码登录会话已过期".to_owned()),
                 None,
             );
             return;
@@ -287,7 +287,7 @@ async fn run_qr_poller(
                         account_id = %account_id,
                         session_id = %handle.session_id,
                         error = %err,
-                        "transient QR poll error; retrying"
+                        "扫码轮询出现临时错误，稍后重试"
                     );
                 } else {
                     let code = err.code();
@@ -310,7 +310,7 @@ async fn run_qr_poller(
                 &state_tx,
                 QrLoginStatus::Expired,
                 None,
-                Some("QR login session expired".to_owned()),
+                Some("扫码登录会话已过期".to_owned()),
                 None,
             );
             return;
@@ -321,7 +321,7 @@ async fn run_qr_poller(
             _ = tokio::time::sleep(sleep_dur) => {}
             _ = cancel_rx.changed() => {
                 if *cancel_rx.borrow() {
-                    set_terminal(&state_tx, QrLoginStatus::Canceled, None, Some("canceled".to_owned()), None);
+                    set_terminal(&state_tx, QrLoginStatus::Canceled, None, Some("已取消".to_owned()), None);
                     return;
                 }
             }

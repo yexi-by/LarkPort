@@ -10,14 +10,14 @@ const fn default_true() -> bool {
     true
 }
 
-/// Response body for `GET /api/v1/health`.
+/// `GET /api/v1/health` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub ok: bool,
     pub version: String,
 }
 
-/// Response body for `GET /api/v1/status`.
+/// `GET /api/v1/status` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResponse {
     pub version: String,
@@ -26,20 +26,20 @@ pub struct StatusResponse {
     pub accounts: Vec<AccountSummary>,
 }
 
-/// Response body for `GET /api/v1/accounts`.
+/// `GET /api/v1/accounts` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountsResponse {
     pub accounts: Vec<AccountSummary>,
 }
 
-/// Query parameters for `DELETE /api/v1/accounts/{account_id}`.
+/// `DELETE /api/v1/accounts/{account_id}` 查询参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteAccountQuery {
     #[serde(default)]
     pub purge_data: bool,
 }
 
-/// Generic acknowledgement response for action endpoints.
+/// 操作类接口的通用确认响应。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OkResponse {
     pub ok: bool,
@@ -52,7 +52,7 @@ impl OkResponse {
     }
 }
 
-/// Query parameters for `GET /api/v1/events/stream`.
+/// `GET /api/v1/events/stream` 查询参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventStreamQuery {
     #[serde(default)]
@@ -76,7 +76,7 @@ impl Default for EventStreamQuery {
     }
 }
 
-/// Output format for `GET /api/v1/events/replay`.
+/// `GET /api/v1/events/replay` 输出格式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplayFormat {
@@ -85,7 +85,7 @@ pub enum ReplayFormat {
     Ndjson,
 }
 
-/// Query parameters for `GET /api/v1/events/replay`.
+/// `GET /api/v1/events/replay` 查询参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventReplayQuery {
     #[serde(default)]
@@ -104,14 +104,14 @@ pub struct EventReplayQuery {
     pub format: Option<ReplayFormat>,
 }
 
-/// JSON response body for `GET /api/v1/events/replay?format=json`.
+/// `GET /api/v1/events/replay?format=json` JSON 响应体。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventReplayResponse {
     pub events: Vec<EventEnvelope>,
     pub latest_seq_id: u64,
 }
 
-/// Query parameters for `GET /api/v1/chats`.
+/// `GET /api/v1/chats` 查询参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatListQuery {
     #[serde(default)]
@@ -124,33 +124,33 @@ pub struct ChatListQuery {
     pub refresh: bool,
 }
 
-/// Response body for `GET /api/v1/chats`.
+/// `GET /api/v1/chats` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatListResponse {
     pub chats: Vec<ChatDetail>,
 }
 
-/// Query parameters for `GET /api/v1/chats/{chat_id}` and `GET /api/v1/messages/{msg_id}`.
+/// `GET /api/v1/chats/{chat_id}` 与 `GET /api/v1/messages/{msg_id}` 的账号范围查询参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountScopeQuery {
     #[serde(default)]
     pub account: Option<String>,
 }
 
-/// Source selection policy for chat history retrieval.
+/// 历史消息拉取的数据源选择策略。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistorySource {
-    /// Prefer local SQLite cache, automatically backfilling from upstream when insufficient.
+    /// 优先查询本地 SQLite 缓存，不足时自动从上游回补。
     #[default]
     Auto,
-    /// Query local SQLite archive only.
+    /// 仅查询本地 SQLite 归档记录。
     Local,
-    /// Always pull fresh messages from upstream Feishu / Lark gateway.
+    /// 始终直接从飞书 / Lark 上游网关拉取最新消息。
     Remote,
 }
 
-/// Query parameters for `GET /api/v1/chats/{chat_id}/messages`.
+/// `GET /api/v1/chats/{chat_id}/messages` 查询参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryQuery {
     #[serde(default)]
@@ -163,7 +163,7 @@ pub struct HistoryQuery {
     pub source: HistorySource,
 }
 
-/// Response body for `GET /api/v1/chats/{chat_id}/messages`.
+/// `GET /api/v1/chats/{chat_id}/messages` 响应体。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryResponse {
     pub chat_id: String,
@@ -171,7 +171,7 @@ pub struct HistoryResponse {
     pub has_more: bool,
 }
 
-/// Search scope for `GET /api/v1/search`.
+/// `GET /api/v1/search` 搜索范围。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchScope {
@@ -182,7 +182,7 @@ pub enum SearchScope {
     Messages,
 }
 
-/// Query parameters for `GET /api/v1/search`.
+/// `GET /api/v1/search` 查询参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]
@@ -194,7 +194,7 @@ pub struct SearchQuery {
     pub limit: Option<usize>,
 }
 
-/// Single user/bot hit returned by `GET /api/v1/search`.
+/// `GET /api/v1/search` 返回的单条用户/机器人命中结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchUserHit {
     pub user_id: String,
@@ -202,7 +202,7 @@ pub struct SearchUserHit {
     pub chatter_type: ChatterType,
 }
 
-/// Response body for `GET /api/v1/search`.
+/// `GET /api/v1/search` 响应体。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchResponse {
     #[serde(default)]
@@ -213,28 +213,28 @@ pub struct SearchResponse {
     pub messages: Vec<NormalizedMessage>,
 }
 
-/// Request body for `POST /api/v1/chats/p2p`.
+/// `POST /api/v1/chats/p2p` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateP2pRequest {
     pub account_id: String,
     pub user_id: String,
 }
 
-/// Response body for `POST /api/v1/chats/p2p`.
+/// `POST /api/v1/chats/p2p` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateP2pResponse {
     pub chat_id: String,
     pub chat: ChatDetail,
 }
 
-/// Explicit `@` mention entry in an outbound message.
+/// 出站消息中显式指定的 `@` 提及项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMention {
     pub user_id: String,
     pub name: String,
 }
 
-/// Outbound message content tagged by `kind`.
+/// 以 `kind` 作为类型标签的出站消息内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SendContent {
@@ -263,24 +263,24 @@ pub enum SendContent {
     },
 }
 
-/// Reply anchor strategy when replying to an existing message.
+/// 回复已有消息时的锚定策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplyMode {
-    /// Reply inside a topic/thread (server adapts normal vs topic groups).
+    /// 在话题/线程内回复（服务端自动适配普通群与话题群）。
     Thread,
-    /// Quote-reply in the main chat timeline.
+    /// 在主会话时间线中引用回复。
     Quote,
 }
 
-/// Reply target specification in [`SendMessageRequest`].
+/// [`SendMessageRequest`] 中的回复目标配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyTarget {
     pub mode: ReplyMode,
     pub target_msg_id: String,
 }
 
-/// Request body for `POST /api/v1/messages/send`.
+/// `POST /api/v1/messages/send` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMessageRequest {
     pub account_id: String,
@@ -290,7 +290,7 @@ pub struct SendMessageRequest {
     pub reply: Option<ReplyTarget>,
 }
 
-/// Response body for `POST /api/v1/messages/send`.
+/// `POST /api/v1/messages/send` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMessageResponse {
     pub msg_id: String,
@@ -298,26 +298,26 @@ pub struct SendMessageResponse {
     pub sent_at: DateTime<Utc>,
 }
 
-/// Request body for `POST /api/v1/messages/{msg_id}/recall`.
+/// `POST /api/v1/messages/{msg_id}/recall` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecallRequest {
     pub account_id: String,
 }
 
-/// Request body for `POST /api/v1/messages/{msg_id}/reactions`.
+/// `POST /api/v1/messages/{msg_id}/reactions` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReactionRequest {
     pub account_id: String,
     pub reaction: String,
 }
 
-/// Query parameters for `DELETE /api/v1/messages/{msg_id}/reactions/{reaction}`.
+/// `DELETE /api/v1/messages/{msg_id}/reactions/{reaction}` 查询参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteReactionQuery {
     pub account_id: String,
 }
 
-/// Request body for `POST /api/v1/messages/forward`.
+/// `POST /api/v1/messages/forward` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardRequest {
     pub account_id: String,
@@ -327,14 +327,14 @@ pub struct ForwardRequest {
     pub merge: bool,
 }
 
-/// Response body for `POST /api/v1/messages/forward`.
+/// `POST /api/v1/messages/forward` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardResponse {
     pub msg_ids: Vec<String>,
     pub sent_at: DateTime<Utc>,
 }
 
-/// Request body for `POST /api/v1/chats/{chat_id}/read`.
+/// `POST /api/v1/chats/{chat_id}/read` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkReadRequest {
     pub account_id: String,
@@ -344,7 +344,7 @@ pub struct MarkReadRequest {
     pub msg_ids: Vec<String>,
 }
 
-/// Media upload category for `POST /api/v1/media/upload`.
+/// `POST /api/v1/media/upload` 的媒体上传类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaUploadKind {
@@ -352,7 +352,7 @@ pub enum MediaUploadKind {
     File,
 }
 
-/// Response body for `POST /api/v1/media/upload`.
+/// `POST /api/v1/media/upload` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaUploadResponse {
     pub media_key: String,
@@ -361,7 +361,7 @@ pub struct MediaUploadResponse {
     pub mime: String,
 }
 
-/// Query parameters for `GET /api/v1/media/download`.
+/// `GET /api/v1/media/download` 查询参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaDownloadQuery {
     pub account_id: String,
@@ -370,7 +370,7 @@ pub struct MediaDownloadQuery {
     pub media_key: String,
 }
 
-/// Downloaded media bytes and metadata returned by storage/upstream clients.
+/// 存储层或上游客户端返回的已下载媒体字节与元数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaDownloadData {
     pub bytes: Bytes,
@@ -379,7 +379,7 @@ pub struct MediaDownloadData {
     pub size: u64,
 }
 
-/// Request body for `POST /api/v1/raw/rpc`.
+/// `POST /api/v1/raw/rpc` 请求体。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawRpcRequest {
     pub account_id: String,
@@ -388,7 +388,7 @@ pub struct RawRpcRequest {
     pub payload: serde_json::Value,
 }
 
-/// Response body for `POST /api/v1/raw/rpc`.
+/// `POST /api/v1/raw/rpc` 响应体。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawRpcResponse {
     pub command: String,

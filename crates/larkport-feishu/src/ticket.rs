@@ -2,21 +2,20 @@ use larkport_types::{LarkPortError, Result};
 use reqwest::StatusCode;
 use reqwest::header::{COOKIE, LOCATION, ORIGIN, REFERER};
 
-/// Ticket returned by the Feishu / Lark `frontier_ticket` probe endpoint.
+/// 飞书 / Lark `frontier_ticket` 探活端点返回的连接票据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontierTicket {
     pub ticket: String,
     pub device_id: Option<String>,
 }
 
-/// Probes the `frontier_ticket` endpoint to verify session health and acquire a short-lived
-/// Frontier WebSocket connection ticket.
+/// 探测 `frontier_ticket` 端点以校验会话有效性，并获取短时有效的 Frontier WebSocket 连接票据。
 ///
-/// Strictly separates:
-/// - **Transient network / 5xx / timeout errors** -> [`LarkPortError::Upstream`] (`retryable = true`)
-/// - **Rate limiting (429)** -> [`LarkPortError::RateLimited`]
-/// - **Real session logout / invalid cookie (401, 403, login redirect, auth error code)** ->
-///   [`LarkPortError::AccountAuthExpired`] (`retryable = false`)
+/// 严格区分以下三类异常：
+/// - **瞬时网络 / 5xx / 超时错误** -> [`LarkPortError::Upstream`]（`retryable = true`）
+/// - **触发限流（HTTP 429）** -> [`LarkPortError::RateLimited`]
+/// - **真实登出或 Cookie 失效（401、403、跳转登录页、鉴权错误码）** ->
+///   [`LarkPortError::AccountAuthExpired`]（`retryable = false`）
 pub async fn fetch_frontier_ticket(
     client: &reqwest::Client,
     ticket_url: &str,
@@ -32,13 +31,13 @@ pub async fn fetch_frontier_ticket(
         .send()
         .await
         .map_err(|err| LarkPortError::Upstream {
-            message: format!("frontier_ticket network request failed: {err}"),
+            message: format!("frontier_ticket 网络请求失败：{err}"),
             retryable: true,
         })?;
 
     let status = resp.status();
 
-    // Redirect to login page clearly signals session expiration.
+    // 重定向至登录页明确表示当前会话已过期。
     if status.is_redirection() {
         let location = resp
             .headers()
@@ -48,11 +47,11 @@ pub async fn fetch_frontier_ticket(
         if looks_like_login_redirect(location) {
             return Err(LarkPortError::AccountAuthExpired {
                 account_id: account_id.to_owned(),
-                reason: format!("frontier_ticket redirected to login ({location})"),
+                reason: format!("frontier_ticket 重定向至登录页（{location}）"),
             });
         }
         return Err(LarkPortError::Upstream {
-            message: format!("frontier_ticket unexpected redirect {status} -> {location}"),
+            message: format!("frontier_ticket 返回非预期重定向 {status} -> {location}"),
             retryable: true,
         });
     }
@@ -60,58 +59,58 @@ pub async fn fetch_frontier_ticket(
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         return Err(LarkPortError::AccountAuthExpired {
             account_id: account_id.to_owned(),
-            reason: format!("frontier_ticket rejected session with HTTP {status}"),
+            reason: format!("frontier_ticket 拒绝当前会话（HTTP {status}）"),
         });
     }
 
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Err(LarkPortError::RateLimited {
-            message: "frontier_ticket rate limited (HTTP 429)".to_owned(),
+            message: "frontier_ticket 触发限流（HTTP 429）".to_owned(),
             retry_after_ms: Some(5_000),
         });
     }
 
     if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
         return Err(LarkPortError::Upstream {
-            message: format!("frontier_ticket transient upstream HTTP {status}"),
+            message: format!("frontier_ticket 遇到临时上游异常（HTTP {status}）"),
             retryable: true,
         });
     }
 
     let body_text = resp.text().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("failed to read frontier_ticket response body: {err}"),
+        message: format!("读取 frontier_ticket 响应体失败：{err}"),
         retryable: true,
     })?;
 
     if !status.is_success() {
         return Err(LarkPortError::Upstream {
-            message: format!("frontier_ticket returned unexpected HTTP {status}: {body_text}"),
+            message: format!("frontier_ticket 返回非预期状态 HTTP {status}：{body_text}"),
             retryable: true,
         });
     }
 
-    // HTML login interstitial returned with HTTP 200 -> session expired.
+    // HTTP 200 下返回 HTML 登录过渡页同样表示会话已过期。
     if body_text.trim_start().starts_with('<') {
         let lower = body_text.to_ascii_lowercase();
         if lower.contains("qrlogin") || lower.contains("login") || lower.contains("passport") {
             return Err(LarkPortError::AccountAuthExpired {
                 account_id: account_id.to_owned(),
-                reason: "frontier_ticket returned login HTML page".to_owned(),
+                reason: "frontier_ticket 返回了登录 HTML 页面".to_owned(),
             });
         }
         return Err(LarkPortError::Upstream {
-            message: "frontier_ticket returned unexpected HTML response".to_owned(),
+            message: "frontier_ticket 返回了非预期 HTML 响应".to_owned(),
             retryable: true,
         });
     }
 
     let json: serde_json::Value =
         serde_json::from_str(&body_text).map_err(|err| LarkPortError::Upstream {
-            message: format!("frontier_ticket returned invalid JSON: {err}"),
+            message: format!("frontier_ticket 返回的 JSON 格式无效：{err}"),
             retryable: true,
         })?;
 
-    // Inspect explicit JSON error code / message before extracting ticket.
+    // 提取 ticket 前先检查显式 JSON 错误码与错误消息。
     let code = json
         .get("code")
         .or_else(|| json.get("status"))
@@ -129,9 +128,9 @@ pub async fn fetch_frontier_ticket(
         return Err(LarkPortError::AccountAuthExpired {
             account_id: account_id.to_owned(),
             reason: if msg.is_empty() {
-                format!("frontier_ticket auth error code {code}")
+                format!("frontier_ticket 返回鉴权错误码 {code}")
             } else {
-                format!("frontier_ticket auth error (code={code}): {msg}")
+                format!("frontier_ticket 鉴权错误（code={code}）：{msg}")
             },
         });
     }
@@ -158,11 +157,11 @@ pub async fn fetch_frontier_ticket(
             if looks_like_auth_expired_message(msg) || looks_like_auth_expired_message(&body_text) {
                 return Err(LarkPortError::AccountAuthExpired {
                     account_id: account_id.to_owned(),
-                    reason: format!("frontier_ticket omitted ticket due to auth failure: {msg}"),
+                    reason: format!("frontier_ticket 因鉴权失败未返回 ticket：{msg}"),
                 });
             }
             Err(LarkPortError::Upstream {
-                message: format!("frontier_ticket response missing ticket field (code={code})"),
+                message: format!("frontier_ticket 响应缺少 ticket 字段（code={code}）"),
                 retryable: true,
             })
         }

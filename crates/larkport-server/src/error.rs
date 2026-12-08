@@ -9,10 +9,10 @@ use axum::response::{IntoResponse, Response};
 use larkport_types::{ApiErrorResponse, ErrorCode, LarkPortError};
 use serde::de::DeserializeOwned;
 
-/// Convenience result alias for HTTP handlers.
+/// HTTP 处理函数的通用结果类型别名。
 pub type ApiResult<T> = std::result::Result<T, AppError>;
 
-/// HTTP error wrapper converting [`LarkPortError`] into a structured [`ApiErrorResponse`].
+/// 将 [`LarkPortError`] 转换为结构化 [`ApiErrorResponse`] 的 HTTP 错误封装。
 #[derive(Debug)]
 pub struct AppError {
     status_override: Option<StatusCode>,
@@ -64,14 +64,14 @@ impl IntoResponse for AppError {
                 code = ?body.error.code,
                 status = status.as_u16(),
                 error = %self.inner,
-                "request failed with server error"
+                "请求处理失败（服务端错误）"
             );
         } else {
             tracing::debug!(
                 code = ?body.error.code,
                 status = status.as_u16(),
                 error = %self.inner,
-                "request failed with client error"
+                "请求处理失败（客户端错误）"
             );
         }
 
@@ -99,7 +99,7 @@ impl IntoResponse for AppError {
     }
 }
 
-/// JSON body extractor that converts Axum rejections into structured [`ApiErrorResponse`] errors.
+/// JSON 请求体提取器，将 Axum 解析错误转换为结构化 [`ApiErrorResponse`]。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiJson<T>(pub T);
 
@@ -127,7 +127,7 @@ fn map_json_rejection(rejection: JsonRejection) -> AppError {
     }
 }
 
-/// Query string extractor returning structured [`ApiErrorResponse`] errors on rejection.
+/// 查询参数提取器，解析失败时返回结构化 [`ApiErrorResponse`]。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiQuery<T>(pub T);
 
@@ -150,7 +150,7 @@ fn map_query_rejection(rejection: QueryRejection) -> AppError {
     AppError::new(LarkPortError::InvalidArgument(rejection.body_text()))
 }
 
-/// Path parameter extractor returning structured [`ApiErrorResponse`] errors on rejection.
+/// 路径参数提取器，解析失败时返回结构化 [`ApiErrorResponse`]。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiPath<T>(pub T);
 
@@ -173,14 +173,14 @@ fn map_path_rejection(rejection: PathRejection) -> AppError {
     AppError::new(LarkPortError::InvalidArgument(rejection.body_text()))
 }
 
-/// Maps a multipart rejection into a structured [`AppError`].
+/// 将 multipart 解析失败映射为结构化 [`AppError`]。
 #[must_use]
 pub fn map_multipart_rejection(rejection: MultipartRejection) -> AppError {
     AppError::new(LarkPortError::InvalidArgument(rejection.body_text()))
 }
 
-/// Fallback handler for unmatched routes returning a structured `404 NOT_FOUND` JSON body.
+/// 未匹配路由的兜底处理函数，返回结构化 `404 NOT_FOUND` JSON 响应。
 pub async fn not_found_handler() -> Response {
-    let body = ApiErrorResponse::new(ErrorCode::NotFound, "endpoint not found", false, None);
+    let body = ApiErrorResponse::new(ErrorCode::NotFound, "请求的接口不存在", false, None);
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }

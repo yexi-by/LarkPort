@@ -1,4 +1,4 @@
-// Clean-room baseline core IM domain schemas for LarkPort dynamic reflection.
+// LarkPort 动态反射所用的基线核心 IM 领域模型定义。
 syntax = "proto3";
 
 package larkport.im.v1;

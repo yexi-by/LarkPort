@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Shared domain models, EventEnvelope v1, API v1 DTOs, config, and service traits for LarkPort"
+description = "LarkPort 共享领域模型、EventEnvelope v1、API v1 DTO、配置与服务 trait 定义"
 
 [dependencies]
 async-trait.workspace = true

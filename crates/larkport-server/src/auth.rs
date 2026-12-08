@@ -8,12 +8,12 @@ use larkport_types::LarkPortError;
 use crate::AppState;
 use crate::error::AppError;
 
-/// Query parameter keys that are strictly forbidden so Bearer secrets never leak via URLs/proxy logs.
+/// 严禁在 URL 查询参数中出现的令牌键名，防止 Bearer 密钥通过 URL 或代理日志泄漏。
 const FORBIDDEN_TOKEN_QUERY_KEYS: &[&str] = &["token", "auth_token", "access_token", "api_key"];
 
-/// Compares two byte slices in constant time with respect to their contents.
+/// 以恒定时间比较两个字节切片的内容。
 ///
-/// Prevents early-exit timing leaks when verifying the single Bearer API secret.
+/// 校验单一 Bearer API 密钥时防止因提前返回而产生时序侧信道泄漏。
 #[must_use]
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = a.len() ^ b.len();
@@ -26,7 +26,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-/// Returns `true` if the URI query string contains a forbidden secret/token parameter.
+/// 若 URI 查询字符串中包含禁止传递的密钥或令牌参数，则返回 `true`。
 #[must_use]
 pub(crate) fn has_forbidden_query_token(query: Option<&str>) -> bool {
     let Some(query) = query else {
@@ -41,7 +41,7 @@ pub(crate) fn has_forbidden_query_token(query: Option<&str>) -> bool {
     })
 }
 
-/// Single-key Bearer authentication middleware protecting every route except `GET /api/v1/health`.
+/// 单密钥 Bearer 鉴权中间件，保护除 `GET /api/v1/health` 外的全部路由。
 pub(crate) async fn require_bearer_auth(
     State(state): State<AppState>,
     request: Request,
@@ -53,7 +53,7 @@ pub(crate) async fn require_bearer_auth(
 
     if has_forbidden_query_token(request.uri().query()) {
         return AppError::new(LarkPortError::Unauthorized(
-            "query parameter tokens are forbidden; pass Authorization: Bearer <token>".to_owned(),
+            "禁止通过 URL 查询参数传递令牌，请使用 Authorization: Bearer <token> 请求头".to_owned(),
         ))
         .into_response();
     }
@@ -61,42 +61,42 @@ pub(crate) async fn require_bearer_auth(
     let expected = state.auth_token.as_bytes();
     if expected.is_empty() {
         return AppError::new(LarkPortError::Unauthorized(
-            "server auth token is not configured".to_owned(),
+            "服务端未配置鉴权令牌".to_owned(),
         ))
         .into_response();
     }
 
     let Some(raw_header) = request.headers().get(AUTHORIZATION) else {
         return AppError::new(LarkPortError::Unauthorized(
-            "missing Authorization header".to_owned(),
+            "缺少 Authorization 请求头".to_owned(),
         ))
         .into_response();
     };
 
     let Ok(header_str) = raw_header.to_str() else {
         return AppError::new(LarkPortError::Unauthorized(
-            "invalid Authorization header encoding".to_owned(),
+            "Authorization 请求头编码无效".to_owned(),
         ))
         .into_response();
     };
 
     let Some((scheme, provided_token)) = header_str.split_once(' ') else {
         return AppError::new(LarkPortError::Unauthorized(
-            "Authorization header must use 'Bearer <token>' scheme".to_owned(),
+            "Authorization 请求头格式无效，必须使用 'Bearer <token>'".to_owned(),
         ))
         .into_response();
     };
 
     if !scheme.eq_ignore_ascii_case("bearer") || provided_token.is_empty() {
         return AppError::new(LarkPortError::Unauthorized(
-            "Authorization header must use 'Bearer <token>' scheme".to_owned(),
+            "Authorization 请求头格式无效，必须使用 'Bearer <token>'".to_owned(),
         ))
         .into_response();
     }
 
     if !constant_time_eq(provided_token.as_bytes(), expected) {
         return AppError::new(LarkPortError::Unauthorized(
-            "invalid Bearer token".to_owned(),
+            "Bearer 令牌无效".to_owned(),
         ))
         .into_response();
     }

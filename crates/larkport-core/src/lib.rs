@@ -1,5 +1,5 @@
-//! Core multi-account orchestration, SQLite WAL persistence, backfill engine,
-//! loop-prevention fingerprints, media disk cache, and gap-free event broadcast bus.
+//! 核心多账号编排、SQLite WAL 持久化、消息补拉引擎、
+//! 防自环指纹、媒体磁盘缓存与无间隙事件广播总线。
 
 pub mod credentials;
 pub mod engine;

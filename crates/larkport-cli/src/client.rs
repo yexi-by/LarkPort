@@ -19,12 +19,12 @@ use uuid::Uuid;
 
 use crate::error::{CliError, CliResult};
 
-/// Header name for write operation idempotency keys.
+/// 写操作幂等键使用的请求头名称。
 pub const HEADER_IDEMPOTENCY_KEY: &str = "Idempotency-Key";
-/// Standard SSE resume header name.
+/// 标准 SSE 断点续传请求头名称。
 pub const HEADER_LAST_EVENT_ID: &str = "Last-Event-ID";
 
-/// Thin HTTP/SSE client communicating with `larkport serve` over API v1.
+/// 通过 API v1 与 `larkport serve` 通信的轻量 HTTP / SSE 客户端。
 #[derive(Debug, Clone)]
 pub struct LarkPortClient {
     base_url: Url,
@@ -35,18 +35,18 @@ pub struct LarkPortClient {
 }
 
 impl LarkPortClient {
-    /// Creates a new client targeting `base_url` with optional Bearer `token` and request timeout.
+    /// 创建一个指向 `base_url`、携带可选 Bearer `token` 与超时设置的客户端。
     pub fn new(base_url: &str, token: impl Into<String>, timeout_sec: u64) -> CliResult<Self> {
         let trimmed = base_url.trim();
         if trimmed.is_empty() {
-            return Err(CliError::invalid_arg("server URL must not be empty"));
+            return Err(CliError::invalid_arg("服务端 URL 不能为空"));
         }
         let parsed = Url::parse(trimmed).map_err(|err| {
-            CliError::invalid_arg(format!("invalid server URL '{trimmed}': {err}"))
+            CliError::invalid_arg(format!("无效的服务端 URL '{trimmed}'：{err}"))
         })?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(CliError::invalid_arg(format!(
-                "unsupported server URL scheme '{}' (expected http or https)",
+                "不支持的服务端 URL 协议 '{}'（仅支持 http 或 https）",
                 parsed.scheme()
             )));
         }
@@ -59,16 +59,16 @@ impl LarkPortClient {
             .timeout(timeout)
             .build()
             .map_err(|err| {
-                CliError::business("INTERNAL_ERROR", format!("failed to build HTTP client: {err}"), false)
+                CliError::business("INTERNAL_ERROR", format!("构建 HTTP 客户端失败：{err}"), false)
             })?;
 
-        // Streaming client intentionally omits a total request timeout so SSE streams and large
-        // downloads can run indefinitely while per-chunk stall watchdogs enforce liveness.
+        // 流式客户端不设置总请求超时，以便 SSE 长连接与大文件下载可持续运行；
+        // 连接存活性由分块读取阶段的心跳停滞看门狗负责保障。
         let stream_http = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .build()
             .map_err(|err| {
-                CliError::business("INTERNAL_ERROR", format!("failed to build SSE HTTP client: {err}"), false)
+                CliError::business("INTERNAL_ERROR", format!("构建 SSE HTTP 客户端失败：{err}"), false)
             })?;
 
         Ok(Self {
@@ -80,12 +80,12 @@ impl LarkPortClient {
         })
     }
 
-    /// Builds an API v1 endpoint URL with percent-encoded path segments.
+    /// 构造带百分号转义路径段的 API v1 接口 URL。
     pub fn endpoint(&self, segments: &[&str]) -> CliResult<Url> {
         let mut url = self.base_url.clone();
         {
             let mut segs = url.path_segments_mut().map_err(|()| {
-                CliError::invalid_arg(format!("server URL '{}' cannot be a base URL", self.base_url))
+                CliError::invalid_arg(format!("服务端 URL '{}' 不能作为基础地址使用", self.base_url))
             })?;
             segs.pop_if_empty();
             segs.push("api");
@@ -119,7 +119,7 @@ impl LarkPortClient {
         serde_json::from_str(&body).map_err(|err| {
             CliError::business(
                 "UPSTREAM_ERROR",
-                format!("failed to decode server JSON response: {err}"),
+                format!("解析服务端 JSON 响应失败：{err}"),
                 false,
             )
         })
@@ -179,22 +179,22 @@ impl LarkPortClient {
         self.parse_json_response(resp).await
     }
 
-    /// Public `GET /api/v1/health` (never sends Bearer token).
+    /// 公开健康检查接口 `GET /api/v1/health`（不携带 Bearer 令牌）。
     pub async fn health(&self) -> CliResult<HealthResponse> {
         self.get_json::<(), _>(&["health"], None, false).await
     }
 
-    /// `GET /api/v1/status`
+    /// 调用 `GET /api/v1/status` 获取服务端运行状态与账号摘要。
     pub async fn status(&self) -> CliResult<StatusResponse> {
         self.get_json::<(), _>(&["status"], None, true).await
     }
 
-    /// `GET /api/v1/accounts`
+    /// 调用 `GET /api/v1/accounts` 列出全部已注册账号。
     pub async fn list_accounts(&self) -> CliResult<AccountsResponse> {
         self.get_json::<(), _>(&["accounts"], None, true).await
     }
 
-    /// `POST /api/v1/accounts/{account_id}/qr-login/start`
+    /// 调用 `POST /api/v1/accounts/{account_id}/qr-login/start` 发起二维码登录。
     pub async fn start_qr_login(
         &self,
         account_id: &str,
@@ -204,7 +204,7 @@ impl LarkPortClient {
             .await
     }
 
-    /// `GET /api/v1/accounts/{account_id}/qr-login/{session_id}?wait_sec=...`
+    /// 调用 `GET /api/v1/accounts/{account_id}/qr-login/{session_id}?wait_sec=...` 长轮询扫码状态。
     pub async fn poll_qr_login(
         &self,
         account_id: &str,
@@ -229,7 +229,7 @@ impl LarkPortClient {
         self.parse_json_response(resp).await
     }
 
-    /// `POST /api/v1/accounts/{account_id}/cookie-import`
+    /// 调用 `POST /api/v1/accounts/{account_id}/cookie-import` 导入浏览器 Cookie 登录。
     pub async fn import_cookie(
         &self,
         account_id: &str,
@@ -239,7 +239,7 @@ impl LarkPortClient {
             .await
     }
 
-    /// `POST /api/v1/accounts/{account_id}/reconnect`
+    /// 调用 `POST /api/v1/accounts/{account_id}/reconnect` 触发指定账号重连。
     pub async fn reconnect_account(&self, account_id: &str) -> CliResult<serde_json::Value> {
         let url = self.endpoint(&["accounts", account_id, "reconnect"])?;
         let resp = self
@@ -250,7 +250,7 @@ impl LarkPortClient {
         self.parse_json_response(resp).await
     }
 
-    /// `DELETE /api/v1/accounts/{account_id}?purge_data=...`
+    /// 调用 `DELETE /api/v1/accounts/{account_id}?purge_data=...` 移除指定账号。
     pub async fn delete_account(&self, account_id: &str, purge_data: bool) -> CliResult<OkResponse> {
         let url = self.endpoint(&["accounts", account_id])?;
         let query = DeleteAccountQuery { purge_data };
@@ -263,7 +263,7 @@ impl LarkPortClient {
         self.parse_json_response(resp).await
     }
 
-    /// Opens the SSE event stream at `GET /api/v1/events/stream`.
+    /// 打开 SSE 实时事件流接口 `GET /api/v1/events/stream`。
     pub async fn open_event_stream(
         &self,
         query: &EventStreamQuery,
@@ -285,7 +285,7 @@ impl LarkPortClient {
         self.ensure_success_response(resp).await
     }
 
-    /// Opens the replay endpoint at `GET /api/v1/events/replay` for streaming NDJSON or JSON.
+    /// 打开历史事件回放接口 `GET /api/v1/events/replay`（支持流式 NDJSON 或 JSON）。
     pub async fn open_replay(&self, query: &EventReplayQuery) -> CliResult<reqwest::Response> {
         let url = self.endpoint(&["events", "replay"])?;
         let resp = self
@@ -297,18 +297,18 @@ impl LarkPortClient {
         self.ensure_success_response(resp).await
     }
 
-    /// `GET /api/v1/chats`
+    /// 调用 `GET /api/v1/chats` 获取会话列表。
     pub async fn list_chats(&self, query: &ChatListQuery) -> CliResult<ChatListResponse> {
         self.get_json(&["chats"], Some(query), true).await
     }
 
-    /// `GET /api/v1/chats/{chat_id}/messages`
+    /// 调用 `GET /api/v1/chats/{chat_id}/messages` 拉取会话历史消息。
     pub async fn history(&self, chat_id: &str, query: &HistoryQuery) -> CliResult<HistoryResponse> {
         self.get_json(&["chats", chat_id, "messages"], Some(query), true)
             .await
     }
 
-    /// `GET /api/v1/messages/{msg_id}`
+    /// 调用 `GET /api/v1/messages/{msg_id}` 查询单条消息详情。
     pub async fn get_message(
         &self,
         msg_id: &str,
@@ -319,36 +319,36 @@ impl LarkPortClient {
             .await
     }
 
-    /// `GET /api/v1/search`
+    /// 调用 `GET /api/v1/search` 搜索用户、会话与消息。
     pub async fn search(&self, query: &SearchQuery) -> CliResult<SearchResponse> {
         self.get_json(&["search"], Some(query), true).await
     }
 
-    /// `POST /api/v1/chats/p2p`
+    /// 调用 `POST /api/v1/chats/p2p` 创建或打开单聊会话。
     pub async fn create_p2p(&self, req: &CreateP2pRequest) -> CliResult<CreateP2pResponse> {
         self.post_json(&["chats", "p2p"], req, None).await
     }
 
-    /// `POST /api/v1/messages/send` with generated UUID `Idempotency-Key`.
+    /// 调用 `POST /api/v1/messages/send` 并自动生成 UUID `Idempotency-Key` 请求头。
     pub async fn send_message(&self, req: &SendMessageRequest) -> CliResult<SendMessageResponse> {
         let key = Uuid::new_v4().to_string();
         self.post_json(&["messages", "send"], req, Some(&key)).await
     }
 
-    /// `POST /api/v1/messages/{msg_id}/recall`
+    /// 调用 `POST /api/v1/messages/{msg_id}/recall` 撤回指定消息。
     pub async fn recall_message(&self, msg_id: &str, req: &RecallRequest) -> CliResult<OkResponse> {
         self.post_json(&["messages", msg_id, "recall"], req, None)
             .await
     }
 
-    /// `POST /api/v1/messages/{msg_id}/reactions`
+    /// 调用 `POST /api/v1/messages/{msg_id}/reactions` 为消息添加表情回应。
     pub async fn add_reaction(&self, msg_id: &str, req: &ReactionRequest) -> CliResult<OkResponse> {
         let key = Uuid::new_v4().to_string();
         self.post_json(&["messages", msg_id, "reactions"], req, Some(&key))
             .await
     }
 
-    /// `DELETE /api/v1/messages/{msg_id}/reactions/{reaction}?account_id=...`
+    /// 调用 `DELETE /api/v1/messages/{msg_id}/reactions/{reaction}?account_id=...` 移除表情回应。
     pub async fn remove_reaction(
         &self,
         msg_id: &str,
@@ -368,19 +368,19 @@ impl LarkPortClient {
         self.parse_json_response(resp).await
     }
 
-    /// `POST /api/v1/messages/forward` with generated UUID `Idempotency-Key`.
+    /// 调用 `POST /api/v1/messages/forward` 并自动生成 UUID `Idempotency-Key` 请求头。
     pub async fn forward_messages(&self, req: &ForwardRequest) -> CliResult<ForwardResponse> {
         let key = Uuid::new_v4().to_string();
         self.post_json(&["messages", "forward"], req, Some(&key))
             .await
     }
 
-    /// `POST /api/v1/chats/{chat_id}/read`
+    /// 调用 `POST /api/v1/chats/{chat_id}/read` 标记会话消息为已读。
     pub async fn mark_read(&self, chat_id: &str, req: &MarkReadRequest) -> CliResult<OkResponse> {
         self.post_json(&["chats", chat_id, "read"], req, None).await
     }
 
-    /// `POST /api/v1/media/upload` (`multipart/form-data`: `account_id`, `kind`, `file`).
+    /// 调用 `POST /api/v1/media/upload` 上传图片或文件（`multipart/form-data`：`account_id`、`kind`、`file`）。
     pub async fn upload_media(
         &self,
         account_id: &str,
@@ -397,7 +397,7 @@ impl LarkPortClient {
         let part = Part::bytes(bytes)
             .file_name(filename)
             .mime_str(mime)
-            .map_err(|err| CliError::invalid_arg(format!("invalid MIME type '{mime}': {err}")))?;
+            .map_err(|err| CliError::invalid_arg(format!("无效的 MIME 类型 '{mime}'：{err}")))?;
         let form = Form::new()
             .text("account_id", account_id.to_owned())
             .text("kind", kind_str.to_owned())
@@ -412,7 +412,7 @@ impl LarkPortClient {
         self.parse_json_response(resp).await
     }
 
-    /// Opens `GET /api/v1/media/download` and returns the validated streaming response + metadata.
+    /// 打开 `GET /api/v1/media/download`，返回已校验成功状态的流式响应及媒体元数据。
     pub async fn open_media_download(
         &self,
         query: &MediaDownloadQuery,
@@ -443,7 +443,7 @@ impl LarkPortClient {
         Ok((resp, mime, filename))
     }
 
-    /// `POST /api/v1/raw/rpc`
+    /// 调用 `POST /api/v1/raw/rpc` 透传执行原始网关命令。
     pub async fn raw_rpc(&self, req: &RawRpcRequest) -> CliResult<RawRpcResponse> {
         self.post_json(&["raw", "rpc"], req, None).await
     }
@@ -479,8 +479,8 @@ fn parse_content_disposition_filename(header: &str) -> Option<String> {
     ext_filename.or(fallback_filename)
 }
 
-/// Decodes an RFC 5987 extended parameter value (`charset'lang'percent-encoded-bytes`),
-/// supporting UTF-8 charsets (e.g. `UTF-8''%E6%B5%8B%E8%AF%95.pdf`).
+/// 解析 RFC 5987 扩展参数值（`charset'lang'percent-encoded-bytes`），
+/// 支持 UTF-8 字符集（例如 `UTF-8''%E6%B5%8B%E8%AF%95.pdf`）。
 fn decode_rfc5987_value(raw: &str) -> Option<String> {
     let (charset, rest) = raw.split_once('\'')?;
     if !charset.eq_ignore_ascii_case("utf-8") && !charset.eq_ignore_ascii_case("utf8") {
@@ -570,7 +570,7 @@ mod tests {
             .as_deref(),
             Some("报告 1.pdf")
         );
-        // Falls back to ASCII filename= if filename*= is malformed.
+        // 当 filename*= 格式无效时，回退使用 ASCII 的 filename= 参数。
         assert_eq!(
             parse_content_disposition_filename(
                 r#"attachment; filename="safe.pdf"; filename*=UTF-8''%ZZ"#

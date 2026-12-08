@@ -22,7 +22,7 @@ use crate::event::{DeliveryMode, EventEnvelope};
 use crate::message::{ChatDetail, ChatterInfo, NormalizedMessage};
 use crate::region::Region;
 
-/// Active upstream QR login handle maintained by the core session manager.
+/// 由核心会话管理器维护的活跃上游扫码登录句柄。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrLoginSessionHandle {
     pub session_id: String,
@@ -34,14 +34,14 @@ pub struct QrLoginSessionHandle {
     pub created_at: DateTime<Utc>,
 }
 
-/// Result of a single upstream QR login poll tick.
+/// 单次上游扫码登录轮询的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QrLoginPollOutcome {
     Pending(QrLoginStatus),
     Confirmed(Box<AccountCredentials>),
 }
 
-/// Inbound event emitted by a live [`FeishuAccountClient`] to `larkport-core`.
+/// 运行中的 [`FeishuAccountClient`] 向 `larkport-core` 上报的入站事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum InboundFeishuEvent {
     Messages {
@@ -60,49 +60,49 @@ pub enum InboundFeishuEvent {
     },
 }
 
-/// Pure-HTTP QR login and cookie import driver implemented by `larkport-feishu`.
+/// 由 `larkport-feishu` 实现的纯 HTTP 扫码登录与 Cookie 导入驱动。
 ///
-/// Object-safe via `#[async_trait]` so `Arc<dyn QrLoginDriver>` can be injected into
-/// `larkport-core` and mocked in tests.
+/// 通过 `#[async_trait]` 保持对象安全，便于将 `Arc<dyn QrLoginDriver>` 注入
+/// `larkport-core` 并在测试中模拟。
 #[async_trait]
 pub trait QrLoginDriver: Send + Sync {
-    /// Initiates a QR login session against the regional accounts endpoint.
+    /// 向对应区域的账号端点发起扫码登录会话。
     async fn start_qr_login(&self, region: Region) -> Result<QrLoginSessionHandle>;
 
-    /// Polls upstream once for the state of an active QR login session.
+    /// 向远端轮询一次活跃扫码登录会话的状态。
     async fn poll_qr_login(&self, session: &QrLoginSessionHandle) -> Result<QrLoginPollOutcome>;
 
-    /// Validates an imported browser Cookie string and fetches account metadata.
+    /// 校验导入的浏览器 Cookie 字符串并拉取账号元数据。
     async fn import_cookie(&self, region: Region, cookie: &str) -> Result<AccountCredentials>;
 }
 
-/// Live or mocked upstream Feishu / Lark Web client for a single authenticated account.
+/// 面向单个已认证账号的真实或模拟上游飞书 / Lark Web 客户端。
 ///
-/// Object-safe via `#[async_trait]` for `Arc<dyn FeishuAccountClient>`.
+/// 通过 `#[async_trait]` 保持对象安全，支持 `Arc<dyn FeishuAccountClient>`。
 #[async_trait]
 pub trait FeishuAccountClient: Send + Sync {
     fn account_id(&self) -> &str;
     fn region(&self) -> Region;
     fn user_id(&self) -> &str;
 
-    /// Runs the Frontier WebSocket event loop (with heartbeat, ACK, and reconnect probing)
-    /// until `shutdown` transitions to `true` or an unrecoverable `AuthRequired` state occurs.
+    /// 运行 Frontier WebSocket 事件循环（包含心跳、ACK 与重连探测），
+    /// 直到 `shutdown` 变为 `true` 或出现不可恢复的 `AuthRequired` 状态。
     async fn connect_and_run(
         &self,
         inbound_tx: mpsc::Sender<InboundFeishuEvent>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<()>;
 
-    /// Fetches recently updated inbox chats in read-only mode (does not mark messages read).
+    /// 以只读模式拉取近期更新的会话列表（不会触发已读标记）。
     async fn pull_recent_chats(&self, limit: usize) -> Result<Vec<ChatDetail>>;
 
-    /// Fetches metadata and latest `last_message_position` for the specified chat IDs.
+    /// 按会话 ID 批量拉取元数据及最新的 `last_message_position`。
     async fn pull_chats_by_ids(&self, chat_ids: &[String]) -> Result<Vec<ChatDetail>>;
 
-    /// Resolves real chatter roles (`user` / `bot` / `ai`) and names.
+    /// 解析参与者的真实角色（`user` / `bot` / `ai`）与显示名称。
     async fn pull_chatters_by_ids(&self, chatter_ids: &[String]) -> Result<Vec<ChatterInfo>>;
 
-    /// Pulls messages within `[start_pos, end_pos]` inclusive for gap backfill or history.
+    /// 按闭区间 `[start_pos, end_pos]` 拉取消息，用于缺口回补或历史消息查询。
     async fn pull_messages_by_positions(
         &self,
         chat_id: &str,
@@ -110,10 +110,10 @@ pub trait FeishuAccountClient: Send + Sync {
         end_pos: i64,
     ) -> Result<Vec<NormalizedMessage>>;
 
-    /// Pulls specific messages by ID (e.g., to fill gaps in cmd=134 forward pushes).
+    /// 按消息 ID 批量拉取指定消息（例如用于补全 cmd=134 转发推送的缺失内容）。
     async fn pull_messages_by_ids(&self, msg_ids: &[String]) -> Result<Vec<NormalizedMessage>>;
 
-    /// Executes upstream search across users, chats, and messages.
+    /// 执行覆盖用户、会话与消息的上游搜索。
     async fn search(
         &self,
         query: &str,
@@ -121,10 +121,10 @@ pub trait FeishuAccountClient: Send + Sync {
         limit: usize,
     ) -> Result<SearchResponse>;
 
-    /// Opens or creates a P2P chat with `user_id`.
+    /// 打开或创建与 `user_id` 的单聊会话。
     async fn create_p2p_chat(&self, user_id: &str) -> Result<ChatDetail>;
 
-    /// Sends a message using a caller-generated `cid` and resolved thread anchors.
+    /// 使用调用方生成的 `cid` 与解析后的话题锚点发送消息。
     async fn send_message(
         &self,
         req: &SendMessageRequest,
@@ -168,11 +168,11 @@ pub trait FeishuAccountClient: Send + Sync {
         media_key: &str,
     ) -> Result<MediaDownloadData>;
 
-    /// Dynamic RPC escape hatch backed by `prost-reflect`.
+    /// 基于 `prost-reflect` 的动态 RPC 透传通道。
     async fn raw_rpc(&self, command: &str, payload: serde_json::Value) -> Result<RawRpcResponse>;
 }
 
-/// Factory that constructs a [`FeishuAccountClient`] for a given account alias and credentials.
+/// 根据账号别名与凭证构造 [`FeishuAccountClient`] 的工厂 trait。
 pub trait FeishuClientFactory: Send + Sync {
     fn create_client(
         &self,
@@ -181,7 +181,7 @@ pub trait FeishuClientFactory: Send + Sync {
     ) -> Result<Arc<dyn FeishuAccountClient>>;
 }
 
-/// Core multi-account engine contract consumed by `larkport-server` (`State<Arc<dyn LarkPortEngine>>`).
+/// 供 `larkport-server`（`State<Arc<dyn LarkPortEngine>>`）调用的核心多账号引擎契约。
 #[async_trait]
 pub trait LarkPortEngine: Send + Sync {
     async fn status(&self) -> Result<StatusResponse>;
@@ -211,10 +211,10 @@ pub trait LarkPortEngine: Send + Sync {
 
     async fn delete_account(&self, account_id: &str, purge_data: bool) -> Result<()>;
 
-    /// Subscribes to the live in-memory event broadcast bus (step 1 of gap-free SSE switching).
+    /// 订阅内存中的实时事件广播总线（SSE 无缝切换的第一步）。
     async fn subscribe_events(&self) -> Result<broadcast::Receiver<Arc<EventEnvelope>>>;
 
-    /// Fetches persisted events strictly after `since_seq` ordered by `seq_id ASC`.
+    /// 按 `seq_id ASC` 顺序查询严格大于 `since_seq` 的已持久化事件。
     async fn query_events_after(
         &self,
         account_id: Option<&str>,
@@ -223,10 +223,10 @@ pub trait LarkPortEngine: Send + Sync {
         include_backfill: bool,
     ) -> Result<Vec<EventEnvelope>>;
 
-    /// Queries historical events for CLI `replay` dry-run testing.
+    /// 查询历史事件，供 CLI `replay` 回放演练使用。
     async fn replay_events(&self, query: EventReplayQuery) -> Result<EventReplayResponse>;
 
-    /// Returns the highest persisted global `seq_id` (0 if no events exist yet).
+    /// 返回当前已持久化的最大全局 `seq_id`（尚无事件时返回 0）。
     async fn latest_seq_id(&self) -> Result<u64>;
 
     async fn list_chats(&self, query: ChatListQuery) -> Result<ChatListResponse>;
@@ -239,7 +239,7 @@ pub trait LarkPortEngine: Send + Sync {
         query: HistoryQuery,
     ) -> Result<HistoryResponse>;
 
-    /// Looks up a single message by ID (used by `larkport reply <msg_id>` to resolve chat/thread).
+    /// 按消息 ID 查询单条消息（供 `larkport reply <msg_id>` 解析所属会话与话题）。
     async fn get_message(
         &self,
         account_id: Option<&str>,

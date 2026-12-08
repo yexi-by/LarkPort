@@ -10,7 +10,7 @@ use crate::richtext::decode_rich_text_with_self;
 
 const MAX_MERGE_FORWARD_DEPTH: usize = 8;
 
-/// Wire helper supporting Image v1 (`ImageSet`), Image v2 (`image_v2`), and encrypted images.
+/// 兼容图片 v1（`ImageSet`）、图片 v2（`image_v2`）及加密图片的线协议辅助结构。
 #[derive(Clone, PartialEq, prost::Message)]
 struct RawImageSet {
     #[prost(string, tag = "1")]
@@ -129,7 +129,7 @@ struct RawLocationContent {
     longitude: f64,
 }
 
-/// Maps a Feishu / `im::MessageType` wire integer to a normalized [`MessageType`].
+/// 将飞书 / `im::MessageType` 线协议整型值映射为规范化 [`MessageType`]。
 #[must_use]
 pub fn map_message_type(msg_type: i32) -> MessageType {
     match msg_type {
@@ -150,24 +150,24 @@ pub fn map_message_type(msg_type: i32) -> MessageType {
     }
 }
 
-/// Decodes raw Feishu message content bytes for `msg_type` into normalized [`MessageContent`].
+/// 按 `msg_type` 将飞书原始消息内容字节解码为规范化 [`MessageContent`]。
 ///
-/// Covers Text(4), Post(2), Image(5, v1+v2+encrypted), File(3), Media(15), Audio(7),
-/// Sticker(10), Card(14), MergeForward(11, recursive), Location(19/20), System(6),
-/// ShareUserCard(21/23), ShareGroupChat(9), Calendar(12/16), VideoChat(18/19),
-/// Email(8), and Hongbao(17).
+/// 覆盖 Text(4)、Post(2)、Image(5，含 v1/v2/加密图)、File(3)、Media(15)、Audio(7)、
+/// Sticker(10)、Card(14)、MergeForward(11，递归解析)、Location(19/20)、System(6)、
+/// ShareUserCard(21/23)、ShareGroupChat(9)、Calendar(12/16)、VideoChat(18/19)、
+/// Email(8) 与 Hongbao(17)。
 pub fn decode_message_content(msg_type: i32, content_bytes: &[u8]) -> Result<MessageContent> {
     decode_message_content_inner(msg_type, content_bytes, "", 0)
 }
 
-/// Variant of [`decode_message_content`] aware of `self_user_id` for `Mention::is_me`.
+/// [`decode_message_content`] 的变体，传入 `self_user_id` 以正确标记 `Mention::is_me`。
 pub fn decode_message_content_with_self(
     msg_type: i32,
     content_bytes: &[u8],
     self_user_id: &str,
 ) -> Result<(MessageType, MessageContent)> {
     let mut normalized_type = map_message_type(msg_type);
-    // Disambiguate wire ID 19 (Location in im_core vs VideoChat in alternate Feishu mapping).
+    // 区分线协议 ID 19 的二义性（im_core 中为位置消息，部分飞书映射中为视频会议）。
     if msg_type == 19 && looks_like_video_chat(content_bytes) {
         normalized_type = MessageType::Unknown;
     }
@@ -182,37 +182,37 @@ fn decode_message_content_inner(
     depth: usize,
 ) -> Result<MessageContent> {
     match msg_type {
-        // Post (2)
+        // 富文本帖子 (2)
         2 => decode_post_content(content_bytes, self_user_id),
-        // File (3)
+        // 文件 (3)
         3 => decode_file_content(content_bytes),
-        // Text (4)
+        // 文本 (4)
         4 => decode_text_content(content_bytes, self_user_id),
-        // Image (5): v1 + v2 + encrypted
+        // 图片 (5)：兼容 v1、v2 与加密图片
         5 => decode_image_content(content_bytes),
-        // System (6)
+        // 系统消息 (6)
         6 => decode_system_content(content_bytes),
-        // Audio (7)
+        // 语音 (7)
         7 => decode_audio_content(content_bytes),
-        // Email (8)
+        // 邮件 (8)
         8 => decode_email_content(content_bytes),
-        // ShareGroupChat (9)
+        // 群名片分享 (9)
         9 => decode_share_group_chat_content(content_bytes),
-        // Sticker (10)
+        // 表情包 (10)
         10 => decode_sticker_content(content_bytes),
-        // MergeForward (11, recursive)
+        // 合并转发 (11，递归解析)
         11 => decode_merge_forward_content(content_bytes, self_user_id, depth),
-        // Calendar (12) / ShareCalendarEvent (16)
+        // 日程 (12) / 分享日程 (16)
         12 | 16 => decode_calendar_content(content_bytes),
-        // Card (14)
+        // 交互卡片 (14)
         14 => decode_card_content(content_bytes, self_user_id),
-        // Media / Video (15)
+        // 视频 / 媒体 (15)
         15 => decode_media_content(content_bytes),
-        // Hongbao (17) or GeneralCalendar (17)
+        // 红包 (17) 或通用日程 (17)
         17 => decode_hongbao_or_calendar_content(content_bytes),
-        // VideoChat (18)
+        // 视频会议 (18)
         18 => decode_video_chat_content(content_bytes),
-        // Location (19 in im_core) OR VideoChat (19 in alternate wire mapping)
+        // 位置（im_core 为 19）或视频会议（部分线协议映射为 19）
         19 => {
             if looks_like_video_chat(content_bytes) {
                 decode_video_chat_content(content_bytes)
@@ -220,9 +220,9 @@ fn decode_message_content_inner(
                 decode_location_content(content_bytes)
             }
         }
-        // Location (20)
+        // 位置 (20)
         20 => decode_location_content(content_bytes),
-        // ShareUserCard (21 in im_core, 23 in alternate wire mapping)
+        // 个人名片（im_core 为 21，部分线协议映射为 23）
         21 | 23 => decode_share_user_card_content(content_bytes),
         other => {
             let fallback = extract_fallback_text(content_bytes)
@@ -276,13 +276,13 @@ fn decode_text_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
     }
 
     Err(LarkPortError::InvalidArgument(
-        "failed to decode TextContent payload".to_owned(),
+        "解码 TextContent 载荷失败".to_owned(),
     ))
 }
 
 fn decode_post_content(content_bytes: &[u8], self_user_id: &str) -> Result<MessageContent> {
     let decoded = im::PostContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode PostContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 PostContent 失败：{err}"))
     })?;
     let title = non_empty(&decoded.title);
     let parsed = decoded
@@ -350,10 +350,10 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
     }
 
     let raw = RawImageContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode ImageContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 ImageContent 失败：{err}"))
     })?;
 
-    // Prefer v2 if present, otherwise v1.
+    // 优先使用 v2 图片集，缺失时回退至 v1。
     let selected_set = raw.image_v2.as_ref().or(raw.image.as_ref());
     let (media_key, meta, set_encrypted) = if let Some(set) = selected_set {
         let meta = set
@@ -406,7 +406,7 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
 
 fn decode_file_content(content_bytes: &[u8]) -> Result<MessageContent> {
     let decoded = im::FileContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode FileContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 FileContent 失败：{err}"))
     })?;
     let filename = non_empty(&decoded.name);
     let summary = match &filename {
@@ -436,7 +436,7 @@ fn decode_file_content(content_bytes: &[u8]) -> Result<MessageContent> {
 
 fn decode_media_content(content_bytes: &[u8]) -> Result<MessageContent> {
     let decoded = im::MediaContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode MediaContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 MediaContent 失败：{err}"))
     })?;
     let filename = non_empty(&decoded.name);
     let summary = match &filename {
@@ -470,7 +470,7 @@ fn decode_media_content(content_bytes: &[u8]) -> Result<MessageContent> {
 
 fn decode_audio_content(content_bytes: &[u8]) -> Result<MessageContent> {
     let decoded = im::AudioContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode AudioContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 AudioContent 失败：{err}"))
     })?;
     let text = if !decoded.recognized_text.trim().is_empty() {
         format!("[语音 #1] {}", decoded.recognized_text.trim())
@@ -503,7 +503,7 @@ fn decode_audio_content(content_bytes: &[u8]) -> Result<MessageContent> {
 
 fn decode_sticker_content(content_bytes: &[u8]) -> Result<MessageContent> {
     let decoded = im::StickerContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode StickerContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 StickerContent 失败：{err}"))
     })?;
     let key = non_empty(&decoded.key)
         .or_else(|| non_empty(&decoded.sticker_id))
@@ -545,7 +545,7 @@ fn decode_card_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
         raw_json = Some(json);
     } else {
         let decoded = im::CardContent::decode(content_bytes).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("failed to decode CardContent: {err}"))
+            LarkPortError::InvalidArgument(format!("解码 CardContent 失败：{err}"))
         })?;
         title = non_empty(&decoded.header_title);
         summary = non_empty(&decoded.summary);
@@ -609,7 +609,7 @@ fn decode_merge_forward_content(
     }
 
     let decoded = im::MergeForwardContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode MergeForwardContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 MergeForwardContent 失败：{err}"))
     })?;
 
     let title = non_empty(&decoded.group_chat_name).or_else(|| {
@@ -695,7 +695,7 @@ fn decode_system_content(content_bytes: &[u8]) -> Result<MessageContent> {
     }
 
     let raw = RawSystemContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode SystemContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 SystemContent 失败：{err}"))
     })?;
     let mut rendered = if !raw.text.trim().is_empty() {
         raw.text
@@ -731,7 +731,7 @@ fn decode_email_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
     let raw = RawEmailContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode EmailContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 EmailContent 失败：{err}"))
     })?;
     let detail = if !raw.snippet.trim().is_empty() {
         raw.snippet.as_str()
@@ -763,7 +763,7 @@ fn decode_share_group_chat_content(content_bytes: &[u8]) -> Result<MessageConten
         });
     }
     let raw = RawShareGroupChatContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode ShareGroupChatContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 ShareGroupChatContent 失败：{err}"))
     })?;
     let detail = if !raw.description.trim().is_empty() {
         raw.description.as_str()
@@ -796,7 +796,7 @@ fn decode_share_user_card_content(content_bytes: &[u8]) -> Result<MessageContent
         });
     }
     let raw = RawShareUserCardContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode ShareUserCardContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 ShareUserCardContent 失败：{err}"))
     })?;
     let detail = if !raw.department.trim().is_empty() {
         raw.department.as_str()
@@ -828,7 +828,7 @@ fn decode_calendar_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
     let raw = RawCalendarContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode CalendarContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 CalendarContent 失败：{err}"))
     })?;
     Ok(MessageContent {
         title: non_empty(&raw.summary),
@@ -864,7 +864,7 @@ fn decode_hongbao_or_calendar_content(content_bytes: &[u8]) -> Result<MessageCon
         });
     }
     let raw = RawHongbaoContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode HongbaoContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 HongbaoContent 失败：{err}"))
     })?;
     Ok(MessageContent {
         title: non_empty(&raw.subject),
@@ -892,7 +892,7 @@ fn decode_video_chat_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
     let raw = RawVideoChatContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode VideoChatContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 VideoChatContent 失败：{err}"))
     })?;
     let detail = if !raw.meeting_no.trim().is_empty() {
         raw.meeting_no.as_str()
@@ -937,7 +937,7 @@ fn decode_location_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
     let raw = RawLocationContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("failed to decode LocationContent: {err}"))
+        LarkPortError::InvalidArgument(format!("解码 LocationContent 失败：{err}"))
     })?;
     let coord = if raw.latitude != 0.0 || raw.longitude != 0.0 {
         format!("({:.6}, {:.6})", raw.latitude, raw.longitude)
@@ -1100,7 +1100,7 @@ pub(crate) fn timestamp_to_utc(raw_ts: i64) -> DateTime<Utc> {
     if raw_ts <= 0 {
         return Utc::now();
     }
-    // Distinguish milliseconds (>= 10^11) vs seconds.
+    // 区分毫秒级时间戳（>= 10^11）与秒级时间戳。
     if raw_ts >= 100_000_000_000 {
         DateTime::from_timestamp_millis(raw_ts).unwrap_or_else(Utc::now)
     } else {

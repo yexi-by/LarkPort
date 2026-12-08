@@ -33,7 +33,7 @@ use tower::ServiceExt;
 const TEST_TOKEN: &str = "lp_test_secret_token_9876543210";
 
 // ---------------------------------------------------------------------------
-// Mock Engine & Test Helpers
+// 模拟引擎与测试辅助工具
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
@@ -92,12 +92,12 @@ impl MockEngine {
         *self.download_override.lock().unwrap() = Some(data);
     }
 
-    /// Persists an event into the mock store WITHOUT broadcasting (historical event).
+    /// 仅将事件持久化到模拟存储中，不进行实时广播（历史事件）。
     fn store_event(&self, event: EventEnvelope) {
         self.events.lock().unwrap().push(event);
     }
 
-    /// Persists an event into the mock store AND broadcasts it live.
+    /// 将事件持久化到模拟存储并同步进行实时广播。
     fn publish_event(&self, event: EventEnvelope) {
         let arc = Arc::new(event.clone());
         self.events.lock().unwrap().push(event);
@@ -317,7 +317,7 @@ impl LarkPortEngine for MockEngine {
         include_backfill: bool,
     ) -> Result<Vec<EventEnvelope>> {
         self.take_error()?;
-        // Optional hook to simulate concurrent publish during catch-up window.
+        // 可选钩子，用于模拟历史补齐窗口期间并发发布的事件。
         let hook = self.on_query_events_after.lock().unwrap().take();
         if let Some(f) = hook {
             f(self);
@@ -619,7 +619,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(resp: axum::response::Respons
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap_or_else(|e| {
         panic!(
-            "failed to deserialize JSON ({e}); body was: {}",
+            "反序列化 JSON 失败（{e}）；响应体为: {}",
             String::from_utf8_lossy(&bytes)
         )
     })
@@ -691,7 +691,7 @@ async fn read_sse_frames(body: Body, expected_count: usize) -> Vec<ParsedSseFram
 
     tokio::time::timeout(Duration::from_secs(5), fut)
         .await
-        .expect("timed out waiting for SSE frames");
+        .expect("等待 SSE 帧超时");
 
     frames
 }
@@ -726,7 +726,7 @@ fn parse_single_sse_frame(raw: &str) -> Option<ParsedSseFrame> {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Single-Key Auth Tests
+// 1. 单密钥 Bearer 鉴权测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -734,7 +734,7 @@ async fn single_key_bearer_auth_matrix() {
     let engine = MockEngine::new(16);
     let app = build_router(engine, TEST_TOKEN.to_owned());
 
-    // Public health endpoint works with NO auth header.
+    // 公开健康检查接口无需 Authorization 请求头即可访问。
     let resp = app
         .clone()
         .oneshot(
@@ -750,7 +750,7 @@ async fn single_key_bearer_auth_matrix() {
     assert!(health.ok);
     assert_eq!(health.version, VERSION);
 
-    // Protected route without Authorization header -> 401 UNAUTHORIZED + WWW-Authenticate.
+    // 受保护路由未携带 Authorization 请求头 -> 返回 401 UNAUTHORIZED 及 WWW-Authenticate。
     let resp = app
         .clone()
         .oneshot(
@@ -766,7 +766,7 @@ async fn single_key_bearer_auth_matrix() {
     let err: ApiErrorResponse = read_json(resp).await;
     assert_eq!(err.error.code, ErrorCode::Unauthorized);
 
-    // Wrong Bearer token -> 401.
+    // 错误的 Bearer 令牌 -> 401。
     let resp = app
         .clone()
         .oneshot(
@@ -780,7 +780,7 @@ async fn single_key_bearer_auth_matrix() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Non-Bearer scheme -> 401.
+    // 非 Bearer 鉴权方案 -> 401。
     let resp = app
         .clone()
         .oneshot(
@@ -794,7 +794,7 @@ async fn single_key_bearer_auth_matrix() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Query-string token without Authorization -> 401 rejected.
+    // 仅通过查询参数传令牌而未携带 Authorization -> 401 拒绝。
     let resp = app
         .clone()
         .oneshot(
@@ -807,7 +807,7 @@ async fn single_key_bearer_auth_matrix() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Query-string token EVEN WITH valid Bearer header -> 401 rejected.
+    // 即便同时携带有效 Bearer 请求头，查询参数中的令牌仍须返回 401 拒绝。
     for param in ["token", "auth_token", "access_token", "api_key"] {
         let resp = app
             .clone()
@@ -823,11 +823,11 @@ async fn single_key_bearer_auth_matrix() {
         assert_eq!(
             resp.status(),
             StatusCode::UNAUTHORIZED,
-            "query param '{param}' must be rejected"
+            "查询参数 '{param}' 必须被拒绝"
         );
     }
 
-    // Valid Bearer header -> 200 OK.
+    // 有效 Bearer 请求头 -> 200 OK。
     let resp = app
         .clone()
         .oneshot(
@@ -844,7 +844,7 @@ async fn single_key_bearer_auth_matrix() {
     assert_eq!(status.version, VERSION);
     assert_eq!(status.uptime_sec, 123);
 
-    // Unknown /api/v1/* path without auth still returns 401 (auth wraps all non-health routes).
+    // 未鉴权访问未知 /api/v1/* 路径仍返回 401（鉴权中间件覆盖除 health 外的全部路由）。
     let resp = app
         .clone()
         .oneshot(
@@ -857,7 +857,7 @@ async fn single_key_bearer_auth_matrix() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Malformed body on unauthenticated POST still returns 401 (auth executes before JSON parsing).
+    // 未鉴权 POST 携带非法 JSON 仍返回 401（鉴权先于 JSON 解析执行）。
     let resp = app
         .oneshot(
             Request::builder()
@@ -871,7 +871,7 @@ async fn single_key_bearer_auth_matrix() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Empty server auth token fails closed.
+    // 服务端未配置令牌时默认拒绝所有受保护请求。
     let closed_app = build_router(MockEngine::new(8), String::new());
     let resp = closed_app
         .oneshot(
@@ -887,7 +887,7 @@ async fn single_key_bearer_auth_matrix() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Account & QR Login Endpoints
+// 2. 账号管理与扫码登录接口
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1020,7 +1020,7 @@ async fn account_and_qr_login_endpoints() {
     let ok: OkResponse = read_json(resp).await;
     assert!(ok.ok);
 
-    // DELETE /api/v1/accounts/intl (default purge_data=false)
+    // DELETE /api/v1/accounts/intl（默认 purge_data=false）
     let resp = app
         .oneshot(
             Request::builder()
@@ -1040,7 +1040,7 @@ async fn account_and_qr_login_endpoints() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. SSE Stream Tests: Gap-Free Catch-up -> Live, Deduplication, Lagged, Filters, Heartbeat
+// 3. SSE 事件流测试：无间隙补齐转实时、去重、落后恢复、过滤与心跳
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1068,8 +1068,8 @@ async fn sse_gap_free_catchup_overlap_dedup_and_live_handoff() {
         "e3",
     ));
 
-    // Simulate an event (seq 4) landing AFTER subscribe_events() and BEFORE query_events_after()
-    // reads storage, so seq 4 appears in BOTH catch-up AND the live broadcast queue!
+    // 模拟 seq 4 在 subscribe_events() 之后、query_events_after() 读取存储之前到达，
+    // 使 seq 4 同时出现在历史补齐批次与实时广播队列中。
     *engine.on_query_events_after.lock().unwrap() = Some(Box::new(|eng| {
         eng.publish_event(MockEngine::make_message_event(
             4,
@@ -1119,7 +1119,7 @@ async fn sse_gap_free_catchup_overlap_dedup_and_live_handoff() {
         "no-cache"
     );
 
-    // Publish seq 5 live after the stream started.
+    // 在流建立之后实时发布 seq 5。
     let engine_live = Arc::clone(&engine);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1143,7 +1143,7 @@ async fn sse_gap_free_catchup_overlap_dedup_and_live_handoff() {
         })
         .collect();
 
-    // Must receive [2, 3, 4, 5] with zero duplicates (seq 4 deduped) and zero gaps.
+    // 必须无重复、无缺口地收到 [2, 3, 4, 5]（seq 4 已去重）。
     assert_eq!(seqs, vec![2, 3, 4, 5]);
 }
 
@@ -1181,7 +1181,7 @@ async fn sse_last_event_id_from_now_and_filtering() {
 
     let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
 
-    // 1. Last-Event-ID takes precedence over since_seq/from_now + account & include_backfill filters.
+    // 1. Last-Event-ID 优先于 since_seq/from_now，同时叠加 account 与 include_backfill 过滤。
     let resp = app
         .clone()
         .oneshot(
@@ -1199,7 +1199,7 @@ async fn sse_last_event_id_from_now_and_filtering() {
     let eng_clone = Arc::clone(&engine);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        // Live events for other account and backfill must be filtered out; seq 7 passes.
+        // 其他账号与补拉模式的实时事件应被过滤，仅 seq 7 放行。
         eng_clone.publish_event(MockEngine::make_message_event(
             5,
             "other",
@@ -1230,7 +1230,7 @@ async fn sse_last_event_id_from_now_and_filtering() {
         .collect();
     assert_eq!(seqs, vec![4, 7]);
 
-    // 2. Pure from_now=true skips existing seq 1..7 and only delivers seq 8.
+    // 2. 纯 from_now=true 跳过已有的 seq 1..7，仅推送 seq 8。
     let resp = app
         .clone()
         .oneshot(
@@ -1260,7 +1260,7 @@ async fn sse_last_event_id_from_now_and_filtering() {
     let env: EventEnvelope = serde_json::from_str(&frames[0].data).unwrap();
     assert_eq!(env.seq_id, 8);
 
-    // 3. Invalid Last-Event-ID returns structured 400 INVALID_ARGUMENT.
+    // 3. 非法 Last-Event-ID 返回结构化 400 INVALID_ARGUMENT。
     let resp = app
         .oneshot(
             Request::builder()
@@ -1279,7 +1279,7 @@ async fn sse_last_event_id_from_now_and_filtering() {
 
 #[tokio::test]
 async fn sse_recovers_from_broadcast_lagged_without_gaps() {
-    // Tiny broadcast capacity (2) to force RecvError::Lagged under burst.
+    // 使用极小的广播缓冲区容量（2），在突发写入时强制触发 RecvError::Lagged。
     let engine = MockEngine::new(2);
     let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
 
@@ -1295,7 +1295,7 @@ async fn sse_recovers_from_broadcast_lagged_without_gaps() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Immediately burst 8 events synchronously so the broadcast channel overflows capacity 2.
+    // 同步突发写入 8 条事件，使容量为 2 的广播通道溢出。
     for seq in 1..=8 {
         engine.publish_event(MockEngine::make_message_event(
             seq,
@@ -1350,20 +1350,20 @@ async fn sse_emits_heartbeat_frames_without_overwriting_last_event_id() {
     assert_eq!(frames[0].event.as_deref(), Some("heartbeat"));
     assert_eq!(
         frames[0].id, None,
-        "heartbeat frame must not emit an id field that resets Last-Event-ID"
+        "心跳帧不得输出 id 字段以免覆盖客户端的 Last-Event-ID"
     );
     let env: EventEnvelope = serde_json::from_str(&frames[0].data).unwrap();
     assert_eq!(env.seq_id, 0);
     match env.data {
         EventData::Heartbeat(hb) => assert_eq!(hb.latest_seq_id, 10),
-        other => panic!("expected Heartbeat, got {other:?}"),
+        other => panic!("期望收到 Heartbeat 事件，实际收到 {other:?}"),
     }
 }
 
 #[tokio::test]
 async fn sse_multi_batch_catchup_and_non_message_event_types() {
     let engine = MockEngine::new(32);
-    // Insert 280 events (> CATCHUP_BATCH_SIZE=256) including recalled and status_changed events.
+    // 写入 280 条事件（大于 CATCHUP_BATCH_SIZE=256），包含撤回与状态变更事件。
     for seq in 1..=278 {
         engine.store_event(MockEngine::make_message_event(
             seq,
@@ -1419,7 +1419,7 @@ async fn sse_multi_batch_catchup_and_non_message_event_types() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Event Replay (JSON & NDJSON)
+// 4. 历史事件回放（JSON 与 NDJSON）
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1449,7 +1449,7 @@ async fn replay_json_and_ndjson_formats() {
 
     let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
 
-    // JSON format (default)
+    // JSON 格式（默认）
     let resp = app
         .clone()
         .oneshot(
@@ -1468,7 +1468,7 @@ async fn replay_json_and_ndjson_formats() {
     assert_eq!(json_resp.events[0].seq_id, 1);
     assert_eq!(json_resp.events[1].seq_id, 3);
 
-    // NDJSON format
+    // NDJSON 格式
     let resp = app
         .clone()
         .oneshot(
@@ -1493,7 +1493,7 @@ async fn replay_json_and_ndjson_formats() {
     let e1: EventEnvelope = serde_json::from_str(lines[1]).unwrap();
     assert_eq!((e0.seq_id, e1.seq_id), (2, 3));
 
-    // Empty NDJSON replay
+    // 空结果 NDJSON 回放
     let resp = app
         .oneshot(
             Request::builder()
@@ -1515,7 +1515,7 @@ async fn replay_json_and_ndjson_formats() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Chats, History, Message Lookup, Search, P2P, Outbound Actions, Raw RPC
+// 5. 会话、历史消息、单条消息查询、搜索、单聊、出站操作与原始 RPC
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1578,7 +1578,7 @@ async fn chat_history_search_and_outbound_message_endpoints() {
         HistorySource::Remote
     );
 
-    // GET /api/v1/messages/{msg_id} (reply lookup)
+    // GET /api/v1/messages/{msg_id}（回复锚点查询）
     let resp = app
         .clone()
         .oneshot(
@@ -1615,7 +1615,7 @@ async fn chat_history_search_and_outbound_message_endpoints() {
         SearchScope::Users
     );
 
-    // Blank search query rejected with 400
+    // 纯空白搜索关键字返回 400 拒绝
     let resp = app
         .clone()
         .oneshot(
@@ -1653,7 +1653,7 @@ async fn chat_history_search_and_outbound_message_endpoints() {
     let p2p: CreateP2pResponse = read_json(resp).await;
     assert_eq!(p2p.chat_id, "p2p_work_u_bob");
 
-    // POST /api/v1/messages/send with Idempotency-Key
+    // POST /api/v1/messages/send（携带 Idempotency-Key）
     let send_req = SendMessageRequest {
         account_id: "work".to_owned(),
         chat_id: "c_100".to_owned(),
@@ -1847,7 +1847,7 @@ async fn chat_history_search_and_outbound_message_endpoints() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Media Upload (>2 MiB limit override) & Download
+// 6. 媒体上传（覆盖默认 2 MiB 上限）与下载
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1855,7 +1855,7 @@ async fn media_upload_and_download_endpoints() {
     let engine = MockEngine::new(16);
     let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
 
-    // Upload a 3 MiB file to prove Axum's default 2 MiB limit is overridden to 200 MiB.
+    // 上传 3 MiB 文件，验证已将 Axum 默认的 2 MiB 请求体限制放宽至 200 MiB。
     let boundary = "----LarkPortTestBoundary";
     let large_payload = vec![0xABu8; 3 * 1024 * 1024];
     let body = build_multipart_body(
@@ -1894,7 +1894,7 @@ async fn media_upload_and_download_endpoints() {
         )]
     );
 
-    // Oversized upload against a tight limit returns structured 413 PAYLOAD_TOO_LARGE JSON.
+    // 超出紧凑上限的上传请求返回结构化 413 PAYLOAD_TOO_LARGE JSON。
     let small_limit_app = build_router_with_options(
         Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
         TEST_TOKEN.to_owned(),
@@ -1924,7 +1924,7 @@ async fn media_upload_and_download_endpoints() {
     let err: ApiErrorResponse = read_json(resp).await;
     assert_eq!(err.error.code, ErrorCode::InvalidArgument);
 
-    // Missing required field ('kind') -> 400 INVALID_ARGUMENT JSON.
+    // 缺少必填字段（'kind'）-> 返回 400 INVALID_ARGUMENT JSON。
     let bad_body = build_multipart_body(
         boundary,
         &[("account_id", "work")],
@@ -1947,7 +1947,7 @@ async fn media_upload_and_download_endpoints() {
     let err: ApiErrorResponse = read_json(resp).await;
     assert_eq!(err.error.code, ErrorCode::InvalidArgument);
 
-    // Download with ASCII filename -> Content-Type + Content-Disposition.
+    // ASCII 文件名下载 -> 返回 Content-Type 与 Content-Disposition。
     let resp = app
         .clone()
         .oneshot(
@@ -1975,7 +1975,7 @@ async fn media_upload_and_download_endpoints() {
     let downloaded = resp.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&downloaded[..], b"binary-media-payload");
 
-    // Download with UTF-8 filename -> RFC 5987 filename*=UTF-8''.
+    // UTF-8 文件名下载 -> 返回 RFC 5987 格式的 filename*=UTF-8''。
     engine.set_download_data(MediaDownloadData {
         bytes: Bytes::from_static(b"png-bytes"),
         filename: Some("日志截图.png".to_owned()),
@@ -2002,7 +2002,7 @@ async fn media_upload_and_download_endpoints() {
         .unwrap();
     assert!(cd.contains("filename*=UTF-8''"));
 
-    // Download with filename=None -> omits Content-Disposition.
+    // filename=None 时省略 Content-Disposition 响应头。
     engine.set_download_data(MediaDownloadData {
         bytes: Bytes::from_static(b"raw-bytes"),
         filename: None,
@@ -2024,7 +2024,7 @@ async fn media_upload_and_download_endpoints() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Unified Structured Error Mapping
+// 7. 统一结构化错误映射
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -2134,7 +2134,7 @@ async fn unified_error_mapping_covers_all_domain_errors_and_rejections() {
         assert_eq!(body.error.retryable, expected_retryable);
     }
 
-    // Malformed JSON -> structured 400 INVALID_ARGUMENT (not plain text).
+    // 非法 JSON -> 返回结构化 400 INVALID_ARGUMENT（而非纯文本）。
     let resp = app
         .clone()
         .oneshot(
@@ -2152,7 +2152,7 @@ async fn unified_error_mapping_covers_all_domain_errors_and_rejections() {
     let err: ApiErrorResponse = read_json(resp).await;
     assert_eq!(err.error.code, ErrorCode::InvalidArgument);
 
-    // Unknown route -> structured 404 NOT_FOUND.
+    // 未知路由 -> 返回结构化 404 NOT_FOUND。
     let resp = app
         .oneshot(
             Request::builder()
@@ -2169,7 +2169,7 @@ async fn unified_error_mapping_covers_all_domain_errors_and_rejections() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Real TcpListener & run_server_with_shutdown End-to-End Test
+// 8. 真实 TcpListener 与 run_server_with_shutdown 端到端测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -2183,7 +2183,7 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         "catchup-over-tcp",
     ));
 
-    // Reserve an ephemeral localhost port then release it for run_server_with_shutdown.
+    // 先预留一个本地临时端口再释放，供 run_server_with_shutdown 绑定使用。
     let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = probe.local_addr().unwrap();
     drop(probe);
@@ -2202,7 +2202,7 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         .await
     });
 
-    // Wait briefly until the TCP listener accepts connections.
+    // 短暂轮询直至 TCP 监听端口开始接受连接。
     let mut stream = loop {
         match TcpStream::connect(addr).await {
             Ok(s) => break s,
@@ -2210,7 +2210,7 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         }
     };
 
-    // 1. Verify GET /api/v1/health without auth over real TCP.
+    // 1. 通过真实 TCP 验证无需鉴权的 GET /api/v1/health。
     stream
         .write_all(
             format!("GET /api/v1/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
@@ -2221,10 +2221,10 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
     reader.read_line(&mut status_line).await.unwrap();
-    assert!(status_line.contains("200 OK"), "got: {status_line}");
+    assert!(status_line.contains("200 OK"), "实际状态行: {status_line}");
     drop(reader);
 
-    // 2. Open live SSE stream over real TCP, read catch-up seq 1 + live seq 2.
+    // 2. 通过真实 TCP 打开实时 SSE 流，读取补齐事件 seq 1 与实时事件 seq 2。
     let mut sse_stream = TcpStream::connect(addr).await.unwrap();
     let req_bytes = format!(
         "GET /api/v1/events/stream?since_seq=0 HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nAccept: text/event-stream\r\n\r\n"
@@ -2243,12 +2243,12 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         headers_text.push_str(&line);
     }
     let headers_lower = headers_text.to_ascii_lowercase();
-    assert!(headers_lower.contains("200 ok"), "headers: {headers_text}");
+    assert!(headers_lower.contains("200 ok"), "实际响应头: {headers_text}");
     assert!(headers_lower.contains("text/event-stream"));
     assert!(headers_lower.contains("x-accel-buffering: no"));
     assert!(headers_lower.contains("cache-control: no-cache"));
 
-    // Publish live event seq 2 over the running server.
+    // 在运行中的服务端上发布实时事件 seq 2。
     let live_engine = Arc::clone(&engine);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2261,13 +2261,13 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         ));
     });
 
-    // Read chunked SSE lines until we observe both seq_id 1 and seq_id 2.
+    // 持续读取分块 SSE 行，直至观测到 seq_id 1 和 seq_id 2。
     let mut observed_seqs = Vec::new();
     let read_result = tokio::time::timeout(Duration::from_secs(5), async {
         while observed_seqs.len() < 2 {
             let mut line = String::new();
             let n = sse_reader.read_line(&mut line).await.unwrap();
-            assert!(n > 0, "unexpected EOF while reading SSE stream");
+            assert!(n > 0, "读取 SSE 事件流时意外遇到 EOF");
             let trimmed = line.trim();
             if let Some(json_str) = trimmed.strip_prefix("data:") {
                 let env: EventEnvelope = serde_json::from_str(json_str.trim()).unwrap();
@@ -2276,17 +2276,17 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         }
     })
     .await;
-    assert!(read_result.is_ok(), "timed out reading live TCP SSE events");
+    assert!(read_result.is_ok(), "等待真实 TCP SSE 实时事件超时");
     assert_eq!(observed_seqs, vec![1, 2]);
 
-    // Drop SSE connection and trigger graceful shutdown.
+    // 断开 SSE 连接并触发优雅停机。
     drop(sse_reader);
     let _ = shutdown_tx.send(());
     let server_res = tokio::time::timeout(Duration::from_secs(5), server_task)
         .await
-        .expect("server did not shut down in time")
+        .expect("服务端未在规定时间内完成停机")
         .unwrap();
-    assert!(server_res.is_ok(), "server returned error: {server_res:?}");
+    assert!(server_res.is_ok(), "服务端返回错误: {server_res:?}");
 }
 
 #[tokio::test]

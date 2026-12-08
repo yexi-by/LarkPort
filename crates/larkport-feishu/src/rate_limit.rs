@@ -4,7 +4,7 @@ use rand::RngExt as _;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-/// Token-bucket outbound rate limiter with randomized send jitter.
+/// 带随机发送抖动的令牌桶出站限流器。
 #[derive(Debug)]
 pub struct SendRateLimiter {
     rate_per_min: u32,
@@ -22,8 +22,7 @@ struct BucketState {
 }
 
 impl SendRateLimiter {
-    /// Creates a new rate limiter from `send_rate_limit_per_min` (`0` disables rate limiting)
-    /// and `send_jitter_ms` `[min, max]`.
+    /// 根据 `send_rate_limit_per_min`（`0` 表示关闭限流）和 `send_jitter_ms` `[min, max]` 创建限流器。
     #[must_use]
     pub fn new(rate_per_min: u32, jitter_ms: [u64; 2]) -> Self {
         let min_ms = jitter_ms[0].min(jitter_ms[1]);
@@ -48,7 +47,7 @@ impl SendRateLimiter {
         }
     }
 
-    /// Creates a rate limiter with explicit initial burst capacity (useful for testing).
+    /// 创建可显式指定初始突发容量的限流器（便于单元测试）。
     #[must_use]
     pub fn with_burst(rate_per_min: u32, burst: u32, jitter_ms: [u64; 2]) -> Self {
         let min_ms = jitter_ms[0].min(jitter_ms[1]);
@@ -69,7 +68,7 @@ impl SendRateLimiter {
         }
     }
 
-    /// Waits until a send token is available and then applies randomized jitter.
+    /// 等待直到获取一个发送令牌，随后施加随机抖动延迟。
     pub async fn acquire(&self) {
         if self.rate_per_min > 0 {
             loop {

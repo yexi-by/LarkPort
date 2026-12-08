@@ -5,13 +5,13 @@ import descriptorExt from "protobufjs/ext/descriptor.js";
 import type { CmdMapFile, CompileResult } from "./types.ts";
 
 export interface ProtoSourceFile {
-  /** Normalized POSIX path used as FileDescriptorProto.name (e.g. "larkport/im/v1/common.proto") */
+  /** 用作 FileDescriptorProto.name 的规范 POSIX 路径（如 "larkport/im/v1/common.proto"） */
   name: string;
   content: string;
 }
 
 export interface CompileOptions {
-  /** Optional cmd_map.json to cross-validate against compiled FileDescriptorSet */
+  /** 可选：用于与编译产物 FileDescriptorSet 交叉校验的 cmd_map.json */
   cmdMap?: CmdMapFile;
 }
 
@@ -51,7 +51,7 @@ interface DescriptorNamespace {
 const descriptorNs = descriptorExt as unknown as DescriptorNamespace;
 
 /**
- * Exact protoc ToJsonName() lowerCamelCase conversion.
+ * 严格对齐 protoc ToJsonName() 规则的 lowerCamelCase 转换。
  */
 export function toProtoJsonName(protoName: string): string {
   let result = "";
@@ -79,7 +79,7 @@ function toMapEntryName(protoFieldName: string): string {
 }
 
 /**
- * Load all `.proto` files from a file or directory, preserving POSIX relative paths.
+ * 从文件或目录加载全部 `.proto` 源码，并保留 POSIX 相对路径。
  */
 export async function loadProtoSources(
   inputPath: string,
@@ -100,7 +100,7 @@ export async function loadProtoSources(
   }
 
   if (!info.isDirectory()) {
-    throw new Error(`Proto input path is neither a file nor a directory: ${resolved}`);
+    throw new Error(`Proto 输入路径既不是文件也不是目录：${resolved}`);
   }
 
   const baseDir = protoRoot ? path.resolve(protoRoot) : resolved;
@@ -177,16 +177,16 @@ function topologicalSortFiles(files: ParsedFileMetadata[]): ParsedFileMetadata[]
   const byName = new Map<string, ParsedFileMetadata>();
   for (const f of files) {
     if (byName.has(f.name)) {
-      throw new Error(`Duplicate proto file name: ${f.name}`);
+      throw new Error(`存在重复的 .proto 文件名：${f.name}`);
     }
     byName.set(f.name, f);
   }
 
-  // Validate all imports exist in the input file set
+  // 校验全部 import 目标均存在于输入文件集中
   for (const f of files) {
     for (const imp of f.imports) {
       if (!byName.has(imp)) {
-        throw new Error(`Proto file "${f.name}" imports missing file "${imp}"`);
+        throw new Error(`Proto 文件 "${f.name}" 导入了缺失文件 "${imp}"`);
       }
     }
   }
@@ -198,7 +198,7 @@ function topologicalSortFiles(files: ParsedFileMetadata[]): ParsedFileMetadata[]
     const s = state.get(name);
     if (s === "visited") return;
     if (s === "visiting") {
-      throw new Error(`Circular proto import detected: ${[...chain, name].join(" -> ")}`);
+      throw new Error(`检测到 Proto 循环导入：${[...chain, name].join(" -> ")}`);
     }
     state.set(name, "visiting");
     const meta = byName.get(name)!;
@@ -227,7 +227,7 @@ function resolveFieldDescriptorType(field: protobuf.FieldBase): {
   const resolved = field.resolvedType;
   if (!resolved) {
     throw new Error(
-      `Unresolved type "${field.type}" on field "${field.parent?.fullName ?? ""}.${field.name}"`,
+      `字段 "${field.parent?.fullName ?? ""}.${field.name}" 引用了未解析的类型 "${field.type}"`,
     );
   }
   if (resolved instanceof protobuf.Type) {
@@ -237,22 +237,22 @@ function resolveFieldDescriptorType(field: protobuf.FieldBase): {
     return { type: 14, typeName: resolved.fullName };
   }
   throw new Error(
-    `Unsupported resolved type kind for "${field.type}" on field "${field.name}"`,
+    `字段 "${field.name}" 的已解析类型 "${field.type}" 种类不受支持`,
   );
 }
 
 function buildEnumDescriptor(en: protobuf.Enum): Record<string, unknown> {
   const entries = Object.entries(en.values);
   if (entries.length === 0) {
-    throw new Error(`Enum "${en.fullName}" must declare at least one value`);
+    throw new Error(`枚举 "${en.fullName}" 至少需声明一个枚举值`);
   }
 
   const allowAlias = Boolean(en.options?.allow_alias);
-  // Ensure the 0 value is placed first (strict proto3 requirement enforced by prost-reflect)
+  // 确保编号 0 的枚举值排在首位（prost-reflect 严格执行该 proto3 规范）
   const zeroEntry = entries.find(([, num]) => num === 0);
   if (!zeroEntry) {
     throw new Error(
-      `Proto3 enum "${en.fullName}" must define an enum value with number 0`,
+      `proto3 枚举 "${en.fullName}" 必须定义编号为 0 的枚举值`,
     );
   }
 
@@ -266,7 +266,7 @@ function buildEnumDescriptor(en: protobuf.Enum): Record<string, unknown> {
   for (const [name, number] of orderedEntries) {
     if (!allowAlias && seenNumbers.has(number)) {
       throw new Error(
-        `Duplicate enum value number ${number} in "${en.fullName}" without allow_alias`,
+        `枚举 "${en.fullName}" 未开启 allow_alias，却存在重复编号 ${number}`,
       );
     }
     seenNumbers.add(number);
@@ -292,7 +292,7 @@ function buildMessageDescriptor(
   const nestedEnums: Record<string, unknown>[] = [];
   const oneofDecls: Record<string, unknown>[] = [];
 
-  // Map oneof name -> index
+  // 建立 oneof 名称到索引的映射
   const oneofIndexByName = new Map<string, number>();
   for (const oneof of type.oneofsArray) {
     oneofIndexByName.set(oneof.name, oneofDecls.length);
@@ -310,12 +310,12 @@ function buildMessageDescriptor(
       (field.id >= 19000 && field.id <= 19999)
     ) {
       throw new Error(
-        `Invalid field number ${field.id} on "${type.fullName}.${field.name}"`,
+        `字段 "${type.fullName}.${field.name}" 的编号 ${field.id} 非法`,
       );
     }
     if (seenNumbers.has(field.id)) {
       throw new Error(
-        `Duplicate field number ${field.id} in message "${type.fullName}"`,
+        `消息 "${type.fullName}" 中存在重复字段编号 ${field.id}`,
       );
     }
     seenNumbers.add(field.id);
@@ -327,7 +327,7 @@ function buildMessageDescriptor(
       const keyTypeNum = SCALAR_TYPE_NUMBERS[mapField.keyType];
       if (keyTypeNum === undefined) {
         throw new Error(
-          `Invalid map key type "${mapField.keyType}" on "${type.fullName}.${field.name}"`,
+          `map 字段 "${type.fullName}.${field.name}" 的键类型 "${mapField.keyType}" 非法`,
         );
       }
       const valueResolved = resolveFieldDescriptorType(mapField);
@@ -363,8 +363,8 @@ function buildMessageDescriptor(
       fields.push({
         name: field.name,
         number: field.id,
-        label: 3, // LABEL_REPEATED
-        type: 11, // TYPE_MESSAGE
+        label: 3, // LABEL_REPEATED（重复字段）
+        type: 11, // TYPE_MESSAGE（消息类型）
         typeName: entryFullName,
         jsonName,
       });
@@ -403,7 +403,7 @@ function buildMessageDescriptor(
       fieldDesc.proto3Optional = true;
     }
 
-    // Only emit FieldOptions when actually present and valid for the field type
+    // 仅在字段选项确实存在且适用于当前字段类型时才写入 FieldOptions
     const fieldOpts: Record<string, unknown> = {};
     if (
       field.repeated &&
@@ -474,22 +474,22 @@ function collectDefinedSymbolsInFile(
 }
 
 /**
- * Compile `.proto` source files into a protoc-compliant binary `FileDescriptorSet`
- * compatible with Rust's `prost-reflect` dynamic DescriptorPool.
+ * 将 `.proto` 源码编译为符合 protoc 规范、可被 Rust 侧 `prost-reflect`
+ * 动态 DescriptorPool 直接加载的二进制 `FileDescriptorSet`。
  */
 export function compileProtoSources(
   sources: ProtoSourceFile[],
   options: CompileOptions = {},
 ): CompileResult {
   if (sources.length === 0) {
-    throw new Error("No .proto source files provided for compilation");
+    throw new Error("未提供任何可供编译的 .proto 源码文件");
   }
 
   const metadataList = sources.map((s) => parseSingleFileMetadata(s));
   const sortedMeta = topologicalSortFiles(metadataList);
   const sourceByName = new Map(sources.map((s) => [s.name, s]));
 
-  // Parse all files into a unified protobuf.Root (in topological order) with keepCase: true
+  // 按拓扑顺序将全部文件解析至同一个 protobuf.Root（保留原始字段名大小写 keepCase: true）
   const root = new protobuf.Root();
   for (const meta of sortedMeta) {
     const src = sourceByName.get(meta.name)!;
@@ -537,7 +537,7 @@ export function compileProtoSources(
     const definedHere = collectDefinedSymbolsInFile(meta.packageName, messageType, enumType);
     symbolsByFile.set(meta.name, definedHere);
 
-    // Ensure every referenced external symbol is available in declared dependencies
+    // 确保每个引用的外部符号都已在声明的依赖文件中定义
     const depSet = new Set(meta.imports);
     for (const refType of referencedTypes) {
       if (definedHere.has(refType)) continue;
@@ -549,13 +549,13 @@ export function compileProtoSources(
         }
       }
       if (!foundInDep) {
-        // Check if defined in an earlier file and add missing dependency automatically
+        // 若该符号定义在更早的文件中，自动补齐隐式依赖并记录告警
         for (const [prevFile, prevSymbols] of symbolsByFile) {
           if (prevFile !== meta.name && prevSymbols.has(refType)) {
             depSet.add(prevFile);
             foundInDep = true;
             warnings.push(
-              `Added implicit dependency "${prevFile}" to "${meta.name}" for symbol "${refType}"`,
+              `已为 "${meta.name}" 自动补充隐式依赖 "${prevFile}"（用于解析符号 "${refType}"）`,
             );
             break;
           }
@@ -563,7 +563,7 @@ export function compileProtoSources(
       }
       if (!foundInDep) {
         throw new Error(
-          `File "${meta.name}" references symbol "${refType}" which is not defined in this file or its dependencies`,
+          `文件 "${meta.name}" 引用的符号 "${refType}" 未在本文件及其依赖中定义`,
         );
       }
     }
@@ -589,24 +589,24 @@ export function compileProtoSources(
   });
   const verifyErr = descriptorNs.FileDescriptorSet.verify(fdsMessage);
   if (verifyErr) {
-    throw new Error(`FileDescriptorSet verification failed: ${verifyErr}`);
+    throw new Error(`FileDescriptorSet 校验失败：${verifyErr}`);
   }
 
   const encoded = descriptorNs.FileDescriptorSet.encode(fdsMessage).finish();
   const descriptorBytes = new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength);
 
-  // Self-verify binary round-trip via both raw FileDescriptorSet decode and protobuf.Root.fromDescriptor
+  // 通过原生 FileDescriptorSet 解码与 protobuf.Root.fromDescriptor 进行二进制往返自检
   const decodedCheck = descriptorNs.FileDescriptorSet.decode(descriptorBytes);
   const decodedFiles = (decodedCheck as unknown as { file?: unknown[] }).file ?? [];
   if (decodedFiles.length !== fileDescriptors.length) {
     throw new Error(
-      `Binary round-trip mismatch: expected ${fileDescriptors.length} files, decoded ${decodedFiles.length}`,
+      `二进制往返校验不匹配：预期 ${fileDescriptors.length} 个文件，实际解码 ${decodedFiles.length} 个`,
     );
   }
   const roundTrippedRoot = protobuf.Root.fromDescriptor(descriptorBytes, { keepCase: true });
   roundTrippedRoot.resolveAll();
 
-  // Cross-validate cmd_map.json if provided
+  // 若传入 cmd_map.json，则进行交叉校验
   let validatedCommands = 0;
   if (options.cmdMap) {
     validateCmdMapAgainstMessages(options.cmdMap, allMessagesNoDot);
@@ -624,7 +624,7 @@ export function compileProtoSources(
 }
 
 /**
- * Decode a binary FileDescriptorSet into a structured plain JS object for inspection/diffing.
+ * 将二进制 FileDescriptorSet 解码为结构化普通 JS 对象，便于检查与差异比对。
  */
 export function decodeDescriptorSetBytes(bytes: Uint8Array): {
   file: Array<{
@@ -653,7 +653,7 @@ export function decodeDescriptorSetBytes(bytes: Uint8Array): {
 }
 
 /**
- * Validate cmd_map.json uniqueness and ensure every referenced message exists in descriptor.bin.
+ * 校验 cmd_map.json 中的命令唯一性，并确保所有引用的消息均存在于 descriptor.bin 中。
  */
 export function validateCmdMapAgainstMessages(
   cmdMap: CmdMapFile,
@@ -665,25 +665,25 @@ export function validateCmdMapAgainstMessages(
 
   for (const entry of cmdMap.commands) {
     if (!Number.isInteger(entry.cmd) || entry.cmd <= 0) {
-      errors.push(`Command "${entry.name}" has invalid cmd id: ${entry.cmd}`);
+      errors.push(`命令 "${entry.name}" 的 cmd 编号非法：${entry.cmd}`);
     }
     if (seenCmds.has(entry.cmd)) {
-      errors.push(`Duplicate command id ${entry.cmd} (command "${entry.name}")`);
+      errors.push(`存在重复的命令编号 ${entry.cmd}（命令 "${entry.name}"）`);
     }
     seenCmds.add(entry.cmd);
 
     if (!entry.name.trim()) {
-      errors.push(`Command with id ${entry.cmd} has empty name`);
+      errors.push(`编号为 ${entry.cmd} 的命令缺少名称`);
     }
     if (seenNames.has(entry.name)) {
-      errors.push(`Duplicate command name "${entry.name}"`);
+      errors.push(`存在重复的命令名称 "${entry.name}"`);
     }
     seenNames.add(entry.name);
 
     const reqName = entry.request_type.replace(/^\./, "");
     if (!availableMessagesNoDot.has(reqName)) {
       errors.push(
-        `Command "${entry.name}" (cmd ${entry.cmd}) references missing request_type "${entry.request_type}"`,
+        `命令 "${entry.name}"（cmd ${entry.cmd}）引用了缺失的 request_type "${entry.request_type}"`,
       );
     }
 
@@ -691,19 +691,19 @@ export function validateCmdMapAgainstMessages(
       const resName = entry.response_type.replace(/^\./, "");
       if (!availableMessagesNoDot.has(resName)) {
         errors.push(
-          `Command "${entry.name}" (cmd ${entry.cmd}) references missing response_type "${entry.response_type}"`,
+          `命令 "${entry.name}"（cmd ${entry.cmd}）引用了缺失的 response_type "${entry.response_type}"`,
         );
       }
     }
   }
 
   if (errors.length > 0) {
-    throw new Error(`cmd_map.json validation failed:\n- ${errors.join("\n- ")}`);
+    throw new Error(`cmd_map.json 校验失败：\n- ${errors.join("\n- ")}`);
   }
 }
 
 /**
- * Convenience helper: compile a directory or file of `.proto` sources on disk.
+ * 便捷入口：编译磁盘上的单个 `.proto` 文件或整个目录。
  */
 export async function compileProtoDirectory(
   inputPath: string,

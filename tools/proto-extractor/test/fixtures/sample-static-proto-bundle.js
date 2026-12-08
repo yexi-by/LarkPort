@@ -1,4 +1,4 @@
-// Realistic static-module protobufjs Reader/Writer codecs + plain Command table.
+// 模拟包含静态模块 protobufjs Reader/Writer 编解码器与普通 Command 表的分片。
 export const GatewayCommand = {
   PULL_PINNED_MESSAGES: 7002,
   PUT_PIN_MESSAGE: 7003,

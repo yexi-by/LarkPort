@@ -97,11 +97,10 @@ CREATE INDEX IF NOT EXISTS idx_outbound_msg_id ON outbound_fingerprints(account_
 
 type DbJob = Box<dyn FnOnce(&mut Connection, &broadcast::Sender<Arc<EventEnvelope>>) + Send>;
 
-/// Async non-blocking handle to the SQLite WAL store.
+/// SQLite WAL 存储的异步非阻塞句柄。
 ///
-/// All SQLite operations execute sequentially on a dedicated background OS thread so
-/// Tokio runtime threads are never blocked and global `seq_id` emission + broadcast
-/// ordering stays strictly monotonic.
+/// 所有 SQLite 操作均在独立的后台系统线程上顺序执行，避免阻塞 Tokio 运行时线程，
+/// 同时确保全局 `seq_id` 分配与事件广播顺序严格单调递增。
 #[derive(Clone)]
 pub struct Store {
     tx: std_mpsc::Sender<DbJob>,
@@ -114,7 +113,7 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens (or initializes) `<db_path>` in WAL mode and starts the dedicated SQLite worker.
+    /// 以 WAL 模式打开（或初始化）`<db_path>`，并启动专用的 SQLite 工作线程。
     pub async fn open(
         db_path: PathBuf,
         event_bus: broadcast::Sender<Arc<EventEnvelope>>,
@@ -124,7 +123,7 @@ impl Store {
         {
             fs::create_dir_all(parent).map_err(|err| {
                 LarkPortError::Internal(format!(
-                    "failed to create SQLite directory '{}': {err}",
+                    "创建 SQLite 目录 '{}' 失败: {err}",
                     parent.display()
                 ))
             })?;
@@ -153,11 +152,11 @@ impl Store {
                 }
             })
             .map_err(|err| {
-                LarkPortError::Internal(format!("failed to spawn SQLite worker thread: {err}"))
+                LarkPortError::Internal(format!("启动 SQLite 工作线程失败: {err}"))
             })?;
 
         init_rx.await.map_err(|_| {
-            LarkPortError::Internal("SQLite worker exited before initialization".to_owned())
+            LarkPortError::Internal("SQLite 工作线程在初始化完成前退出".to_owned())
         })??;
 
         Ok(Self { tx })
@@ -176,13 +175,13 @@ impl Store {
         });
         self.tx
             .send(job)
-            .map_err(|_| LarkPortError::Internal("SQLite worker thread stopped".to_owned()))?;
+            .map_err(|_| LarkPortError::Internal("SQLite 工作线程已停止".to_owned()))?;
         reply_rx.await.map_err(|_| {
-            LarkPortError::Internal("SQLite worker dropped response channel".to_owned())
+            LarkPortError::Internal("SQLite 工作线程已关闭响应通道".to_owned())
         })?
     }
 
-    /// Returns the active SQLite `journal_mode` pragma value (expected `"wal"`).
+    /// 返回当前 SQLite `journal_mode` 配置值（预期为 `"wal"`）。
     pub async fn journal_mode(&self) -> Result<String> {
         self.exec(|conn, _| {
             let mode: String = conn
@@ -193,7 +192,7 @@ impl Store {
         .await
     }
 
-    /// Returns all non-internal user table names sorted alphabetically.
+    /// 返回所有非内部用户表名，按字母序升序排列。
     pub async fn table_names(&self) -> Result<Vec<String>> {
         self.exec(|conn, _| {
             let mut stmt = conn
@@ -215,7 +214,7 @@ impl Store {
         .await
     }
 
-    /// Inserts or updates an account row.
+    /// 插入或更新账号记录。
     pub async fn upsert_account(&self, summary: &AccountSummary) -> Result<()> {
         let summary = summary.clone();
         self.exec(move |conn, _| {
@@ -245,7 +244,7 @@ impl Store {
         .await
     }
 
-    /// Updates account status and persists an `account.status_changed` event if status transitioned.
+    /// 更新账号状态；若状态发生变化，则持久化并广播 `account.status_changed` 事件。
     pub async fn set_account_status_and_emit(
         &self,
         account_id: String,
@@ -293,7 +292,7 @@ impl Store {
             .map_err(sqlite_err)?;
 
             let summary = read_account_row(&tx, &account_id)?
-                .ok_or_else(|| LarkPortError::Internal("account row missing after upsert".to_owned()))?;
+                .ok_or_else(|| LarkPortError::Internal("更新账号记录后未查询到对应行".to_owned()))?;
 
             let emitted = if prev_status != Some(status) {
                 let previous_status = prev_status.unwrap_or(AccountStatus::Idle);
@@ -327,14 +326,14 @@ impl Store {
         .await
     }
 
-    /// Fetches a single account summary.
+    /// 查询单个账号摘要。
     pub async fn get_account(&self, account_id: &str) -> Result<Option<AccountSummary>> {
         let account_id = account_id.to_owned();
         self.exec(move |conn, _| read_account_row(conn, &account_id))
             .await
     }
 
-    /// Lists all configured accounts sorted by `account_id`.
+    /// 列出全部已配置账号，按 `account_id` 升序排列。
     pub async fn list_accounts(&self) -> Result<Vec<AccountSummary>> {
         self.exec(|conn, _| {
             let mut stmt = conn
@@ -355,7 +354,7 @@ impl Store {
         .await
     }
 
-    /// Deletes an account record, optionally purging all associated data across all tables.
+    /// 删除账号记录，可选同时清除所有关联表中的历史数据。
     pub async fn delete_account(&self, account_id: &str, purge_data: bool) -> Result<bool> {
         let account_id = account_id.to_owned();
         self.exec(move |conn, _| {
@@ -401,7 +400,7 @@ impl Store {
         .await
     }
 
-    /// Upserts chat metadata without advancing `last_position` (so backfill gap tracking stays accurate).
+    /// 插入或更新会话元数据，但不推进 `last_position`（以保持补拉缺口检测准确）。
     pub async fn upsert_chat_metadata(&self, account_id: &str, detail: &ChatDetail) -> Result<()> {
         let account_id = account_id.to_owned();
         let detail = detail.clone();
@@ -409,7 +408,7 @@ impl Store {
             .await
     }
 
-    /// Advances `chats.last_position` monotonically after backfill confirms `[start..=new_pos]`.
+    /// 补拉确认 `[start..=new_pos]` 区间后，单调推进 `chats.last_position`。
     pub async fn advance_chat_last_position(
         &self,
         account_id: &str,
@@ -432,7 +431,7 @@ impl Store {
         .await
     }
 
-    /// Returns a chat and its owning `account_id`, optionally scoped to `account_id`.
+    /// 查询单个会话及其所属 `account_id`（可按 `account_id` 限定范围）。
     pub async fn get_chat(
         &self,
         account_id: Option<&str>,
@@ -465,7 +464,7 @@ impl Store {
         .await
     }
 
-    /// Lists chats filtered by optional `account_id` and case-insensitive substring `query`.
+    /// 列出本地缓存的会话列表，支持按 `account_id` 和不区分大小写的 `query` 子串过滤。
     pub async fn list_chats(
         &self,
         account_id: Option<&str>,
@@ -512,7 +511,7 @@ impl Store {
         .await
     }
 
-    /// Looks up cached chatter info along with `cached_at` epoch milliseconds.
+    /// 查询本地缓存的联系人信息及其 `cached_at` 毫秒时间戳。
     pub async fn get_chatter(
         &self,
         account_id: &str,
@@ -546,7 +545,7 @@ impl Store {
         .await
     }
 
-    /// Upserts one or more resolved chatters into the local cache.
+    /// 批量写入或更新本地联系人缓存。
     pub async fn upsert_chatters(&self, account_id: &str, chatters: &[ChatterInfo]) -> Result<()> {
         if chatters.is_empty() {
             return Ok(());
@@ -587,7 +586,7 @@ impl Store {
         .await
     }
 
-    /// Pre-registers a client-generated `cid` before sending an outbound message.
+    /// 发送出站消息前预先登记客户端生成的 `cid`。
     pub async fn register_outbound_cid(&self, account_id: &str, cid: &str) -> Result<()> {
         let account_id = account_id.to_owned();
         let cid = cid.to_owned();
@@ -605,7 +604,7 @@ impl Store {
         .await
     }
 
-    /// Associates the upstream `msg_id` with `cid` in `outbound_fingerprints`.
+    /// 在 `outbound_fingerprints` 中将上游返回的 `msg_id` 关联到 `cid`。
     pub async fn register_outbound_msg_id(
         &self,
         account_id: &str,
@@ -631,7 +630,7 @@ impl Store {
         .await
     }
 
-    /// Returns `true` if `msg_id_or_cid` matches a recorded outbound fingerprint (`msg_id` or `cid`).
+    /// 判断 `msg_id_or_cid` 是否命中已登记的出站指纹（匹配 `msg_id` 或 `cid`）。
     pub async fn has_outbound_fingerprint(
         &self,
         account_id: &str,
@@ -655,10 +654,10 @@ impl Store {
         .await
     }
 
-    /// Atomically persists a normalized message (deduplicated by `(account_id, msg_id)`),
-    /// allocates a global monotonic `seq_id`, writes `events`, and broadcasts the `EventEnvelope`.
+    /// 原子持久化规范化消息（按 `(account_id, msg_id)` 去重）、分配全局单调 `seq_id`、
+    /// 写入 `events` 表并向广播总线发送 `EventEnvelope`。
     ///
-    /// Returns `Ok(None)` when `(account_id, msg_id)` was already ingested.
+    /// 若 `(account_id, msg_id)` 已存在，则返回 `Ok(None)`。
     pub async fn ingest_message_and_emit(
         &self,
         account_id: &str,
@@ -672,7 +671,7 @@ impl Store {
             let tx = conn.transaction().map_err(sqlite_err)?;
 
             let payload_json = serde_json::to_string(&msg).map_err(|err| {
-                LarkPortError::Internal(format!("failed to serialize NormalizedMessage: {err}"))
+                LarkPortError::Internal(format!("序列化 NormalizedMessage 失败: {err}"))
             })?;
 
             let inserted = tx
@@ -715,7 +714,7 @@ impl Store {
                 return Ok(None);
             }
 
-            // Upsert chat record and update contiguous `last_position` for realtime delivery.
+            // 更新会话记录，并在实时投递连续时推进 `last_position`。
             let existing_pos: Option<i64> = tx
                 .query_row(
                     "SELECT last_position FROM chats WHERE account_id = ?1 AND chat_id = ?2",
@@ -749,8 +748,8 @@ impl Store {
                     .map_err(sqlite_err)?;
                 }
                 Some(local_pos) => {
-                    // Only advance `last_position` on realtime messages if strictly contiguous
-                    // (`pos == local_pos + 1`) so gaps remain visible to the Backfill Engine.
+                    // 仅当实时消息位置严格连续（`pos == local_pos + 1`）时才推进 `last_position`，
+                    // 以免掩盖中间缺口导致补拉引擎漏拉。
                     let next_pos = if mode == DeliveryMode::Realtime
                         && let Some(pos) = msg.position
                         && pos == local_pos + 1
@@ -805,7 +804,7 @@ impl Store {
         .await
     }
 
-    /// Archives history messages fetched on demand without emitting live SSE events.
+    /// 仅归档按需拉取的历史消息，不向实时 SSE 总线发送事件。
     pub async fn archive_messages_only(
         &self,
         account_id: &str,
@@ -840,7 +839,7 @@ impl Store {
                 for msg in &messages {
                     let payload_json = serde_json::to_string(msg).map_err(|err| {
                         LarkPortError::Internal(format!(
-                            "failed to serialize NormalizedMessage: {err}"
+                            "序列化 NormalizedMessage 失败: {err}"
                         ))
                     })?;
                     let changed = stmt
@@ -873,7 +872,7 @@ impl Store {
         .await
     }
 
-    /// Persists and broadcasts a `message.recalled` event.
+    /// 持久化并广播 `message.recalled` 事件。
     pub async fn emit_message_recalled(
         &self,
         account_id: &str,
@@ -905,12 +904,12 @@ impl Store {
         .await
     }
 
-    /// Returns the highest global `seq_id` ever issued (0 if no events exist yet).
+    /// 返回迄今签发的最大全局 `seq_id`（尚无事件时为 0）。
     pub async fn latest_seq_id(&self) -> Result<u64> {
         self.exec(|conn, _| query_latest_seq_id(conn)).await
     }
 
-    /// Queries persisted events strictly after `since_seq` ordered by `seq_id ASC`.
+    /// 查询 `seq_id` 严格大于 `since_seq` 的已持久化事件，按 `seq_id` 升序返回。
     pub async fn query_events_after(
         &self,
         account_id: Option<&str>,
@@ -947,7 +946,7 @@ impl Store {
             for row in rows {
                 let raw = row.map_err(sqlite_err)?;
                 let env: EventEnvelope = serde_json::from_str(&raw).map_err(|err| {
-                    LarkPortError::Internal(format!("corrupted EventEnvelope JSON in DB: {err}"))
+                    LarkPortError::Internal(format!("数据库中的 EventEnvelope JSON 已损坏: {err}"))
                 })?;
                 events.push(env);
             }
@@ -956,7 +955,7 @@ impl Store {
         .await
     }
 
-    /// Queries historical events for replay (`--last N` or `--since <seq>`), always returning ascending `seq_id`.
+    /// 查询用于历史回放的事件（支持 `--last N` 或 `--since <seq>`），始终按 `seq_id` 升序返回。
     pub async fn replay_events(&self, query: EventReplayQuery) -> Result<EventReplayResponse> {
         self.exec(move |conn, _| {
             let limit = query.limit.unwrap_or(50).clamp(1, 1000) as i64;
@@ -1002,7 +1001,7 @@ impl Store {
             for row in rows {
                 let raw = row.map_err(sqlite_err)?;
                 let env: EventEnvelope = serde_json::from_str(&raw).map_err(|err| {
-                    LarkPortError::Internal(format!("corrupted EventEnvelope JSON in DB: {err}"))
+                    LarkPortError::Internal(format!("数据库中的 EventEnvelope JSON 已损坏: {err}"))
                 })?;
                 events.push(env);
             }
@@ -1019,7 +1018,7 @@ impl Store {
         .await
     }
 
-    /// Looks up a single archived message by ID (optionally scoped to `account_id`).
+    /// 按消息 ID 查询单条已归档消息（可按 `account_id` 限定范围）。
     pub async fn get_message(
         &self,
         account_id: Option<&str>,
@@ -1050,7 +1049,7 @@ impl Store {
                 Some((aid, raw)) => {
                     let msg: NormalizedMessage = serde_json::from_str(&raw).map_err(|err| {
                         LarkPortError::Internal(format!(
-                            "corrupted NormalizedMessage JSON in DB: {err}"
+                            "数据库中的 NormalizedMessage JSON 已损坏: {err}"
                         ))
                     })?;
                     Ok(Some((aid, msg)))
@@ -1061,8 +1060,7 @@ impl Store {
         .await
     }
 
-    /// Fetches archived chat messages in chronological order (`oldest -> newest`),
-    /// returning `(messages, has_more)`.
+    /// 按时间先后顺序（从旧到新）分页读取已归档的会话消息，返回 `(messages, has_more)`。
     pub async fn get_chat_messages(
         &self,
         account_id: Option<&str>,
@@ -1099,7 +1097,7 @@ impl Store {
                 let raw = row.map_err(sqlite_err)?;
                 let msg: NormalizedMessage = serde_json::from_str(&raw).map_err(|err| {
                     LarkPortError::Internal(format!(
-                        "corrupted NormalizedMessage JSON in DB: {err}"
+                        "数据库中的 NormalizedMessage JSON 已损坏: {err}"
                     ))
                 })?;
                 msgs.push(msg);
@@ -1115,9 +1113,9 @@ impl Store {
         .await
     }
 
-    /// Prunes `events` older than `event_retention_days` and `outbound_fingerprints` older than 24h.
+    /// 清理早于 `event_retention_days` 天的 `events` 以及超过 24 小时的 `outbound_fingerprints`。
     ///
-    /// Returns `(deleted_events, deleted_fingerprints)`.
+    /// 返回 `(deleted_events, deleted_fingerprints)`。
     pub async fn prune_retention(
         &self,
         event_retention_days: u32,
@@ -1151,7 +1149,7 @@ impl Store {
 fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection> {
     let conn = Connection::open(db_path).map_err(|err| {
         LarkPortError::Internal(format!(
-            "failed to open SQLite database '{}': {err}",
+            "打开 SQLite 数据库 '{}' 失败: {err}",
             db_path.display()
         ))
     })?;
@@ -1207,7 +1205,7 @@ where
     envelope.emitted_at = emitted_at;
 
     let envelope_json = serde_json::to_string(&envelope).map_err(|err| {
-        LarkPortError::Internal(format!("failed to serialize EventEnvelope: {err}"))
+        LarkPortError::Internal(format!("序列化 EventEnvelope 失败: {err}"))
     })?;
 
     tx.execute(
@@ -1335,7 +1333,7 @@ fn map_chat_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, ChatDetail
 }
 
 fn sqlite_err(err: rusqlite::Error) -> LarkPortError {
-    LarkPortError::Internal(format!("SQLite error: {err}"))
+    LarkPortError::Internal(format!("SQLite 错误: {err}"))
 }
 
 const fn chat_type_to_str(t: ChatType) -> &'static str {

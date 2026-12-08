@@ -1,4 +1,4 @@
-//! Axum HTTP + SSE API v1 server with single-key Bearer authentication.
+//! 基于 Axum 与单密钥 Bearer 鉴权的 HTTP + SSE API v1 服务端。
 
 mod auth;
 mod error;
@@ -19,12 +19,12 @@ use larkport_types::{LarkPortError, Result, ServerConfig};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
-/// Default SSE heartbeat emission interval (15 seconds).
+/// 默认 SSE 心跳发送间隔（15 秒）。
 pub const DEFAULT_SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
-/// Default maximum multipart media upload body size (200 MiB).
+/// 默认 multipart 媒体上传请求体上限（200 MiB）。
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
 
-/// Runtime options tuning server transport limits and SSE keepalive cadence.
+/// 用于调整服务端传输限制与 SSE 心跳节奏的运行时选项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerOptions {
     pub heartbeat_interval: Duration,
@@ -47,16 +47,15 @@ pub(crate) struct AppState {
     pub(crate) options: ServerOptions,
 }
 
-/// Builds the complete API v1 Axum [`Router`] with single-key Bearer authentication.
+/// 构建完整的 API v1 Axum [`Router`]，并启用单密钥 Bearer 鉴权。
 ///
-/// Every `/api/v1/*` route is protected by `Authorization: Bearer <auth_token>` EXCEPT
-/// `GET /api/v1/health`, which remains public for Docker `HEALTHCHECK` and liveness probes.
+/// 除 `GET /api/v1/health` 外（保留为公开接口以供 Docker `HEALTHCHECK` 与存活探针使用），
+/// 所有 `/api/v1/*` 路由均受 `Authorization: Bearer <auth_token>` 保护。
 pub fn build_router(engine: Arc<dyn LarkPortEngine>, auth_token: String) -> Router {
     build_router_with_options(engine, auth_token, ServerOptions::default())
 }
 
-/// Builds the API v1 [`Router`] with custom [`ServerOptions`] (useful for tuning heartbeat
-/// intervals or upload limits in tests and deployments).
+/// 使用自定义 [`ServerOptions`] 构建 API v1 [`Router`]（便于在测试与部署中调整心跳间隔或上传上限）。
 pub fn build_router_with_options(
     engine: Arc<dyn LarkPortEngine>,
     auth_token: String,
@@ -72,7 +71,7 @@ pub fn build_router_with_options(
         post(routes::upload_media).layer(DefaultBodyLimit::max(options.max_upload_bytes));
 
     let trace_layer = TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
-        // Log only method and path (omit query string and Authorization header so secrets never leak).
+        // 仅记录请求方法与路径，省略查询字符串与 Authorization 请求头以防密钥泄漏。
         tracing::info_span!(
             "http_request",
             method = %request.method(),
@@ -81,11 +80,11 @@ pub fn build_router_with_options(
     });
 
     Router::new()
-        // Public health probe (exempted inside require_bearer_auth for GET /api/v1/health)
+        // 公开健康探针（GET /api/v1/health 在 require_bearer_auth 中豁免鉴权）
         .route("/api/v1/health", get(routes::health))
-        // System status
+        // 系统状态
         .route("/api/v1/status", get(routes::status))
-        // Accounts & remote QR login
+        // 账号管理与远程扫码登录
         .route("/api/v1/accounts", get(routes::list_accounts))
         .route(
             "/api/v1/accounts/{account_id}/qr-login/start",
@@ -104,10 +103,10 @@ pub fn build_router_with_options(
             post(routes::reconnect_account),
         )
         .route("/api/v1/accounts/{account_id}", delete(routes::delete_account))
-        // Event stream (SSE) & historical replay
+        // 事件流（SSE）与历史回放
         .route("/api/v1/events/stream", get(sse::stream_events))
         .route("/api/v1/events/replay", get(routes::replay_events))
-        // Chats, history, single message lookup, search & P2P
+        // 会话、历史消息、单条消息查询、搜索与单聊
         .route("/api/v1/chats", get(routes::list_chats))
         .route("/api/v1/chats/p2p", post(routes::create_p2p))
         .route("/api/v1/chats/{chat_id}", get(routes::get_chat))
@@ -117,7 +116,7 @@ pub fn build_router_with_options(
         )
         .route("/api/v1/messages/{msg_id}", get(routes::get_message))
         .route("/api/v1/search", get(routes::search))
-        // Outbound message operations
+        // 出站消息操作
         .route("/api/v1/messages/send", post(routes::send_message))
         .route(
             "/api/v1/messages/{msg_id}/recall",
@@ -133,10 +132,10 @@ pub fn build_router_with_options(
         )
         .route("/api/v1/messages/forward", post(routes::forward_messages))
         .route("/api/v1/chats/{chat_id}/read", post(routes::mark_read))
-        // Media relay
+        // 媒体中转
         .route("/api/v1/media/upload", media_upload_route)
         .route("/api/v1/media/download", get(routes::download_media))
-        // Dynamic raw RPC escape hatch
+        // 动态原始 RPC 逃生通道
         .route("/api/v1/raw/rpc", post(routes::raw_rpc))
         .fallback(error::not_found_handler)
         .layer(middleware::from_fn_with_state(
@@ -147,12 +146,12 @@ pub fn build_router_with_options(
         .layer(trace_layer)
 }
 
-/// Binds `config.server.bind` and runs the API v1 server until Ctrl+C or SIGTERM is received.
+/// 绑定 `config.server.bind` 并运行 API v1 服务，直至收到 Ctrl+C 或 SIGTERM 信号。
 pub async fn run_server(config: ServerConfig, engine: Arc<dyn LarkPortEngine>) -> Result<()> {
     run_server_with_shutdown(config, engine, shutdown_signal()).await
 }
 
-/// Binds `config.server.bind` and runs the API v1 server until `shutdown` completes.
+/// 绑定 `config.server.bind` 并运行 API v1 服务，直至 `shutdown` Future 完成。
 pub async fn run_server_with_shutdown<F>(
     config: ServerConfig,
     engine: Arc<dyn LarkPortEngine>,
@@ -169,7 +168,7 @@ where
         .await
         .map_err(|err| {
             LarkPortError::Internal(format!(
-                "failed to bind HTTP server on '{}': {err}",
+                "HTTP 服务监听 '{}' 失败: {err}",
                 config.server.bind
             ))
         })?;
@@ -178,19 +177,19 @@ where
     tracing::info!(
         bind = %config.server.bind,
         local_addr = ?local_addr,
-        "LarkPort HTTP + SSE API v1 server listening"
+        "LarkPort HTTP + SSE API v1 服务已开始监听"
     );
 
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await
-        .map_err(|err| LarkPortError::Internal(format!("HTTP server terminated with error: {err}")))
+        .map_err(|err| LarkPortError::Internal(format!("HTTP 服务异常终止: {err}")))
 }
 
 async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {
-            tracing::error!(error = %err, "failed to register Ctrl+C signal handler");
+            tracing::error!(error = %err, "注册 Ctrl+C 信号处理器失败");
         }
     };
 
@@ -201,7 +200,7 @@ async fn shutdown_signal() {
                 sigterm.recv().await;
             }
             Err(err) => {
-                tracing::error!(error = %err, "failed to register SIGTERM signal handler");
+                tracing::error!(error = %err, "注册 SIGTERM 信号处理器失败");
                 std::future::pending::<()>().await;
             }
         }
@@ -212,10 +211,10 @@ async fn shutdown_signal() {
 
     tokio::select! {
         () = ctrl_c => {
-            tracing::info!("received Ctrl+C signal; starting graceful shutdown");
+            tracing::info!("收到 Ctrl+C 信号，开始优雅停机");
         }
         () = terminate => {
-            tracing::info!("received SIGTERM signal; starting graceful shutdown");
+            tracing::info!("收到 SIGTERM 信号，开始优雅停机");
         }
     }
 }

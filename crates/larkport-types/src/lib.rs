@@ -17,7 +17,7 @@ pub use message::*;
 pub use region::*;
 pub use traits::*;
 
-/// Canonical workspace crate version string exposed in health/status endpoints.
+/// 通过健康检查与状态接口对外暴露的工作区标准版本号。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]

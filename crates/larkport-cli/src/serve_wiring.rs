@@ -5,7 +5,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::error::{CliError, CliResult};
 
-/// Validated runtime configuration prepared for `larkport serve`.
+/// 已完成校验的 `larkport serve` 运行时启动配置。
 #[derive(Debug, Clone)]
 pub struct ValidatedServerBoot {
     pub config: ServerConfig,
@@ -13,8 +13,8 @@ pub struct ValidatedServerBoot {
     pub master_key_configured: bool,
 }
 
-/// Loads and validates `server.toml` along with required single-key Bearer auth token
-/// (`LARKPORT_TOKEN` / `server.auth_token`) and optional 32-byte hex master key.
+/// 加载并校验 `server.toml`，同时解析必需的单一 Bearer 鉴权令牌
+/// （`LARKPORT_TOKEN` / `server.auth_token`）以及可选的 32 字节十六进制主密钥。
 pub fn load_and_validate_server_config<F>(
     config_path: &Path,
     env_get: F,
@@ -37,7 +37,7 @@ where
     })
 }
 
-/// Initializes structured tracing strictly to `stderr` so `stdout` remains unpolluted.
+/// 初始化结构化日志并严格输出到 `stderr`，避免污染 `stdout`。
 pub fn init_server_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
@@ -46,7 +46,7 @@ pub fn init_server_tracing() {
         .try_init();
 }
 
-/// Backend startup entrypoint for `larkport serve --config <path>`.
+/// `larkport serve --config <path>` 的服务端启动入口。
 pub async fn run(config_path: &Path) -> CliResult<()> {
     init_server_tracing();
     let boot = load_and_validate_server_config(config_path, |name| std::env::var(name).ok())?;
@@ -55,7 +55,7 @@ pub async fn run(config_path: &Path) -> CliResult<()> {
         bind = %boot.config.server.bind,
         data_dir = %boot.config.server.data_dir.display(),
         master_key_configured = boot.master_key_configured,
-        "starting LarkPort server"
+        "正在启动 LarkPort 服务端"
     );
 
     start_server_backend(boot.config).await
@@ -70,7 +70,7 @@ fn load_registry(config: &ServerConfig) -> CliResult<std::sync::Arc<larkport_pro
         (Some(desc), Some(cmd_map)) => larkport_proto::DynamicRegistry::load_from_files(desc, cmd_map),
         (Some(_), None) | (None, Some(_)) => {
             return Err(CliError::invalid_arg(
-                "feishu.descriptor_path and feishu.cmd_map_path must either both be set or both be omitted",
+                "feishu.descriptor_path 与 feishu.cmd_map_path 必须同时配置或同时省略",
             ));
         }
         (None, None) => larkport_proto::DynamicRegistry::load_embedded(),
@@ -102,7 +102,7 @@ async fn start_server_backend(config: ServerConfig) -> CliResult<()> {
     serve_result
 }
 
-/// Runs the full LarkPort server backend with an injected graceful shutdown future (used in E2E tests).
+/// 使用外部注入的优雅停机信号运行完整 LarkPort 服务端（用于端到端测试）。
 #[cfg(feature = "server-runtime")]
 pub async fn run_with_shutdown<F>(config: ServerConfig, shutdown: F) -> CliResult<()>
 where
@@ -132,7 +132,7 @@ where
 #[cfg(not(feature = "server-runtime"))]
 async fn start_server_backend(_config: ServerConfig) -> CliResult<()> {
     Err(CliError::invalid_arg(
-        "this binary was compiled without the 'server-runtime' feature; rebuild with default features to run 'larkport serve'",
+        "当前可执行文件未启用 server-runtime 特性；请使用默认特性重新编译后再运行 larkport serve",
     ))
 }
 

@@ -6,11 +6,10 @@ use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 
 use crate::FeishuConfig;
 
-/// Default browser-like User-Agent used for Feishu/Lark Web protocol requests.
+/// 飞书 / Lark Web 协议请求默认使用的类浏览器 User-Agent。
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/// Overridable set of upstream Feishu / Lark Web endpoints (primarily for mock testing
-/// or custom enterprise/private deployments).
+/// 可覆写的飞书 / Lark Web 上游端点集合（主要用于本地 mock 测试或企业私有化部署）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointOverrides {
     pub web_origin: String,
@@ -22,7 +21,7 @@ pub struct EndpointOverrides {
 }
 
 impl EndpointOverrides {
-    /// Constructs default production endpoints for a [`Region`].
+    /// 为指定 [`Region`] 构造默认生产环境端点集合。
     #[must_use]
     pub fn from_region(region: Region) -> Self {
         let ep = region.endpoints();
@@ -36,8 +35,8 @@ impl EndpointOverrides {
         }
     }
 
-    /// Convenience builder pointing all HTTP endpoints at `http_base` (e.g. `http://127.0.0.1:12345`)
-    /// and the Frontier WebSocket endpoint at `ws_url`.
+    /// 便捷构造方法：将所有 HTTP 端点指向 `http_base`（如 `http://127.0.0.1:12345`），
+    /// 并将 Frontier WebSocket 端点指向 `ws_url`。
     #[must_use]
     pub fn local_mock(http_base: &str, ws_url: &str) -> Self {
         let base = http_base.trim_end_matches('/');
@@ -129,8 +128,8 @@ impl EndpointOverrides {
     }
 }
 
-/// Builds an isolated `reqwest::Client` without a shared cookie jar (preventing cross-account
-/// or cross-region cookie bleed) and with optional `proxy_url` (`reqwest::Proxy::all`).
+/// 构造不启用共享 Cookie 容器的隔离 `reqwest::Client`（防止跨账号或跨区域 Cookie 串扰），
+/// 并按需应用 `proxy_url`（`reqwest::Proxy::all`）。
 pub(crate) fn build_isolated_http_client(
     config: &FeishuConfig,
     follow_redirects: bool,
@@ -155,17 +154,17 @@ pub(crate) fn build_isolated_http_client(
         .filter(|s| !s.is_empty())
     {
         let proxy = reqwest::Proxy::all(proxy_raw).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("invalid feishu.proxy_url '{proxy_raw}': {err}"))
+            LarkPortError::InvalidArgument(format!("feishu.proxy_url '{proxy_raw}' 无效：{err}"))
         })?;
         builder = builder.proxy(proxy);
     }
 
     builder.build().map_err(|err| {
-        LarkPortError::Internal(format!("failed to construct Feishu HTTP client: {err}"))
+        LarkPortError::Internal(format!("构造飞书 HTTP 客户端失败：{err}"))
     })
 }
 
-/// Parses a `Cookie` header string into a sorted key-value map.
+/// 将 HTTP `Cookie` 请求头字符串解析为有序键值映射。
 pub fn parse_cookie_header(raw: &str) -> Result<BTreeMap<String, String>> {
     let trimmed = raw.trim();
     let stripped = trimmed
@@ -176,7 +175,7 @@ pub fn parse_cookie_header(raw: &str) -> Result<BTreeMap<String, String>> {
 
     if stripped.is_empty() {
         return Err(LarkPortError::InvalidArgument(
-            "cookie string must not be empty".to_owned(),
+            "Cookie 字符串不能为空".to_owned(),
         ));
     }
 
@@ -188,14 +187,14 @@ pub fn parse_cookie_header(raw: &str) -> Result<BTreeMap<String, String>> {
         }
         let Some((k, v)) = part.split_once('=') else {
             return Err(LarkPortError::InvalidArgument(format!(
-                "malformed cookie segment '{part}': expected 'key=value'"
+                "Cookie 片段 '{part}' 格式错误：应为 'key=value' 形式"
             )));
         };
         let key = k.trim();
         let val = v.trim();
         if key.is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "cookie key must not be empty".to_owned(),
+                "Cookie 键名不能为空".to_owned(),
             ));
         }
         map.insert(key.to_owned(), val.to_owned());
@@ -203,14 +202,14 @@ pub fn parse_cookie_header(raw: &str) -> Result<BTreeMap<String, String>> {
 
     if map.is_empty() {
         return Err(LarkPortError::InvalidArgument(
-            "no valid cookie pairs found in cookie string".to_owned(),
+            "Cookie 字符串中未找到有效的键值对".to_owned(),
         ));
     }
 
     Ok(map)
 }
 
-/// Extracts `name=value` pairs from HTTP `Set-Cookie` response headers into `cookies`.
+/// 从 HTTP 响应头 `Set-Cookie` 中提取 `name=value` 键值对并合并到 `cookies`。
 pub(crate) fn merge_set_cookie_headers(headers: &HeaderMap, cookies: &mut BTreeMap<String, String>) {
     for value in headers.get_all(reqwest::header::SET_COOKIE) {
         if let Ok(raw) = value.to_str()
@@ -226,7 +225,7 @@ pub(crate) fn merge_set_cookie_headers(headers: &HeaderMap, cookies: &mut BTreeM
     }
 }
 
-/// Formats a cookie map as an HTTP `Cookie` header string.
+/// 将 Cookie 映射格式化为标准 HTTP `Cookie` 请求头字符串。
 pub(crate) fn format_cookie_map(cookies: &BTreeMap<String, String>) -> String {
     cookies
         .iter()

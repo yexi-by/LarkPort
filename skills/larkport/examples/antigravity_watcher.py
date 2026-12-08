@@ -108,7 +108,7 @@ def log_err(message: str) -> None:
 
 
 def parse_timestamp(value: Any) -> float | None:
-    """解析 ISO-8601 字符串或 Unix 秒/毫秒时间戳为 UTC epoch 秒。"""
+    """解析 ISO-8601 字符串或 Unix 秒/毫秒时间戳为 UTC 纪元秒。"""
     if value is None:
         return None
     if isinstance(value, (int, float)):
@@ -347,7 +347,7 @@ def build_wakeup_prompt(batch: ChatBatch, history: list[JsonDict] | None = None)
         "- 若决定回应，请自行调用 `larkport reply <msg_id> --text ... --json` 或 `larkport send --chat <chat_id> ... --json`。",
         "",
         "## 会话摘要",
-        f"- account_id: {batch.account_id or '(default)'}",
+        f"- account_id: {batch.account_id or '(默认)'}",
         f"- chat_id: {batch.chat_id}",
         f"- chat_name: {batch.chat_label}",
         f"- chat_type: {batch.chat_type}",
@@ -499,14 +499,14 @@ def _dispatch_desktop(batch: ChatBatch, prompt: str, config: WatcherConfig) -> J
             parsed = json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"CreateConversation HTTP {exc.code}: {detail}") from exc
+        raise RuntimeError(f"调用 CreateConversation 失败（HTTP {exc.code}）：{detail}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"连接 Antigravity Language Server 失败：{exc.reason}") from exc
 
     conv_id = parsed.get("conversation", {}).get("id") if isinstance(parsed, dict) else None
     log_err(
-        f"已创建 Antigravity 桌面会话 id={conv_id or 'unknown'} "
-        f"chat={batch.chat_label} msgs={len(batch.events)}"
+        f"已创建 Antigravity 桌面会话：id={conv_id or '未知'}，"
+        f"chat={batch.chat_label}，msgs={len(batch.events)}"
     )
     return {"ok": True, "mode": "desktop", "conversation_id": conv_id, "response": parsed}
 
@@ -526,7 +526,7 @@ def _dispatch_cli(batch: ChatBatch, prompt: str, config: WatcherConfig) -> JsonD
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise RuntimeError(f"无头 CLI 退出码 {completed.returncode}: {detail}")
-    log_err(f"无头 CLI 执行完成 chat={batch.chat_label} msgs={len(batch.events)}")
+    log_err(f"无头 CLI 执行完成：chat={batch.chat_label}，msgs={len(batch.events)}")
     return {
         "ok": True,
         "mode": "cli",

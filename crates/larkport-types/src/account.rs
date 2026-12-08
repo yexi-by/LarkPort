@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::LarkPortError;
 use crate::region::Region;
 
-/// Runtime lifecycle status of a managed Feishu / Lark account.
+/// 受管飞书 / Lark 账号的运行时生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountStatus {
@@ -62,13 +62,13 @@ impl FromStr for AccountStatus {
             "auth_required" => Ok(Self::AuthRequired),
             "stopped" => Ok(Self::Stopped),
             other => Err(LarkPortError::InvalidArgument(format!(
-                "unknown account status '{other}'"
+                "未知的账号状态 '{other}'"
             ))),
         }
     }
 }
 
-/// Public summary of an account exposed over API v1 and status views.
+/// 通过 API v1 与状态视图对外暴露的账号摘要信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
     pub account_id: String,
@@ -83,7 +83,7 @@ pub struct AccountSummary {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Status of an in-flight remote QR login session.
+/// 进行中的远程扫码登录会话状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QrLoginStatus {
@@ -101,13 +101,13 @@ impl QrLoginStatus {
     }
 }
 
-/// Request body for `POST /api/v1/accounts/{account_id}/qr-login/start`.
+/// `POST /api/v1/accounts/{account_id}/qr-login/start` 请求体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrLoginStartRequest {
     pub region: Region,
 }
 
-/// Response body for `POST /api/v1/accounts/{account_id}/qr-login/start`.
+/// `POST /api/v1/accounts/{account_id}/qr-login/start` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrLoginStartResponse {
     pub session_id: String,
@@ -115,14 +115,14 @@ pub struct QrLoginStartResponse {
     pub expires_in: u64,
 }
 
-/// Query parameters for `GET /api/v1/accounts/{account_id}/qr-login/{session_id}`.
+/// `GET /api/v1/accounts/{account_id}/qr-login/{session_id}` 查询参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrLoginPollQuery {
     #[serde(default)]
     pub wait_sec: Option<u64>,
 }
 
-/// Response body for `GET /api/v1/accounts/{account_id}/qr-login/{session_id}`.
+/// `GET /api/v1/accounts/{account_id}/qr-login/{session_id}` 响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrLoginPollResponse {
     pub session_id: String,
@@ -133,7 +133,7 @@ pub struct QrLoginPollResponse {
     pub message: Option<String>,
 }
 
-/// Request body for `POST /api/v1/accounts/{account_id}/cookie-import`.
+/// `POST /api/v1/accounts/{account_id}/cookie-import` 请求体。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CookieImportRequest {
     pub region: Region,
@@ -149,7 +149,7 @@ impl fmt::Debug for CookieImportRequest {
     }
 }
 
-/// Authenticated Web session credentials persisted encrypted-at-rest for an account.
+/// 加密持久化存储的账号 Web 会话认证凭证。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountCredentials {
     pub region: Region,
@@ -170,8 +170,8 @@ pub struct AccountCredentials {
 }
 
 impl AccountCredentials {
-    /// Builds a standard HTTP `Cookie` header string from stored cookies,
-    /// ensuring core session/device/csrf cookies are present.
+    /// 基于已保存的 Cookie 构造标准 HTTP `Cookie` 请求头字符串，
+    /// 并确保核心的 session、设备 ID 与 CSRF Cookie 均已包含在内。
     #[must_use]
     pub fn cookie_header(&self) -> String {
         let mut merged = self.cookies.clone();

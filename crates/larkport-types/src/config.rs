@@ -7,17 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{LarkPortError, Result};
 
-/// Default environment variable carrying the single server Bearer API token.
+/// 承载服务端单令牌 Bearer API 密钥的默认环境变量名。
 pub const DEFAULT_AUTH_TOKEN_ENV: &str = "LARKPORT_TOKEN";
-/// Default environment variable carrying the 32-byte hex master key for credential encryption.
+/// 承载凭证加密用 32 字节十六进制主密钥的默认环境变量名。
 pub const DEFAULT_MASTER_KEY_ENV: &str = "LARKPORT_MASTER_KEY";
-/// Environment variable overriding the CLI server URL.
+/// 用于覆盖 CLI 服务端地址的环境变量名。
 pub const ENV_LARKPORT_URL: &str = "LARKPORT_URL";
-/// Environment variable overriding the CLI Bearer token.
+/// 用于覆盖 CLI Bearer 令牌的环境变量名。
 pub const ENV_LARKPORT_TOKEN: &str = "LARKPORT_TOKEN";
-/// Environment variable overriding the CLI target account alias.
+/// 用于覆盖 CLI 目标账号别名的环境变量名。
 pub const ENV_LARKPORT_ACCOUNT: &str = "LARKPORT_ACCOUNT";
-/// Environment variable selecting a CLI profile name.
+/// 用于选择 CLI 配置文件 profile 名称的环境变量名。
 pub const ENV_LARKPORT_PROFILE: &str = "LARKPORT_PROFILE";
 
 fn default_bind() -> String {
@@ -64,10 +64,10 @@ const fn default_cli_timeout_sec() -> u64 {
     30
 }
 
-/// Server runtime configuration (`server.toml`).
+/// 服务端运行时配置（`server.toml`）。
 ///
-/// Uses a single Bearer API secret (`server.auth_token` or env `LARKPORT_TOKEN`)
-/// protecting every `/api/v1/*` endpoint except `GET /api/v1/health`.
+/// 使用单个 Bearer API 密钥（`server.auth_token` 或环境变量 `LARKPORT_TOKEN`）
+/// 保护除 `GET /api/v1/health` 以外的所有 `/api/v1/*` 接口。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
@@ -176,51 +176,51 @@ impl Default for FeishuSection {
 }
 
 impl ServerConfig {
-    /// Parses a [`ServerConfig`] from a TOML string and validates basic invariants.
+    /// 从 TOML 字符串解析 [`ServerConfig`] 并校验基础配置约束。
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let cfg: Self = toml::from_str(input).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("failed to parse server config TOML: {err}"))
+            LarkPortError::InvalidArgument(format!("解析服务端配置 TOML 失败：{err}"))
         })?;
         cfg.validate()?;
         Ok(cfg)
     }
 
-    /// Reads and parses a [`ServerConfig`] from disk.
+    /// 从磁盘读取并解析 [`ServerConfig`]。
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path_ref = path.as_ref();
         let raw = fs::read_to_string(path_ref).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "failed to read server config '{}': {err}",
+                "读取服务端配置文件 '{}' 失败：{err}",
                 path_ref.display()
             ))
         })?;
         Self::from_toml_str(&raw)
     }
 
-    /// Validates non-secret structural fields of the server config.
+    /// 校验服务端配置中的非敏感结构字段。
     pub fn validate(&self) -> Result<()> {
         if self.server.bind.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
-                "server.bind must not be empty".to_owned(),
+                "server.bind 不能为空".to_owned(),
             ));
         }
         if self.feishu.send_jitter_ms[0] > self.feishu.send_jitter_ms[1] {
             return Err(LarkPortError::InvalidArgument(
-                "feishu.send_jitter_ms min must be <= max".to_owned(),
+                "feishu.send_jitter_ms 下限必须小于或等于上限".to_owned(),
             ));
         }
         Ok(())
     }
 
-    /// Resolves the single Bearer API token from the process environment or config file.
+    /// 从进程环境变量或配置文件解析单个 Bearer API 令牌。
     ///
-    /// Precedence: non-empty env var (`server.auth_token_env`, defaulting to `LARKPORT_TOKEN`)
-    /// overrides `server.auth_token`.
+    /// 优先级：非空环境变量（`server.auth_token_env`，默认 `LARKPORT_TOKEN`）
+    /// 高于配置文件中的 `server.auth_token`。
     pub fn resolve_auth_token(&self) -> Result<String> {
         self.resolve_auth_token_with(|name| std::env::var(name).ok())
     }
 
-    /// Testable variant of [`Self::resolve_auth_token`] using an injected env lookup.
+    /// [`Self::resolve_auth_token`] 的可测试变体，支持注入自定义环境变量查询函数。
     pub fn resolve_auth_token_with<F>(&self, env_get: F) -> Result<String>
     where
         F: Fn(&str) -> Option<String>,
@@ -239,21 +239,20 @@ impl ServerConfig {
         }
 
         Err(LarkPortError::InvalidArgument(format!(
-            "missing server Bearer auth token: set environment variable '{}' or 'server.auth_token'",
+            "缺少服务端 Bearer 鉴权令牌：请设置环境变量 '{}' 或配置 'server.auth_token'",
             self.server.auth_token_env
         )))
     }
 
-    /// Resolves the optional 32-byte master encryption key from env or config.
+    /// 从环境变量或配置文件解析可选的 32 字节主加密密钥。
     ///
-    /// Returns `Ok(None)` when neither source is configured (allowing the server to
-    /// generate and persist a local master key in `data_dir`). Returns an error if a
-    /// key is provided but is not valid 64-character hex (32 bytes).
+    /// 两者均未配置时返回 `Ok(None)`（由服务端在 `data_dir` 自动生成并持久化本地主密钥）；
+    /// 若已提供密钥但不是有效的 64 位十六进制字符串（32 字节），则返回错误。
     pub fn resolve_master_key(&self) -> Result<Option<[u8; 32]>> {
         self.resolve_master_key_with(|name| std::env::var(name).ok())
     }
 
-    /// Testable variant of [`Self::resolve_master_key`] using an injected env lookup.
+    /// [`Self::resolve_master_key`] 的可测试变体，支持注入自定义环境变量查询函数。
     pub fn resolve_master_key_with<F>(&self, env_get: F) -> Result<Option<[u8; 32]>>
     where
         F: Fn(&str) -> Option<String>,
@@ -278,12 +277,12 @@ impl ServerConfig {
 
         let decoded = hex::decode(&hex_key).map_err(|err| {
             LarkPortError::InvalidArgument(format!(
-                "invalid master key hex (expected 64 hex chars / 32 bytes): {err}"
+                "主密钥十六进制格式无效（需要 64 位十六进制字符 / 32 字节）：{err}"
             ))
         })?;
         let key: [u8; 32] = decoded.try_into().map_err(|v: Vec<u8>| {
             LarkPortError::InvalidArgument(format!(
-                "invalid master key length: expected 32 bytes, got {} bytes",
+                "主密钥长度无效：需要 32 字节，实际为 {} 字节",
                 v.len()
             ))
         })?;
@@ -291,7 +290,7 @@ impl ServerConfig {
     }
 }
 
-/// Single connection profile inside [`CliConfig`].
+/// [`CliConfig`] 中的单个连接配置项（profile）。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliProfile {
     pub url: String,
@@ -313,7 +312,7 @@ impl fmt::Debug for CliProfile {
     }
 }
 
-/// Local thin-CLI configuration (`config.toml`).
+/// 本地轻量 CLI 配置（`config.toml`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliConfig {
     #[serde(default)]
@@ -322,7 +321,7 @@ pub struct CliConfig {
     pub profiles: BTreeMap<String, CliProfile>,
 }
 
-/// Explicit CLI flag overrides passed into [`CliConfig::resolve`].
+/// 传入 [`CliConfig::resolve`] 的显式 CLI 参数覆盖项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliOverrides {
     pub profile: Option<String>,
@@ -332,7 +331,7 @@ pub struct CliOverrides {
     pub timeout_sec: Option<u64>,
 }
 
-/// Fully resolved CLI connection parameters after applying CLI flags > env vars > config file.
+/// 按“CLI 参数 > 环境变量 > 配置文件”优先级解析后的最终 CLI 连接参数。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedCliProfile {
     pub profile_name: Option<String>,
@@ -355,42 +354,42 @@ impl fmt::Debug for ResolvedCliProfile {
 }
 
 impl CliConfig {
-    /// Parses a [`CliConfig`] from TOML text.
+    /// 从 TOML 文本解析 [`CliConfig`]。
     pub fn from_toml_str(input: &str) -> Result<Self> {
         toml::from_str(input).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("failed to parse CLI config TOML: {err}"))
+            LarkPortError::InvalidArgument(format!("解析 CLI 配置 TOML 失败：{err}"))
         })
     }
 
-    /// Reads a [`CliConfig`] from disk. Returns an empty default config if the file does not exist.
+    /// 从磁盘读取 [`CliConfig`]；若文件不存在则返回默认空配置。
     pub fn from_file_or_default(path: impl AsRef<Path>) -> Result<Self> {
         let path_ref = path.as_ref();
         match fs::read_to_string(path_ref) {
             Ok(raw) => Self::from_toml_str(&raw),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(LarkPortError::InvalidArgument(format!(
-                "failed to read CLI config '{}': {err}",
+                "读取 CLI 配置文件 '{}' 失败：{err}",
                 path_ref.display()
             ))),
         }
     }
 
-    /// Serializes this [`CliConfig`] to pretty TOML.
+    /// 将 [`CliConfig`] 序列化为格式化 TOML 文本。
     pub fn to_toml_string(&self) -> Result<String> {
         toml::to_string_pretty(self).map_err(|err| {
-            LarkPortError::Internal(format!("failed to serialize CLI config TOML: {err}"))
+            LarkPortError::Internal(format!("序列化 CLI 配置 TOML 失败：{err}"))
         })
     }
 
-    /// Resolves effective connection settings using process environment variables.
+    /// 结合进程环境变量解析最终生效的连接配置。
     ///
-    /// Precedence: CLI flags > env (`LARKPORT_PROFILE`, `LARKPORT_URL`, `LARKPORT_TOKEN`,
-    /// `LARKPORT_ACCOUNT`) > selected profile in `config.toml`.
+    /// 优先级：CLI 参数 > 环境变量（`LARKPORT_PROFILE`、`LARKPORT_URL`、`LARKPORT_TOKEN`、
+    /// `LARKPORT_ACCOUNT`）> `config.toml` 中选中的 profile。
     pub fn resolve(&self, overrides: &CliOverrides) -> Result<ResolvedCliProfile> {
         self.resolve_with(overrides, |name| std::env::var(name).ok())
     }
 
-    /// Testable variant of [`Self::resolve`] using an injected env lookup.
+    /// [`Self::resolve`] 的可测试变体，支持注入自定义环境变量查询函数。
     pub fn resolve_with<F>(
         &self,
         overrides: &CliOverrides,
@@ -426,7 +425,7 @@ impl CliConfig {
                 Some(profile) => Some(profile),
                 None if explicit_profile.is_some() => {
                     return Err(LarkPortError::InvalidArgument(format!(
-                        "CLI profile '{name}' not found in config"
+                        "配置中未找到 CLI profile '{name}'"
                     )));
                 }
                 None => None,
@@ -445,7 +444,7 @@ impl CliConfig {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 LarkPortError::InvalidArgument(
-                    "missing server URL: pass --url, set LARKPORT_URL, or run 'larkport config set'"
+                    "缺少服务端 URL：请传入 --url、设置 LARKPORT_URL 或执行 'larkport config set'"
                         .to_owned(),
                 )
             })?;
