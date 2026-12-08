@@ -11,6 +11,15 @@ description = "Unified LarkPort binary providing both 'larkport serve' and thin 
 name = "larkport"
 path = "src/main.rs"
 
+[features]
+default = ["server-runtime"]
+server-runtime = [
+    "dep:larkport-core",
+    "dep:larkport-feishu",
+    "dep:larkport-proto",
+    "dep:larkport-server",
+]
+
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
@@ -18,10 +27,10 @@ chrono.workspace = true
 clap.workspace = true
 dirs.workspace = true
 futures.workspace = true
-larkport-core.workspace = true
-larkport-feishu.workspace = true
-larkport-proto.workspace = true
-larkport-server.workspace = true
+larkport-core = { workspace = true, optional = true }
+larkport-feishu = { workspace = true, optional = true }
+larkport-proto = { workspace = true, optional = true }
+larkport-server = { workspace = true, optional = true }
 larkport-types.workspace = true
 qrcode.workspace = true
 reqwest.workspace = true
@@ -34,6 +43,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
 
 # Temporary for skeleton crate; remove once all pre-wired dependencies are used in Wave 2.
 [lints.cargo]

@@ -1,0 +1,1409 @@
+use std::fs;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::mpsc as std_mpsc;
+use std::sync::Arc;
+use std::thread;
+
+use chrono::{DateTime, Utc};
+use larkport_types::{
+    AccountStatus, AccountStatusChangedData, AccountSummary, ChatDetail, ChatSummary, ChatType,
+    ChatterInfo, ChatterType, DeliveryMode, EventEnvelope, EventReplayQuery, EventReplayResponse,
+    LarkPortError, MessageRecalledData, MessageType, NormalizedMessage, Region, Result,
+    ThreadScope,
+};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use tokio::sync::{broadcast, oneshot};
+
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id      TEXT PRIMARY KEY,
+    region          TEXT NOT NULL,
+    user_id         TEXT,
+    user_name       TEXT,
+    status          TEXT NOT NULL,
+    last_error      TEXT,
+    updated_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chats (
+    account_id      TEXT NOT NULL,
+    chat_id         TEXT NOT NULL,
+    chat_type       TEXT NOT NULL,
+    is_thread_chat  INTEGER NOT NULL DEFAULT 0,
+    is_self_chat    INTEGER NOT NULL DEFAULT 0,
+    name            TEXT,
+    last_position   INTEGER NOT NULL DEFAULT 0,
+    updated_at      INTEGER NOT NULL,
+    PRIMARY KEY (account_id, chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS chatters (
+    account_id      TEXT NOT NULL,
+    chatter_id      TEXT NOT NULL,
+    name            TEXT,
+    chatter_type    TEXT NOT NULL,
+    cached_at       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, chatter_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    account_id        TEXT NOT NULL,
+    msg_id            TEXT NOT NULL,
+    chat_id           TEXT NOT NULL,
+    position          INTEGER,
+    sender_id         TEXT NOT NULL,
+    msg_type          TEXT NOT NULL,
+    scope             TEXT NOT NULL,
+    reply_anchor      TEXT,
+    root_id           TEXT,
+    parent_id         TEXT,
+    at_me             INTEGER NOT NULL DEFAULT 0,
+    is_self           INTEGER NOT NULL DEFAULT 0,
+    sent_by_larkport  INTEGER NOT NULL DEFAULT 0,
+    text_summary      TEXT NOT NULL,
+    payload_json      TEXT NOT NULL,
+    created_at        INTEGER NOT NULL,
+    ingested_at       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_pos ON messages(account_id, chat_id, position DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_time ON messages(account_id, chat_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS events (
+    seq_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id        TEXT NOT NULL UNIQUE,
+    event_type      TEXT NOT NULL,
+    account_id      TEXT NOT NULL,
+    chat_id         TEXT,
+    msg_id          TEXT,
+    delivery_mode   TEXT NOT NULL,
+    envelope_json   TEXT NOT NULL,
+    created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_account_seq ON events(account_id, seq_id);
+CREATE INDEX IF NOT EXISTS idx_events_chat_seq ON events(chat_id, seq_id);
+
+CREATE TABLE IF NOT EXISTS outbound_fingerprints (
+    account_id      TEXT NOT NULL,
+    cid             TEXT NOT NULL,
+    msg_id          TEXT,
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (account_id, cid)
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
+"#;
+
+type DbJob = Box<dyn FnOnce(&mut Connection, &broadcast::Sender<Arc<EventEnvelope>>) + Send>;
+
+/// Async non-blocking handle to the SQLite WAL store.
+///
+/// All SQLite operations execute sequentially on a dedicated background OS thread so
+/// Tokio runtime threads are never blocked and global `seq_id` emission + broadcast
+/// ordering stays strictly monotonic.
+#[derive(Clone)]
+pub struct Store {
+    tx: std_mpsc::Sender<DbJob>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Opens (or initializes) `<db_path>` in WAL mode and starts the dedicated SQLite worker.
+    pub async fn open(
+        db_path: PathBuf,
+        event_bus: broadcast::Sender<Arc<EventEnvelope>>,
+    ) -> Result<Self> {
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| {
+                LarkPortError::Internal(format!(
+                    "failed to create SQLite directory '{}': {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+
+        let (tx, rx) = std_mpsc::channel::<DbJob>();
+        let (init_tx, init_rx) = oneshot::channel::<Result<()>>();
+
+        thread::Builder::new()
+            .name("larkport-sqlite".to_owned())
+            .spawn(move || {
+                let open_res = open_and_init_connection(&db_path);
+                let mut conn = match open_res {
+                    Ok(conn) => {
+                        let _ = init_tx.send(Ok(()));
+                        conn
+                    }
+                    Err(err) => {
+                        let _ = init_tx.send(Err(err));
+                        return;
+                    }
+                };
+
+                while let Ok(job) = rx.recv() {
+                    job(&mut conn, &event_bus);
+                }
+            })
+            .map_err(|err| {
+                LarkPortError::Internal(format!("failed to spawn SQLite worker thread: {err}"))
+            })?;
+
+        init_rx.await.map_err(|_| {
+            LarkPortError::Internal("SQLite worker exited before initialization".to_owned())
+        })??;
+
+        Ok(Self { tx })
+    }
+
+    async fn exec<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection, &broadcast::Sender<Arc<EventEnvelope>>) -> Result<T>
+            + Send
+            + 'static,
+    {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let job: DbJob = Box::new(move |conn, bus| {
+            let _ = reply_tx.send(f(conn, bus));
+        });
+        self.tx
+            .send(job)
+            .map_err(|_| LarkPortError::Internal("SQLite worker thread stopped".to_owned()))?;
+        reply_rx.await.map_err(|_| {
+            LarkPortError::Internal("SQLite worker dropped response channel".to_owned())
+        })?
+    }
+
+    /// Returns the active SQLite `journal_mode` pragma value (expected `"wal"`).
+    pub async fn journal_mode(&self) -> Result<String> {
+        self.exec(|conn, _| {
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+                .map_err(sqlite_err)?;
+            Ok(mode)
+        })
+        .await
+    }
+
+    /// Returns all non-internal user table names sorted alphabetically.
+    pub async fn table_names(&self) -> Result<Vec<String>> {
+        self.exec(|conn, _| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master \
+                     WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+                     ORDER BY name ASC",
+                )
+                .map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(sqlite_err)?;
+            let mut names = Vec::new();
+            for row in rows {
+                names.push(row.map_err(sqlite_err)?);
+            }
+            Ok(names)
+        })
+        .await
+    }
+
+    /// Inserts or updates an account row.
+    pub async fn upsert_account(&self, summary: &AccountSummary) -> Result<()> {
+        let summary = summary.clone();
+        self.exec(move |conn, _| {
+            conn.execute(
+                "INSERT INTO accounts (account_id, region, user_id, user_name, status, last_error, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(account_id) DO UPDATE SET
+                     region = excluded.region,
+                     user_id = COALESCE(excluded.user_id, accounts.user_id),
+                     user_name = COALESCE(excluded.user_name, accounts.user_name),
+                     status = excluded.status,
+                     last_error = excluded.last_error,
+                     updated_at = excluded.updated_at",
+                params![
+                    summary.account_id,
+                    summary.region.as_str(),
+                    summary.user_id,
+                    summary.user_name,
+                    summary.status.as_str(),
+                    summary.last_error,
+                    summary.updated_at.timestamp_millis(),
+                ],
+            )
+            .map_err(sqlite_err)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Updates account status and persists an `account.status_changed` event if status transitioned.
+    pub async fn set_account_status_and_emit(
+        &self,
+        account_id: String,
+        region: Region,
+        user_id: Option<String>,
+        user_name: Option<String>,
+        status: AccountStatus,
+        last_error: Option<String>,
+    ) -> Result<(AccountSummary, Option<Arc<EventEnvelope>>)> {
+        self.exec(move |conn, bus| {
+            let now = Utc::now();
+            let now_ms = now.timestamp_millis();
+            let tx = conn.transaction().map_err(sqlite_err)?;
+
+            let prev_status: Option<AccountStatus> = tx
+                .query_row(
+                    "SELECT status FROM accounts WHERE account_id = ?1",
+                    params![account_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(sqlite_err)?
+                .and_then(|s| AccountStatus::from_str(&s).ok());
+
+            tx.execute(
+                "INSERT INTO accounts (account_id, region, user_id, user_name, status, last_error, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(account_id) DO UPDATE SET
+                     region = excluded.region,
+                     user_id = COALESCE(excluded.user_id, accounts.user_id),
+                     user_name = COALESCE(excluded.user_name, accounts.user_name),
+                     status = excluded.status,
+                     last_error = excluded.last_error,
+                     updated_at = excluded.updated_at",
+                params![
+                    account_id,
+                    region.as_str(),
+                    user_id,
+                    user_name,
+                    status.as_str(),
+                    last_error,
+                    now_ms,
+                ],
+            )
+            .map_err(sqlite_err)?;
+
+            let summary = read_account_row(&tx, &account_id)?
+                .ok_or_else(|| LarkPortError::Internal("account row missing after upsert".to_owned()))?;
+
+            let emitted = if prev_status != Some(status) {
+                let previous_status = prev_status.unwrap_or(AccountStatus::Idle);
+                let data = AccountStatusChangedData {
+                    previous_status,
+                    status,
+                    reason: last_error.clone(),
+                    action_required: status.requires_action(),
+                };
+                let envelope = insert_event_in_tx(
+                    &tx,
+                    &account_id,
+                    None,
+                    None,
+                    DeliveryMode::System,
+                    now_ms,
+                    |seq_id| EventEnvelope::account_status_changed(seq_id, &account_id, region, data),
+                )?;
+                Some(Arc::new(envelope))
+            } else {
+                None
+            };
+
+            tx.commit().map_err(sqlite_err)?;
+
+            if let Some(ref env) = emitted {
+                let _ = bus.send(Arc::clone(env));
+            }
+            Ok((summary, emitted))
+        })
+        .await
+    }
+
+    /// Fetches a single account summary.
+    pub async fn get_account(&self, account_id: &str) -> Result<Option<AccountSummary>> {
+        let account_id = account_id.to_owned();
+        self.exec(move |conn, _| read_account_row(conn, &account_id))
+            .await
+    }
+
+    /// Lists all configured accounts sorted by `account_id`.
+    pub async fn list_accounts(&self) -> Result<Vec<AccountSummary>> {
+        self.exec(|conn, _| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT account_id, region, user_id, user_name, status, last_error, updated_at
+                     FROM accounts ORDER BY account_id ASC",
+                )
+                .map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map([], map_account_row)
+                .map_err(sqlite_err)?;
+            let mut accounts = Vec::new();
+            for row in rows {
+                accounts.push(row.map_err(sqlite_err)??);
+            }
+            Ok(accounts)
+        })
+        .await
+    }
+
+    /// Deletes an account record, optionally purging all associated data across all tables.
+    pub async fn delete_account(&self, account_id: &str, purge_data: bool) -> Result<bool> {
+        let account_id = account_id.to_owned();
+        self.exec(move |conn, _| {
+            let tx = conn.transaction().map_err(sqlite_err)?;
+            let deleted = tx
+                .execute(
+                    "DELETE FROM accounts WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(sqlite_err)?;
+
+            if purge_data {
+                tx.execute(
+                    "DELETE FROM chats WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(sqlite_err)?;
+                tx.execute(
+                    "DELETE FROM chatters WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(sqlite_err)?;
+                tx.execute(
+                    "DELETE FROM messages WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(sqlite_err)?;
+                tx.execute(
+                    "DELETE FROM events WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(sqlite_err)?;
+                tx.execute(
+                    "DELETE FROM outbound_fingerprints WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(sqlite_err)?;
+            }
+
+            tx.commit().map_err(sqlite_err)?;
+            Ok(deleted > 0)
+        })
+        .await
+    }
+
+    /// Upserts chat metadata without advancing `last_position` (so backfill gap tracking stays accurate).
+    pub async fn upsert_chat_metadata(&self, account_id: &str, detail: &ChatDetail) -> Result<()> {
+        let account_id = account_id.to_owned();
+        let detail = detail.clone();
+        self.exec(move |conn, _| upsert_chat_metadata_conn(conn, &account_id, &detail))
+            .await
+    }
+
+    /// Advances `chats.last_position` monotonically after backfill confirms `[start..=new_pos]`.
+    pub async fn advance_chat_last_position(
+        &self,
+        account_id: &str,
+        chat_id: &str,
+        new_pos: i64,
+    ) -> Result<()> {
+        let account_id = account_id.to_owned();
+        let chat_id = chat_id.to_owned();
+        self.exec(move |conn, _| {
+            let now_ms = Utc::now().timestamp_millis();
+            conn.execute(
+                "UPDATE chats
+                 SET last_position = MAX(last_position, ?3), updated_at = ?4
+                 WHERE account_id = ?1 AND chat_id = ?2",
+                params![account_id, chat_id, new_pos, now_ms],
+            )
+            .map_err(sqlite_err)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Returns a chat and its owning `account_id`, optionally scoped to `account_id`.
+    pub async fn get_chat(
+        &self,
+        account_id: Option<&str>,
+        chat_id: &str,
+    ) -> Result<Option<(String, ChatDetail)>> {
+        let account_id = account_id.map(str::to_owned);
+        let chat_id = chat_id.to_owned();
+        self.exec(move |conn, _| {
+            if let Some(aid) = account_id {
+                conn.query_row(
+                    "SELECT account_id, chat_id, chat_type, is_thread_chat, is_self_chat, name, last_position, updated_at
+                     FROM chats WHERE account_id = ?1 AND chat_id = ?2",
+                    params![aid, chat_id],
+                    map_chat_row,
+                )
+                .optional()
+                .map_err(sqlite_err)
+            } else {
+                conn.query_row(
+                    "SELECT account_id, chat_id, chat_type, is_thread_chat, is_self_chat, name, last_position, updated_at
+                     FROM chats WHERE chat_id = ?1
+                     ORDER BY updated_at DESC LIMIT 1",
+                    params![chat_id],
+                    map_chat_row,
+                )
+                .optional()
+                .map_err(sqlite_err)
+            }
+        })
+        .await
+    }
+
+    /// Lists chats filtered by optional `account_id` and case-insensitive substring `query`.
+    pub async fn list_chats(
+        &self,
+        account_id: Option<&str>,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ChatDetail>> {
+        let account_id = account_id.map(str::to_owned);
+        let query = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_owned);
+        let limit = limit.clamp(1, 500) as i64;
+
+        self.exec(move |conn, _| {
+            let mut sql = String::from(
+                "SELECT account_id, chat_id, chat_type, is_thread_chat, is_self_chat, name, last_position, updated_at
+                 FROM chats WHERE 1=1",
+            );
+            let mut values: Vec<SqlValue> = Vec::new();
+            if let Some(aid) = account_id {
+                sql.push_str(" AND account_id = ?");
+                values.push(SqlValue::Text(aid));
+            }
+            if let Some(q) = query {
+                let pattern = format!("%{}%", q.to_lowercase());
+                sql.push_str(" AND (LOWER(COALESCE(name, '')) LIKE ? OR LOWER(chat_id) LIKE ?)");
+                values.push(SqlValue::Text(pattern.clone()));
+                values.push(SqlValue::Text(pattern));
+            }
+            sql.push_str(" ORDER BY updated_at DESC, chat_id ASC LIMIT ?");
+            values.push(SqlValue::Integer(limit));
+
+            let mut stmt = conn.prepare(&sql).map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(values), map_chat_row)
+                .map_err(sqlite_err)?;
+            let mut chats = Vec::new();
+            for row in rows {
+                let (_, detail) = row.map_err(sqlite_err)?;
+                chats.push(detail);
+            }
+            Ok(chats)
+        })
+        .await
+    }
+
+    /// Looks up cached chatter info along with `cached_at` epoch milliseconds.
+    pub async fn get_chatter(
+        &self,
+        account_id: &str,
+        chatter_id: &str,
+    ) -> Result<Option<(ChatterInfo, i64)>> {
+        let account_id = account_id.to_owned();
+        let chatter_id = chatter_id.to_owned();
+        self.exec(move |conn, _| {
+            conn.query_row(
+                "SELECT chatter_id, name, chatter_type, cached_at
+                 FROM chatters WHERE account_id = ?1 AND chatter_id = ?2",
+                params![account_id, chatter_id],
+                |row| {
+                    let chatter_id: String = row.get(0)?;
+                    let name: Option<String> = row.get(1)?;
+                    let chatter_type_str: String = row.get(2)?;
+                    let cached_at: i64 = row.get(3)?;
+                    Ok((
+                        ChatterInfo {
+                            chatter_id,
+                            name,
+                            chatter_type: parse_chatter_type(&chatter_type_str),
+                        },
+                        cached_at,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sqlite_err)
+        })
+        .await
+    }
+
+    /// Upserts one or more resolved chatters into the local cache.
+    pub async fn upsert_chatters(&self, account_id: &str, chatters: &[ChatterInfo]) -> Result<()> {
+        if chatters.is_empty() {
+            return Ok(());
+        }
+        let account_id = account_id.to_owned();
+        let chatters = chatters.to_vec();
+        self.exec(move |conn, _| {
+            let now_ms = Utc::now().timestamp_millis();
+            let tx = conn.transaction().map_err(sqlite_err)?;
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO chatters (account_id, chatter_id, name, chatter_type, cached_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(account_id, chatter_id) DO UPDATE SET
+                             name = COALESCE(excluded.name, chatters.name),
+                             chatter_type = CASE
+                                 WHEN excluded.chatter_type != 'unknown' THEN excluded.chatter_type
+                                 ELSE chatters.chatter_type
+                             END,
+                             cached_at = excluded.cached_at",
+                    )
+                    .map_err(sqlite_err)?;
+                for chatter in &chatters {
+                    stmt.execute(params![
+                        account_id,
+                        chatter.chatter_id,
+                        chatter.name,
+                        chatter_type_to_str(chatter.chatter_type),
+                        now_ms,
+                    ])
+                    .map_err(sqlite_err)?;
+                }
+            }
+            tx.commit().map_err(sqlite_err)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Pre-registers a client-generated `cid` before sending an outbound message.
+    pub async fn register_outbound_cid(&self, account_id: &str, cid: &str) -> Result<()> {
+        let account_id = account_id.to_owned();
+        let cid = cid.to_owned();
+        self.exec(move |conn, _| {
+            let now_ms = Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO outbound_fingerprints (account_id, cid, msg_id, created_at)
+                 VALUES (?1, ?2, NULL, ?3)
+                 ON CONFLICT(account_id, cid) DO UPDATE SET created_at = excluded.created_at",
+                params![account_id, cid, now_ms],
+            )
+            .map_err(sqlite_err)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Associates the upstream `msg_id` with `cid` in `outbound_fingerprints`.
+    pub async fn register_outbound_msg_id(
+        &self,
+        account_id: &str,
+        cid: &str,
+        msg_id: &str,
+    ) -> Result<()> {
+        let account_id = account_id.to_owned();
+        let cid = cid.to_owned();
+        let msg_id = msg_id.to_owned();
+        self.exec(move |conn, _| {
+            let now_ms = Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO outbound_fingerprints (account_id, cid, msg_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, cid) DO UPDATE SET
+                     msg_id = excluded.msg_id,
+                     created_at = excluded.created_at",
+                params![account_id, cid, msg_id, now_ms],
+            )
+            .map_err(sqlite_err)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Returns `true` if `msg_id_or_cid` matches a recorded outbound fingerprint (`msg_id` or `cid`).
+    pub async fn has_outbound_fingerprint(
+        &self,
+        account_id: &str,
+        msg_id_or_cid: &str,
+    ) -> Result<bool> {
+        let account_id = account_id.to_owned();
+        let needle = msg_id_or_cid.to_owned();
+        self.exec(move |conn, _| {
+            let found: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM outbound_fingerprints
+                     WHERE account_id = ?1 AND (msg_id = ?2 OR cid = ?2)
+                     LIMIT 1",
+                    params![account_id, needle],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_err)?;
+            Ok(found.is_some())
+        })
+        .await
+    }
+
+    /// Atomically persists a normalized message (deduplicated by `(account_id, msg_id)`),
+    /// allocates a global monotonic `seq_id`, writes `events`, and broadcasts the `EventEnvelope`.
+    ///
+    /// Returns `Ok(None)` when `(account_id, msg_id)` was already ingested.
+    pub async fn ingest_message_and_emit(
+        &self,
+        account_id: &str,
+        region: Region,
+        mode: DeliveryMode,
+        msg: NormalizedMessage,
+    ) -> Result<Option<Arc<EventEnvelope>>> {
+        let account_id = account_id.to_owned();
+        self.exec(move |conn, bus| {
+            let now_ms = Utc::now().timestamp_millis();
+            let tx = conn.transaction().map_err(sqlite_err)?;
+
+            let payload_json = serde_json::to_string(&msg).map_err(|err| {
+                LarkPortError::Internal(format!("failed to serialize NormalizedMessage: {err}"))
+            })?;
+
+            let inserted = tx
+                .execute(
+                    "INSERT OR IGNORE INTO messages (
+                        account_id, msg_id, chat_id, position, sender_id, msg_type,
+                        scope, reply_anchor, root_id, parent_id,
+                        at_me, is_self, sent_by_larkport, text_summary, payload_json,
+                        created_at, ingested_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6,
+                        ?7, ?8, ?9, ?10,
+                        ?11, ?12, ?13, ?14, ?15,
+                        ?16, ?17
+                     )",
+                    params![
+                        account_id,
+                        msg.msg_id,
+                        msg.chat.chat_id,
+                        msg.position,
+                        msg.sender.user_id,
+                        message_type_to_str(msg.msg_type),
+                        thread_scope_to_str(msg.thread.scope),
+                        msg.thread.reply_anchor,
+                        msg.thread.root_id,
+                        msg.thread.parent_id,
+                        i32::from(msg.flags.at_me),
+                        i32::from(msg.sender.is_self),
+                        i32::from(msg.flags.sent_by_larkport),
+                        msg.content.text,
+                        payload_json,
+                        msg.created_at.timestamp_millis(),
+                        now_ms,
+                    ],
+                )
+                .map_err(sqlite_err)?;
+
+            if inserted == 0 {
+                tx.commit().map_err(sqlite_err)?;
+                return Ok(None);
+            }
+
+            // Upsert chat record and update contiguous `last_position` for realtime delivery.
+            let existing_pos: Option<i64> = tx
+                .query_row(
+                    "SELECT last_position FROM chats WHERE account_id = ?1 AND chat_id = ?2",
+                    params![account_id, msg.chat.chat_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_err)?;
+
+            match existing_pos {
+                None => {
+                    let init_pos = if mode == DeliveryMode::Realtime {
+                        msg.position.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    tx.execute(
+                        "INSERT INTO chats (account_id, chat_id, chat_type, is_thread_chat, is_self_chat, name, last_position, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            account_id,
+                            msg.chat.chat_id,
+                            chat_type_to_str(msg.chat.chat_type),
+                            i32::from(msg.chat.is_thread_chat),
+                            i32::from(msg.chat.is_self_chat),
+                            msg.chat.name,
+                            init_pos,
+                            now_ms,
+                        ],
+                    )
+                    .map_err(sqlite_err)?;
+                }
+                Some(local_pos) => {
+                    // Only advance `last_position` on realtime messages if strictly contiguous
+                    // (`pos == local_pos + 1`) so gaps remain visible to the Backfill Engine.
+                    let next_pos = if mode == DeliveryMode::Realtime
+                        && let Some(pos) = msg.position
+                        && pos == local_pos + 1
+                    {
+                        pos
+                    } else {
+                        local_pos
+                    };
+                    tx.execute(
+                        "UPDATE chats SET
+                            chat_type = CASE WHEN ?3 != 'unknown' THEN ?3 ELSE chat_type END,
+                            is_thread_chat = MAX(is_thread_chat, ?4),
+                            is_self_chat = MAX(is_self_chat, ?5),
+                            name = COALESCE(?6, name),
+                            last_position = ?7,
+                            updated_at = ?8
+                         WHERE account_id = ?1 AND chat_id = ?2",
+                        params![
+                            account_id,
+                            msg.chat.chat_id,
+                            chat_type_to_str(msg.chat.chat_type),
+                            i32::from(msg.chat.is_thread_chat),
+                            i32::from(msg.chat.is_self_chat),
+                            msg.chat.name,
+                            next_pos,
+                            now_ms,
+                        ],
+                    )
+                    .map_err(sqlite_err)?;
+                }
+            }
+
+            let chat_id = msg.chat.chat_id.clone();
+            let msg_id = msg.msg_id.clone();
+            let msg_created_ms = msg.created_at.timestamp_millis();
+            let envelope = insert_event_in_tx(
+                &tx,
+                &account_id,
+                Some(&chat_id),
+                Some(&msg_id),
+                mode,
+                msg_created_ms,
+                |seq_id| EventEnvelope::message_received(seq_id, &account_id, region, mode, msg),
+            )?;
+
+            tx.commit().map_err(sqlite_err)?;
+
+            let arc = Arc::new(envelope);
+            let _ = bus.send(Arc::clone(&arc));
+            Ok(Some(arc))
+        })
+        .await
+    }
+
+    /// Archives history messages fetched on demand without emitting live SSE events.
+    pub async fn archive_messages_only(
+        &self,
+        account_id: &str,
+        messages: &[NormalizedMessage],
+    ) -> Result<usize> {
+        if messages.is_empty() {
+            return Ok(0);
+        }
+        let account_id = account_id.to_owned();
+        let messages = messages.to_vec();
+        self.exec(move |conn, _| {
+            let now_ms = Utc::now().timestamp_millis();
+            let tx = conn.transaction().map_err(sqlite_err)?;
+            let mut inserted_total = 0usize;
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT OR IGNORE INTO messages (
+                            account_id, msg_id, chat_id, position, sender_id, msg_type,
+                            scope, reply_anchor, root_id, parent_id,
+                            at_me, is_self, sent_by_larkport, text_summary, payload_json,
+                            created_at, ingested_at
+                         ) VALUES (
+                            ?1, ?2, ?3, ?4, ?5, ?6,
+                            ?7, ?8, ?9, ?10,
+                            ?11, ?12, ?13, ?14, ?15,
+                            ?16, ?17
+                         )",
+                    )
+                    .map_err(sqlite_err)?;
+
+                for msg in &messages {
+                    let payload_json = serde_json::to_string(msg).map_err(|err| {
+                        LarkPortError::Internal(format!(
+                            "failed to serialize NormalizedMessage: {err}"
+                        ))
+                    })?;
+                    let changed = stmt
+                        .execute(params![
+                            account_id,
+                            msg.msg_id,
+                            msg.chat.chat_id,
+                            msg.position,
+                            msg.sender.user_id,
+                            message_type_to_str(msg.msg_type),
+                            thread_scope_to_str(msg.thread.scope),
+                            msg.thread.reply_anchor,
+                            msg.thread.root_id,
+                            msg.thread.parent_id,
+                            i32::from(msg.flags.at_me),
+                            i32::from(msg.sender.is_self),
+                            i32::from(msg.flags.sent_by_larkport),
+                            msg.content.text,
+                            payload_json,
+                            msg.created_at.timestamp_millis(),
+                            now_ms,
+                        ])
+                        .map_err(sqlite_err)?;
+                    inserted_total += changed;
+                }
+            }
+            tx.commit().map_err(sqlite_err)?;
+            Ok(inserted_total)
+        })
+        .await
+    }
+
+    /// Persists and broadcasts a `message.recalled` event.
+    pub async fn emit_message_recalled(
+        &self,
+        account_id: &str,
+        region: Region,
+        recalled: MessageRecalledData,
+    ) -> Result<Arc<EventEnvelope>> {
+        let account_id = account_id.to_owned();
+        self.exec(move |conn, bus| {
+            let tx = conn.transaction().map_err(sqlite_err)?;
+            let chat_id = recalled.chat_id.clone();
+            let msg_id = recalled.msg_id.clone();
+            let created_ms = recalled.recalled_at.timestamp_millis();
+
+            let envelope = insert_event_in_tx(
+                &tx,
+                &account_id,
+                Some(&chat_id),
+                Some(&msg_id),
+                DeliveryMode::Realtime,
+                created_ms,
+                |seq_id| EventEnvelope::message_recalled(seq_id, &account_id, region, recalled),
+            )?;
+
+            tx.commit().map_err(sqlite_err)?;
+            let arc = Arc::new(envelope);
+            let _ = bus.send(Arc::clone(&arc));
+            Ok(arc)
+        })
+        .await
+    }
+
+    /// Returns the highest global `seq_id` ever issued (0 if no events exist yet).
+    pub async fn latest_seq_id(&self) -> Result<u64> {
+        self.exec(|conn, _| query_latest_seq_id(conn)).await
+    }
+
+    /// Queries persisted events strictly after `since_seq` ordered by `seq_id ASC`.
+    pub async fn query_events_after(
+        &self,
+        account_id: Option<&str>,
+        since_seq: u64,
+        limit: usize,
+        include_backfill: bool,
+    ) -> Result<Vec<EventEnvelope>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let account_id = account_id.map(str::to_owned);
+        let limit = limit.clamp(1, 1000) as i64;
+        let since_seq_i64 = i64::try_from(since_seq).unwrap_or(i64::MAX);
+
+        self.exec(move |conn, _| {
+            let mut sql = String::from("SELECT envelope_json FROM events WHERE seq_id > ?");
+            let mut values = vec![SqlValue::Integer(since_seq_i64)];
+
+            if let Some(aid) = account_id {
+                sql.push_str(" AND account_id = ?");
+                values.push(SqlValue::Text(aid));
+            }
+            if !include_backfill {
+                sql.push_str(" AND delivery_mode != 'backfill'");
+            }
+            sql.push_str(" ORDER BY seq_id ASC LIMIT ?");
+            values.push(SqlValue::Integer(limit));
+
+            let mut stmt = conn.prepare(&sql).map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(values), |row| row.get::<_, String>(0))
+                .map_err(sqlite_err)?;
+            let mut events = Vec::new();
+            for row in rows {
+                let raw = row.map_err(sqlite_err)?;
+                let env: EventEnvelope = serde_json::from_str(&raw).map_err(|err| {
+                    LarkPortError::Internal(format!("corrupted EventEnvelope JSON in DB: {err}"))
+                })?;
+                events.push(env);
+            }
+            Ok(events)
+        })
+        .await
+    }
+
+    /// Queries historical events for replay (`--last N` or `--since <seq>`), always returning ascending `seq_id`.
+    pub async fn replay_events(&self, query: EventReplayQuery) -> Result<EventReplayResponse> {
+        self.exec(move |conn, _| {
+            let limit = query.limit.unwrap_or(50).clamp(1, 1000) as i64;
+            let mut sql = String::from("SELECT envelope_json FROM events WHERE 1=1");
+            let mut values: Vec<SqlValue> = Vec::new();
+
+            if let Some(ref aid) = query.account {
+                sql.push_str(" AND account_id = ?");
+                values.push(SqlValue::Text(aid.clone()));
+            }
+            if let Some(ref cid) = query.chat_id {
+                sql.push_str(" AND chat_id = ?");
+                values.push(SqlValue::Text(cid.clone()));
+            }
+            if let Some(since_seq) = query.since_seq {
+                sql.push_str(" AND seq_id > ?");
+                values.push(SqlValue::Integer(
+                    i64::try_from(since_seq).unwrap_or(i64::MAX),
+                ));
+            }
+            if let Some(since_ts) = query.since_ts {
+                sql.push_str(" AND created_at >= ?");
+                values.push(SqlValue::Integer(since_ts.timestamp_millis()));
+            }
+            if let Some(until_ts) = query.until_ts {
+                sql.push_str(" AND created_at <= ?");
+                values.push(SqlValue::Integer(until_ts.timestamp_millis()));
+            }
+
+            let fetch_desc = query.since_seq.is_none();
+            if fetch_desc {
+                sql.push_str(" ORDER BY seq_id DESC LIMIT ?");
+            } else {
+                sql.push_str(" ORDER BY seq_id ASC LIMIT ?");
+            }
+            values.push(SqlValue::Integer(limit));
+
+            let mut stmt = conn.prepare(&sql).map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(values), |row| row.get::<_, String>(0))
+                .map_err(sqlite_err)?;
+            let mut events = Vec::new();
+            for row in rows {
+                let raw = row.map_err(sqlite_err)?;
+                let env: EventEnvelope = serde_json::from_str(&raw).map_err(|err| {
+                    LarkPortError::Internal(format!("corrupted EventEnvelope JSON in DB: {err}"))
+                })?;
+                events.push(env);
+            }
+            if fetch_desc {
+                events.reverse();
+            }
+
+            let latest_seq_id = query_latest_seq_id(conn)?;
+            Ok(EventReplayResponse {
+                events,
+                latest_seq_id,
+            })
+        })
+        .await
+    }
+
+    /// Looks up a single archived message by ID (optionally scoped to `account_id`).
+    pub async fn get_message(
+        &self,
+        account_id: Option<&str>,
+        msg_id: &str,
+    ) -> Result<Option<(String, NormalizedMessage)>> {
+        let account_id = account_id.map(str::to_owned);
+        let msg_id = msg_id.to_owned();
+        self.exec(move |conn, _| {
+            let row: Option<(String, String)> = if let Some(aid) = account_id {
+                conn.query_row(
+                    "SELECT account_id, payload_json FROM messages WHERE account_id = ?1 AND msg_id = ?2",
+                    params![aid, msg_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(sqlite_err)?
+            } else {
+                conn.query_row(
+                    "SELECT account_id, payload_json FROM messages WHERE msg_id = ?1 ORDER BY ingested_at DESC LIMIT 1",
+                    params![msg_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(sqlite_err)?
+            };
+
+            match row {
+                Some((aid, raw)) => {
+                    let msg: NormalizedMessage = serde_json::from_str(&raw).map_err(|err| {
+                        LarkPortError::Internal(format!(
+                            "corrupted NormalizedMessage JSON in DB: {err}"
+                        ))
+                    })?;
+                    Ok(Some((aid, msg)))
+                }
+                None => Ok(None),
+            }
+        })
+        .await
+    }
+
+    /// Fetches archived chat messages in chronological order (`oldest -> newest`),
+    /// returning `(messages, has_more)`.
+    pub async fn get_chat_messages(
+        &self,
+        account_id: Option<&str>,
+        chat_id: &str,
+        before_position: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<NormalizedMessage>, bool)> {
+        let account_id = account_id.map(str::to_owned);
+        let chat_id = chat_id.to_owned();
+        let limit = limit.clamp(1, 200);
+        let fetch_limit = (limit + 1) as i64;
+
+        self.exec(move |conn, _| {
+            let mut sql = String::from("SELECT payload_json FROM messages WHERE chat_id = ?");
+            let mut values = vec![SqlValue::Text(chat_id)];
+
+            if let Some(aid) = account_id {
+                sql.push_str(" AND account_id = ?");
+                values.push(SqlValue::Text(aid));
+            }
+            if let Some(bp) = before_position {
+                sql.push_str(" AND position IS NOT NULL AND position < ?");
+                values.push(SqlValue::Integer(bp));
+            }
+            sql.push_str(" ORDER BY COALESCE(position, 0) DESC, created_at DESC LIMIT ?");
+            values.push(SqlValue::Integer(fetch_limit));
+
+            let mut stmt = conn.prepare(&sql).map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(values), |row| row.get::<_, String>(0))
+                .map_err(sqlite_err)?;
+            let mut msgs = Vec::new();
+            for row in rows {
+                let raw = row.map_err(sqlite_err)?;
+                let msg: NormalizedMessage = serde_json::from_str(&raw).map_err(|err| {
+                    LarkPortError::Internal(format!(
+                        "corrupted NormalizedMessage JSON in DB: {err}"
+                    ))
+                })?;
+                msgs.push(msg);
+            }
+
+            let has_more = msgs.len() > limit;
+            if has_more {
+                msgs.truncate(limit);
+            }
+            msgs.reverse();
+            Ok((msgs, has_more))
+        })
+        .await
+    }
+
+    /// Prunes `events` older than `event_retention_days` and `outbound_fingerprints` older than 24h.
+    ///
+    /// Returns `(deleted_events, deleted_fingerprints)`.
+    pub async fn prune_retention(
+        &self,
+        event_retention_days: u32,
+        now_ms: i64,
+    ) -> Result<(usize, usize)> {
+        self.exec(move |conn, _| {
+            let tx = conn.transaction().map_err(sqlite_err)?;
+            let deleted_events = if event_retention_days > 0 {
+                let cutoff = now_ms.saturating_sub(i64::from(event_retention_days) * 86_400_000);
+                tx.execute("DELETE FROM events WHERE created_at < ?1", params![cutoff])
+                    .map_err(sqlite_err)?
+            } else {
+                0
+            };
+
+            let fp_cutoff = now_ms.saturating_sub(86_400_000);
+            let deleted_fps = tx
+                .execute(
+                    "DELETE FROM outbound_fingerprints WHERE created_at < ?1",
+                    params![fp_cutoff],
+                )
+                .map_err(sqlite_err)?;
+
+            tx.commit().map_err(sqlite_err)?;
+            Ok((deleted_events, deleted_fps))
+        })
+        .await
+    }
+}
+
+fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection> {
+    let conn = Connection::open(db_path).map_err(|err| {
+        LarkPortError::Internal(format!(
+            "failed to open SQLite database '{}': {err}",
+            db_path.display()
+        ))
+    })?;
+
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(sqlite_err)?;
+
+    conn.execute_batch(SCHEMA_SQL).map_err(sqlite_err)?;
+    Ok(conn)
+}
+
+fn insert_event_in_tx<F>(
+    tx: &rusqlite::Transaction<'_>,
+    account_id: &str,
+    chat_id: Option<&str>,
+    msg_id: Option<&str>,
+    delivery_mode: DeliveryMode,
+    created_at_ms: i64,
+    build_envelope: F,
+) -> Result<EventEnvelope>
+where
+    F: FnOnce(u64) -> EventEnvelope,
+{
+    let placeholder_event = build_envelope(0);
+    let event_type = placeholder_event.event_type();
+    let event_id = placeholder_event.event_id;
+    let emitted_at = placeholder_event.emitted_at;
+
+    tx.execute(
+        "INSERT INTO events (event_id, event_type, account_id, chat_id, msg_id, delivery_mode, envelope_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7)",
+        params![
+            event_id.to_string(),
+            event_type.as_str(),
+            account_id,
+            chat_id,
+            msg_id,
+            delivery_mode_to_str(delivery_mode),
+            created_at_ms,
+        ],
+    )
+    .map_err(sqlite_err)?;
+
+    let seq_id = tx.last_insert_rowid() as u64;
+    let mut envelope = placeholder_event;
+    envelope.seq_id = seq_id;
+    envelope.event_id = event_id;
+    envelope.emitted_at = emitted_at;
+
+    let envelope_json = serde_json::to_string(&envelope).map_err(|err| {
+        LarkPortError::Internal(format!("failed to serialize EventEnvelope: {err}"))
+    })?;
+
+    tx.execute(
+        "UPDATE events SET envelope_json = ?1 WHERE seq_id = ?2",
+        params![envelope_json, seq_id as i64],
+    )
+    .map_err(sqlite_err)?;
+
+    Ok(envelope)
+}
+
+fn query_latest_seq_id(conn: &Connection) -> Result<u64> {
+    let max_in_events: Option<i64> = conn
+        .query_row("SELECT MAX(seq_id) FROM events", [], |row| row.get(0))
+        .map_err(sqlite_err)?;
+    if let Some(seq) = max_in_events {
+        return Ok(seq.max(0) as u64);
+    }
+
+    let seq_from_sequence: Option<i64> = conn
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'events'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_err)?;
+    Ok(seq_from_sequence.unwrap_or(0).max(0) as u64)
+}
+
+fn read_account_row(conn: &Connection, account_id: &str) -> Result<Option<AccountSummary>> {
+    let row = conn
+        .query_row(
+            "SELECT account_id, region, user_id, user_name, status, last_error, updated_at
+             FROM accounts WHERE account_id = ?1",
+            params![account_id],
+            map_account_row,
+        )
+        .optional()
+        .map_err(sqlite_err)?;
+
+    match row {
+        Some(res) => Ok(Some(res?)),
+        None => Ok(None),
+    }
+}
+
+fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<AccountSummary>> {
+    let account_id: String = row.get(0)?;
+    let region_str: String = row.get(1)?;
+    let user_id: Option<String> = row.get(2)?;
+    let user_name: Option<String> = row.get(3)?;
+    let status_str: String = row.get(4)?;
+    let last_error: Option<String> = row.get(5)?;
+    let updated_at_ms: i64 = row.get(6)?;
+
+    Ok((|| {
+        let region = Region::from_str(&region_str)?;
+        let status = AccountStatus::from_str(&status_str)?;
+        let updated_at = DateTime::from_timestamp_millis(updated_at_ms).unwrap_or_else(Utc::now);
+        Ok(AccountSummary {
+            account_id,
+            region,
+            user_id,
+            user_name,
+            status,
+            last_error,
+            updated_at,
+        })
+    })())
+}
+
+fn upsert_chat_metadata_conn(
+    conn: &Connection,
+    account_id: &str,
+    detail: &ChatDetail,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO chats (account_id, chat_id, chat_type, is_thread_chat, is_self_chat, name, last_position, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
+         ON CONFLICT(account_id, chat_id) DO UPDATE SET
+             chat_type = CASE WHEN excluded.chat_type != 'unknown' THEN excluded.chat_type ELSE chats.chat_type END,
+             is_thread_chat = MAX(chats.is_thread_chat, excluded.is_thread_chat),
+             is_self_chat = MAX(chats.is_self_chat, excluded.is_self_chat),
+             name = COALESCE(excluded.name, chats.name),
+             updated_at = MAX(chats.updated_at, excluded.updated_at)",
+        params![
+            account_id,
+            detail.summary.chat_id,
+            chat_type_to_str(detail.summary.chat_type),
+            i32::from(detail.summary.is_thread_chat),
+            i32::from(detail.summary.is_self_chat),
+            detail.summary.name,
+            detail.updated_at.timestamp_millis(),
+        ],
+    )
+    .map_err(sqlite_err)?;
+    Ok(())
+}
+
+fn map_chat_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, ChatDetail)> {
+    let account_id: String = row.get(0)?;
+    let chat_id: String = row.get(1)?;
+    let chat_type_str: String = row.get(2)?;
+    let is_thread_chat: i32 = row.get(3)?;
+    let is_self_chat: i32 = row.get(4)?;
+    let name: Option<String> = row.get(5)?;
+    let last_position: i64 = row.get(6)?;
+    let updated_at_ms: i64 = row.get(7)?;
+
+    Ok((
+        account_id,
+        ChatDetail {
+            summary: ChatSummary {
+                chat_id,
+                chat_type: parse_chat_type(&chat_type_str),
+                is_thread_chat: is_thread_chat != 0,
+                is_self_chat: is_self_chat != 0,
+                name,
+            },
+            last_position,
+            updated_at: DateTime::from_timestamp_millis(updated_at_ms).unwrap_or_else(Utc::now),
+        },
+    ))
+}
+
+fn sqlite_err(err: rusqlite::Error) -> LarkPortError {
+    LarkPortError::Internal(format!("SQLite error: {err}"))
+}
+
+const fn chat_type_to_str(t: ChatType) -> &'static str {
+    match t {
+        ChatType::P2p => "p2p",
+        ChatType::Group => "group",
+        ChatType::TopicGroup => "topic_group",
+        ChatType::Unknown => "unknown",
+    }
+}
+
+fn parse_chat_type(s: &str) -> ChatType {
+    match s {
+        "p2p" => ChatType::P2p,
+        "group" => ChatType::Group,
+        "topic_group" => ChatType::TopicGroup,
+        _ => ChatType::Unknown,
+    }
+}
+
+const fn chatter_type_to_str(t: ChatterType) -> &'static str {
+    match t {
+        ChatterType::User => "user",
+        ChatterType::Bot => "bot",
+        ChatterType::Ai => "ai",
+        ChatterType::Unknown => "unknown",
+    }
+}
+
+fn parse_chatter_type(s: &str) -> ChatterType {
+    match s {
+        "user" => ChatterType::User,
+        "bot" => ChatterType::Bot,
+        "ai" => ChatterType::Ai,
+        _ => ChatterType::Unknown,
+    }
+}
+
+const fn message_type_to_str(t: MessageType) -> &'static str {
+    match t {
+        MessageType::Text => "text",
+        MessageType::Post => "post",
+        MessageType::Image => "image",
+        MessageType::File => "file",
+        MessageType::Media => "media",
+        MessageType::Audio => "audio",
+        MessageType::Sticker => "sticker",
+        MessageType::Card => "card",
+        MessageType::MergeForward => "merge_forward",
+        MessageType::System => "system",
+        MessageType::ShareChat => "share_chat",
+        MessageType::ShareUser => "share_user",
+        MessageType::Location => "location",
+        MessageType::Unknown => "unknown",
+    }
+}
+
+const fn thread_scope_to_str(s: ThreadScope) -> &'static str {
+    match s {
+        ThreadScope::Chat => "chat",
+        ThreadScope::Topic => "topic",
+    }
+}
+
+const fn delivery_mode_to_str(m: DeliveryMode) -> &'static str {
+    match m {
+        DeliveryMode::Realtime => "realtime",
+        DeliveryMode::Backfill => "backfill",
+        DeliveryMode::System => "system",
+    }
+}
