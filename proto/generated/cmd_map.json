@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "generator": "@larkport/proto-extractor",
+  "descriptor_file": "descriptor.bin",
+  "default_package": "larkport.im.v1",
+  "commands": [
+    {
+      "cmd": 1,
+      "name": "Ack",
+      "aliases": [
+        "control.AckRequest",
+        "AckRequest",
+        "control.Ack"
+      ],
+      "direction": "control",
+      "category": "control",
+      "request_type": "larkport.im.v1.AckRequest",
+      "response_type": null,
+      "description": "Frontier WebSocket frame acknowledgment for downstream SIDs",
+      "source": "baseline"
+    },
+    {
+      "cmd": 4,
+      "name": "Ping",
+      "aliases": [
+        "control.PingRequest",
+        "PingRequest",
+        "control.Heartbeat"
+      ],
+      "direction": "control",
+      "category": "control",
+      "request_type": "larkport.im.v1.PingRequest",
+      "response_type": "larkport.im.v1.PingResponse",
+      "description": "Frontier WebSocket keepalive heartbeat",
+      "source": "baseline"
+    },
+    {
+      "cmd": 5,
+      "name": "PutMessage",
+      "aliases": [
+        "messages.PutMessageRequest",
+        "PutMessageRequest",
+        "messages.PutMessage"
+      ],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.PutMessageRequest",
+      "response_type": "larkport.im.v1.PutMessageResponse",
+      "description": "Send a text, post, image, file, media, audio, or sticker message",
+      "source": "baseline"
+    },
+    {
+      "cmd": 6,
+      "name": "PushMessages",
+      "aliases": [
+        "messages.PushMessagesRequest",
+        "PushMessagesRequest",
+        "messages.PushMessages"
+      ],
+      "direction": "push",
+      "category": "push",
+      "request_type": "larkport.im.v1.PushMessagesRequest",
+      "response_type": null,
+      "description": "Realtime push of incoming IM messages on Frontier WebSocket",
+      "source": "baseline"
+    },
+    {
+      "cmd": 11,
+      "name": "PullMessagesByIds",
+      "aliases": [
+        "messages.PullMessagesByIdsRequest",
+        "PullMessagesByIdsRequest",
+        "messages.PullMessagesByIds"
+      ],
+      "direction": "rpc",
+      "category": "pull",
+      "request_type": "larkport.im.v1.PullMessagesByIdsRequest",
+      "response_type": "larkport.im.v1.PullMessagesByIdsResponse",
+      "description": "Fetch full message entities by message IDs",
+      "source": "baseline"
+    },
+    {
+      "cmd": 12,
+      "name": "PullMessagesByPositions",
+      "aliases": [
+        "messages.PullMessagesByPositionsRequest",
+        "PullMessagesByPositionsRequest",
+        "messages.PullMessagesByPositions"
+      ],
+      "direction": "rpc",
+      "category": "pull",
+      "request_type": "larkport.im.v1.PullMessagesByPositionsRequest",
+      "response_type": "larkport.im.v1.PullMessagesByPositionsResponse",
+      "description": "Backfill chat message history by position range or discrete positions",
+      "source": "baseline"
+    },
+    {
+      "cmd": 13,
+      "name": "PullChatsByIds",
+      "aliases": [
+        "chats.PullChatsByIdsRequest",
+        "PullChatsByIdsRequest",
+        "chats.PullChatsByIds"
+      ],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.PullChatsByIdsRequest",
+      "response_type": "larkport.im.v1.PullChatsByIdsResponse",
+      "description": "Fetch chat metadata including chat_mode and last_message_position",
+      "source": "baseline"
+    },
+    {
+      "cmd": 14,
+      "name": "PullChattersByIds",
+      "aliases": [
+        "chatters.PullChattersByIdsRequest",
+        "PullChattersByIdsRequest",
+        "chatters.PullChattersByIds"
+      ],
+      "direction": "rpc",
+      "category": "chatter",
+      "request_type": "larkport.im.v1.PullChattersByIdsRequest",
+      "response_type": "larkport.im.v1.PullChattersByIdsResponse",
+      "description": "Fetch user, bot, and AI chatter profiles by chatter IDs",
+      "source": "baseline"
+    },
+    {
+      "cmd": 15,
+      "name": "CreateChat",
+      "aliases": [
+        "chats.CreateChatRequest",
+        "CreateChatRequest",
+        "chats.CreateChat"
+      ],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.CreateChatRequest",
+      "response_type": "larkport.im.v1.CreateChatResponse",
+      "description": "Create or open a P2P or group chat",
+      "source": "baseline"
+    },
+    {
+      "cmd": 16,
+      "name": "UpdateChat",
+      "aliases": [
+        "chats.UpdateChatRequest",
+        "UpdateChatRequest",
+        "chats.UpdateChat"
+      ],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.UpdateChatRequest",
+      "response_type": "larkport.im.v1.UpdateChatResponse",
+      "description": "Update chat name, description, or announcement",
+      "source": "baseline"
+    },
+    {
+      "cmd": 17,
+      "name": "PullChatMembers",
+      "aliases": [
+        "chats.PullChatMembersRequest",
+        "PullChatMembersRequest",
+        "chats.PullChatMembers"
+      ],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.PullChatMembersRequest",
+      "response_type": "larkport.im.v1.PullChatMembersResponse",
+      "description": "List members of a chat with pagination",
+      "source": "baseline"
+    },
+    {
+      "cmd": 21,
+      "name": "DeleteMessage",
+      "aliases": [
+        "messages.DeleteMessageRequest",
+        "DeleteMessageRequest",
+        "messages.RecallMessage"
+      ],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.DeleteMessageRequest",
+      "response_type": "larkport.im.v1.DeleteMessageResponse",
+      "description": "Recall or delete a sent message",
+      "source": "baseline"
+    },
+    {
+      "cmd": 22,
+      "name": "PutReadMessages",
+      "aliases": [
+        "messages.PutReadMessagesRequest",
+        "PutReadMessagesRequest",
+        "messages.PutReadMessages"
+      ],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.PutReadMessagesRequest",
+      "response_type": "larkport.im.v1.PutReadMessagesResponse",
+      "description": "Mark messages in a chat as read up to max_position",
+      "source": "baseline"
+    },
+    {
+      "cmd": 25,
+      "name": "PutReaction",
+      "aliases": [
+        "reactions.PutReactionRequest",
+        "PutReactionRequest",
+        "reactions.PutReaction"
+      ],
+      "direction": "rpc",
+      "category": "reaction",
+      "request_type": "larkport.im.v1.PutReactionRequest",
+      "response_type": "larkport.im.v1.PutReactionResponse",
+      "description": "Add an emoji reaction to a message",
+      "source": "baseline"
+    },
+    {
+      "cmd": 26,
+      "name": "DeleteReaction",
+      "aliases": [
+        "reactions.DeleteReactionRequest",
+        "DeleteReactionRequest",
+        "reactions.DeleteReaction"
+      ],
+      "direction": "rpc",
+      "category": "reaction",
+      "request_type": "larkport.im.v1.DeleteReactionRequest",
+      "response_type": "larkport.im.v1.DeleteReactionResponse",
+      "description": "Remove an emoji reaction from a message",
+      "source": "baseline"
+    },
+    {
+      "cmd": 31,
+      "name": "PutTransmitMessage",
+      "aliases": [
+        "messages.PutTransmitMessageRequest",
+        "PutTransmitMessageRequest",
+        "messages.PutTransmitMessage"
+      ],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.PutTransmitMessageRequest",
+      "response_type": "larkport.im.v1.PutTransmitMessageResponse",
+      "description": "Forward messages individually to target chats",
+      "source": "baseline"
+    },
+    {
+      "cmd": 32,
+      "name": "PutMergeForwardMessage",
+      "aliases": [
+        "messages.PutMergeForwardMessageRequest",
+        "PutMergeForwardMessageRequest",
+        "messages.PutMergeForwardMessage"
+      ],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.PutMergeForwardMessageRequest",
+      "response_type": "larkport.im.v1.PutMergeForwardMessageResponse",
+      "description": "Combine and merge-forward multiple messages to target chats",
+      "source": "baseline"
+    },
+    {
+      "cmd": 41,
+      "name": "PullFeedCards",
+      "aliases": [
+        "feed.PullFeedCardsRequest",
+        "PullFeedCardsRequest",
+        "feed.PullFeedCards"
+      ],
+      "direction": "rpc",
+      "category": "feed",
+      "request_type": "larkport.im.v1.PullFeedCardsRequest",
+      "response_type": "larkport.im.v1.PullFeedCardsResponse",
+      "description": "Read-only fetch of recent inbox feed cards without triggering read state",
+      "source": "baseline"
+    },
+    {
+      "cmd": 51,
+      "name": "Search",
+      "aliases": [
+        "search.SearchRequest",
+        "SearchRequest",
+        "search.Search"
+      ],
+      "direction": "rpc",
+      "category": "search",
+      "request_type": "larkport.im.v1.SearchRequest",
+      "response_type": "larkport.im.v1.SearchResponse",
+      "description": "Search users, chats, and historical messages",
+      "source": "baseline"
+    },
+    {
+      "cmd": 134,
+      "name": "PushBatchCopyMessages",
+      "aliases": [
+        "messages.PushBatchCopyMessagesRequest",
+        "PushBatchCopyMessagesRequest",
+        "messages.PushBatchCopyMessages"
+      ],
+      "direction": "push",
+      "category": "push",
+      "request_type": "larkport.im.v1.PushBatchCopyMessagesRequest",
+      "response_type": null,
+      "description": "Server push for batch-forwarded message IDs plus trailing message body",
+      "source": "baseline"
+    },
+    {
+      "cmd": 1001,
+      "name": "PullPacketsBySids",
+      "aliases": [
+        "messages.PullPacketsBySidsRequest",
+        "PullPacketsBySidsRequest",
+        "messages.PullPacketsBySids"
+      ],
+      "direction": "rpc",
+      "category": "pull",
+      "request_type": "larkport.im.v1.PullPacketsBySidsRequest",
+      "response_type": "larkport.im.v1.PullPacketsBySidsResponse",
+      "description": "Pull deferred message/card packets referenced by PushSid (cmd 6000)",
+      "source": "baseline"
+    },
+    {
+      "cmd": 6000,
+      "name": "PushSid",
+      "aliases": [
+        "messages.PushSidRequest",
+        "PushSidRequest",
+        "messages.PushSid"
+      ],
+      "direction": "push",
+      "category": "push",
+      "request_type": "larkport.im.v1.PushSidRequest",
+      "response_type": null,
+      "description": "Deferred SID notification requiring PullPacketsBySids retrieval",
+      "source": "baseline"
+    }
+  ]
+}

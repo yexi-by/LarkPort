@@ -1,0 +1,274 @@
+// Clean-room baseline IM Gateway RPC and Frontier WebSocket push schemas.
+syntax = "proto3";
+
+package larkport.im.v1;
+
+import "larkport/im/v1/common.proto";
+
+// --- Frontier Control Frames ---
+
+message AckRequest {
+  string sid = 1;
+  int64 timestamp_ms = 2;
+}
+
+message PingRequest {
+  int64 client_time_ms = 1;
+}
+
+message PingResponse {
+  int64 server_time_ms = 1;
+}
+
+// --- Outbound Messaging (cmd 5) ---
+
+message PutMessageRequest {
+  MessageType type = 1;
+  MessageContent content = 2;
+  string chat_id = 3;
+  string root_id = 4;
+  string parent_id = 5;
+  string cid = 6;
+  bool is_notified = 7;
+  bool send_to_chat = 8;
+  int32 version = 9;
+  bytes raw_content = 10;
+}
+
+message PutMessageResponse {
+  string message_id = 1;
+  string cid = 2;
+  int32 position = 3;
+  int64 create_time = 4;
+  Message message = 5;
+}
+
+// --- Inbound Frontier Pushes (cmd 6, 134, 6000) ---
+
+message PushMessagesRequest {
+  map<string, Message> messages = 1;
+  repeated string messages_at_me = 2;
+  EntitySet entity = 3;
+  int64 server_time_ms = 4;
+}
+
+message PushBatchCopyMessagesRequest {
+  string chat_id = 1;
+  repeated string message_ids = 2;
+  Message last_message = 3;
+  EntitySet entity = 4;
+}
+
+message PushSidRequest {
+  string sid = 1;
+  repeated string compacted_sids = 2;
+  PayloadType payload_type = 3;
+}
+
+// --- Packet / Message / Entity Pull RPCs ---
+
+message PullPacketsBySidsRequest {
+  repeated string sids = 1;
+}
+
+message PullPacketsBySidsResponse {
+  repeated Packet packets = 1;
+  EntitySet entity = 2;
+}
+
+message PullMessagesByIdsRequest {
+  repeated string message_ids = 1;
+  string chat_id = 2;
+}
+
+message PullMessagesByIdsResponse {
+  repeated Message messages = 1;
+  EntitySet entity = 2;
+}
+
+message PullMessagesByPositionsRequest {
+  string chat_id = 1;
+  repeated int32 positions = 2;
+  int32 begin_position = 3;
+  int32 end_position = 4;
+  int32 count = 5;
+}
+
+message PullMessagesByPositionsResponse {
+  repeated Message messages = 1;
+  repeated int32 missed_positions = 2;
+  EntitySet entity = 3;
+}
+
+message PullChatsByIdsRequest {
+  repeated string chat_ids = 1;
+  bool is_from_server = 2;
+}
+
+message PullChatsByIdsResponse {
+  map<string, Chat> chats = 1;
+  EntitySet entity = 2;
+}
+
+message PullFeedCardsRequest {
+  int64 cursor = 1;
+  int32 count = 2;
+  string box_id = 3;
+  bool include_folded = 4;
+}
+
+message PullFeedCardsResponse {
+  repeated FeedCard cards = 1;
+  int64 next_cursor = 2;
+  bool has_more = 3;
+  EntitySet entity = 4;
+}
+
+message PullChattersByIdsRequest {
+  repeated string chatter_ids = 1;
+  bool is_from_server = 2;
+}
+
+message PullChattersByIdsResponse {
+  map<string, Chatter> chatters = 1;
+  EntitySet entity = 2;
+}
+
+message PullChatMembersRequest {
+  string chat_id = 1;
+  string cursor = 2;
+  int32 count = 3;
+  string query = 4;
+}
+
+message PullChatMembersResponse {
+  repeated string chatter_ids = 1;
+  string next_cursor = 2;
+  bool has_more = 3;
+  int32 total = 4;
+  EntitySet entity = 5;
+}
+
+// --- Message Mutations, Reactions, Forwarding, Read Receipt ---
+
+message DeleteMessageRequest {
+  string message_id = 1;
+  string chat_id = 2;
+  bool is_recall = 3;
+}
+
+message DeleteMessageResponse {
+  string message_id = 1;
+  int64 recall_time = 2;
+}
+
+message PutReactionRequest {
+  string message_id = 1;
+  string reaction_type = 2;
+}
+
+message PutReactionResponse {
+  string message_id = 1;
+  string reaction_type = 2;
+  repeated ReactionSummary reactions = 3;
+}
+
+message DeleteReactionRequest {
+  string message_id = 1;
+  string reaction_type = 2;
+}
+
+message DeleteReactionResponse {
+  string message_id = 1;
+  string reaction_type = 2;
+  repeated ReactionSummary reactions = 3;
+}
+
+message PutTransmitMessageRequest {
+  repeated string message_ids = 1;
+  repeated string target_chat_ids = 2;
+  string origin_merge_forward_id = 3;
+  string cid = 4;
+}
+
+message PutTransmitMessageResponse {
+  repeated string message_ids = 1;
+  map<string, string> cid_map = 2;
+}
+
+message PutMergeForwardMessageRequest {
+  repeated string message_ids = 1;
+  string origin_chat_id = 2;
+  repeated string target_chat_ids = 3;
+  string cid = 4;
+}
+
+message PutMergeForwardMessageResponse {
+  string message_id = 1;
+  Message message = 2;
+  EntitySet entity = 3;
+}
+
+message PutReadMessagesRequest {
+  string chat_id = 1;
+  int32 max_position = 2;
+  repeated string message_ids = 3;
+  int32 max_position_badge_count = 4;
+}
+
+message PutReadMessagesResponse {
+  string chat_id = 1;
+  int32 read_position = 2;
+}
+
+// --- Search & Chat Management ---
+
+message SearchResultItem {
+  string id = 1;
+  SearchScope kind = 2;
+  string title = 3;
+  string summary = 4;
+  string chat_id = 5;
+  int64 timestamp = 6;
+}
+
+message SearchRequest {
+  string query = 1;
+  SearchScope scope = 2;
+  int32 begin = 3;
+  int32 end = 4;
+  string chat_id = 5;
+  repeated string sender_ids = 6;
+}
+
+message SearchResponse {
+  repeated SearchResultItem results = 1;
+  bool has_more = 2;
+  int32 total = 3;
+  EntitySet entity = 4;
+}
+
+message CreateChatRequest {
+  ChatType type = 1;
+  repeated string chatter_ids = 2;
+  string name = 3;
+  string description = 4;
+  ChatMode chat_mode = 5;
+  bool is_public = 6;
+}
+
+message CreateChatResponse {
+  Chat chat = 1;
+  EntitySet entity = 2;
+}
+
+message UpdateChatRequest {
+  string chat_id = 1;
+  optional string name = 2;
+  optional string description = 3;
+  optional string announcement = 4;
+}
+
+message UpdateChatResponse {
+  Chat chat = 1;
+}
