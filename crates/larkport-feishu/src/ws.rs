@@ -539,19 +539,24 @@ fn dispatch_packet<'a>(
                 };
 
                 let mut collected: HashMap<String, NormalizedMessage> = HashMap::new();
+                let mut recalled_events: Vec<InboundFeishuEvent> = Vec::new();
                 let mut present_ids = HashSet::new();
 
                 if let Some(last) = &fwd.last_message {
                     present_ids.insert(last.id.clone());
-                    let norm = normalize_message_with_entities(
-                        last,
-                        false,
-                        false,
-                        None,
-                        None,
-                        &credentials.user_id,
-                    );
-                    collected.insert(norm.msg_id.clone(), norm);
+                    if is_raw_message_recalled(last) {
+                        recalled_events.push(raw_message_to_recalled_event(last));
+                    } else {
+                        let norm = normalize_message_with_entities(
+                            last,
+                            false,
+                            false,
+                            None,
+                            None,
+                            &credentials.user_id,
+                        );
+                        collected.insert(norm.msg_id.clone(), norm);
+                    }
                 }
 
                 let missing_ids: Vec<String> = fwd
@@ -582,6 +587,10 @@ fn dispatch_packet<'a>(
                             retryable: false,
                         })?;
                     for raw_msg in resp.messages.values() {
+                        if is_raw_message_recalled(raw_msg) {
+                            recalled_events.push(raw_message_to_recalled_event(raw_msg));
+                            continue;
+                        }
                         let norm = normalize_message_with_entities(
                             raw_msg,
                             false,
@@ -604,6 +613,9 @@ fn dispatch_packet<'a>(
                         })
                         .await;
                 }
+                for evt in recalled_events {
+                    let _ = inbound_tx.send(evt).await;
+                }
                 Ok(())
             }
             other => {
@@ -612,6 +624,25 @@ fn dispatch_packet<'a>(
             }
         }
     })
+}
+
+fn raw_message_to_recalled_event(raw: &im::Message) -> InboundFeishuEvent {
+    let ts = raw_message_updated_ts(raw);
+    let recalled_at = if ts > 0 {
+        if ts >= 100_000_000_000 {
+            DateTime::from_timestamp_millis(ts).unwrap_or_else(Utc::now)
+        } else {
+            DateTime::from_timestamp(ts, 0).unwrap_or_else(Utc::now)
+        }
+    } else {
+        Utc::now()
+    };
+    InboundFeishuEvent::MessageRecalled {
+        chat_id: raw_message_chat_id(raw).to_owned(),
+        msg_id: raw.id.clone(),
+        operator_id: (raw.remover_id > 0).then(|| raw.remover_id.to_string()),
+        recalled_at,
+    }
 }
 
 async fn emit_push_messages(
@@ -624,22 +655,7 @@ async fn emit_push_messages(
 
     for raw in push.messages.values() {
         if is_raw_message_recalled(raw) {
-            let ts = raw_message_updated_ts(raw);
-            let recalled_at = if ts > 0 {
-                if ts >= 100_000_000_000 {
-                    DateTime::from_timestamp_millis(ts).unwrap_or_else(Utc::now)
-                } else {
-                    DateTime::from_timestamp(ts, 0).unwrap_or_else(Utc::now)
-                }
-            } else {
-                Utc::now()
-            };
-            recalled.push(InboundFeishuEvent::MessageRecalled {
-                chat_id: raw_message_chat_id(raw).to_owned(),
-                msg_id: raw.id.clone(),
-                operator_id: (raw.remover_id > 0).then(|| raw.remover_id.to_string()),
-                recalled_at,
-            });
+            recalled.push(raw_message_to_recalled_event(raw));
             continue;
         }
 

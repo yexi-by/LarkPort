@@ -107,6 +107,10 @@ pub struct SenderSummary {
     pub is_self: bool,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// 用于防自循环与关注路由的消息处理标记。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageFlags {
@@ -114,6 +118,9 @@ pub struct MessageFlags {
     pub at_me: bool,
     #[serde(default)]
     pub sent_by_larkport: bool,
+    /// 历史拉取或回源查询中标识该消息已被撤回/删除（正常未撤回消息序列化时省略以保持 Event Envelope v1 兼容）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recalled: bool,
 }
 
 /// 跨普通群与话题群统一规范化的回复/话题锚点元数据。

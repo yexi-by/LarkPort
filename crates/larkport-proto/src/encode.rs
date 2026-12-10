@@ -8,7 +8,10 @@ use crate::im;
 /// 将出站 [`SendContent`] 编码为符合飞书线上线格式的 Protobuf [`im::PutMessageRequest`]。
 ///
 /// 支持 `Text`、`Markdown`（转换为包含真实 `@` 节点的 RichText 富文本帖子）、
-/// `Image`（通过 `image_key`）与 `File`（携带 `file_key`、文件名、大小及 MIME 元数据）。
+/// `Image`（通过 `image_key` + `crypto_token`）与 `File`（携带 `file_key`、文件名、大小及 MIME 元数据）。
+///
+/// - `is_thread_chat`：目标会话本身是否为话题群（`ChatMode::Thread / ThreadV2`）。
+/// - `is_reply_in_thread`：本次回复是否投递进话题子流（`false` 且携带 `root_id`/`parent_id` 时为普通会话主时间线引用回复）。
 pub fn encode_send_message_request(
     chat_id: &str,
     content: &SendContent,
@@ -16,6 +19,7 @@ pub fn encode_send_message_request(
     root_id: Option<&str>,
     parent_id: Option<&str>,
     is_thread_chat: bool,
+    is_reply_in_thread: bool,
 ) -> Result<im::PutMessageRequest> {
     let chat_id = chat_id.trim();
     if chat_id.is_empty() {
@@ -110,7 +114,9 @@ pub fn encode_send_message_request(
     let resolved_root = root_id.map(str::trim).filter(|s| !s.is_empty());
     let resolved_parent = parent_id.map(str::trim).filter(|s| !s.is_empty());
     let has_reply_anchor = resolved_root.is_some() || resolved_parent.is_some();
-    let is_reply_in_thread = is_thread_chat && has_reply_anchor;
+    // 飞书线上协议：普通会话引用回复同样必须同时携带 root_id + parent_id，
+    // 由 `is_reply_in_thread = false` 与话题回复（`true`）区分；话题群内发新话题则置 `is_thread_group_topic = true`。
+    let effective_reply_in_thread = has_reply_anchor && (is_thread_chat || is_reply_in_thread);
     let is_thread_group_topic = is_thread_chat && !has_reply_anchor;
 
     let mut at_user_id_list = Vec::new();
@@ -136,7 +142,7 @@ pub fn encode_send_message_request(
         version: 1,
         is_thread_group_topic,
         is_anonymous: false,
-        is_reply_in_thread,
+        is_reply_in_thread: effective_reply_in_thread,
         is_encrypted: false,
         at_user_id_list,
     })

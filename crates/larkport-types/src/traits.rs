@@ -124,13 +124,14 @@ pub trait FeishuAccountClient: Send + Sync {
     /// 打开或创建与 `user_id` 的单聊会话。
     async fn create_p2p_chat(&self, user_id: &str) -> Result<ChatDetail>;
 
-    /// 使用调用方生成的 `cid` 与解析后的话题锚点发送消息。
+    /// 使用调用方生成的 `cid`、解析后的回复锚点与会话话题模式发送消息。
     async fn send_message(
         &self,
         req: &SendMessageRequest,
         cid: &str,
         resolved_root_id: Option<&str>,
         resolved_parent_id: Option<&str>,
+        is_thread_chat: bool,
     ) -> Result<SendMessageResponse>;
 
     async fn recall_message(&self, msg_id: &str) -> Result<()>;

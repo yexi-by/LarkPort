@@ -27,6 +27,16 @@ pub fn decode_rich_text_with_self(
     rich_text: &im::RichText,
     self_user_id: &str,
 ) -> DecodedRichText {
+    decode_rich_text_full(rich_text, self_user_id, false)
+}
+
+/// [`decode_rich_text`] 的完整变体，额外接收消息级端到端加密标识 `is_msg_encrypted`。
+#[must_use]
+pub fn decode_rich_text_full(
+    rich_text: &im::RichText,
+    self_user_id: &str,
+    is_msg_encrypted: bool,
+) -> DecodedRichText {
     let Some(dict) = rich_text
         .elements
         .as_ref()
@@ -42,6 +52,7 @@ pub fn decode_rich_text_with_self(
     let mut ctx = DecodeCtx {
         elements: dict,
         self_user_id,
+        is_msg_encrypted,
         visited: HashSet::new(),
         seen_mentions: HashSet::new(),
         text: String::new(),
@@ -124,6 +135,7 @@ pub fn decode_rich_text_with_self(
 struct DecodeCtx<'a> {
     elements: &'a HashMap<String, im::RichTextElement>,
     self_user_id: &'a str,
+    is_msg_encrypted: bool,
     visited: HashSet<String>,
     seen_mentions: HashSet<(String, String)>,
     text: String,
@@ -168,12 +180,11 @@ impl DecodeCtx<'_> {
                     let height = positive_u32(prop.origin_height)
                         .or_else(|| positive_u32(prop.height))
                         .or(v2_h);
-                    let encrypted = !prop.cipher.is_empty()
+                    // 飞书 V3 CDN 普通图片均自带 `ImageSetV2.crypto` 传输元数据且服务端可透明解密，
+                    // 因此仅对端到端密聊（`is_msg_encrypted`）、显式 `cipher` 或 `enc_` 键标记为加密图片。
+                    let encrypted = self.is_msg_encrypted
+                        || !prop.cipher.is_empty()
                         || prop.cipher_type > 0
-                        || prop
-                            .image
-                            .as_ref()
-                            .is_some_and(|v2| !v2.crypto.is_empty())
                         || key.starts_with("enc_");
                     let idx = self.push_attachment(Attachment {
                         index: 0,
@@ -200,11 +211,12 @@ impl DecodeCtx<'_> {
                         .image
                         .as_ref()
                         .and_then(|c| c.origin.as_ref().or(c.middle.as_ref()));
-                    let encrypted = !prop.crypto.is_empty() || !prop.crypto_token.trim().is_empty();
+                    let key = prop.key.trim();
+                    let encrypted = self.is_msg_encrypted || key.starts_with("enc_");
                     let idx = self.push_attachment(Attachment {
                         index: 0,
                         kind: AttachmentKind::Media,
-                        media_key: prop.key.trim().to_owned(),
+                        media_key: key.to_owned(),
                         mime: non_empty(&prop.mime),
                         width: cover.and_then(|o| positive_u32(o.width)),
                         height: cover.and_then(|o| positive_u32(o.height)),
@@ -437,7 +449,7 @@ impl DecodeCtx<'_> {
                                 height,
                                 size: None,
                                 filename: None,
-                                encrypted: !img_v2.crypto.is_empty(),
+                                encrypted: self.is_msg_encrypted || key.starts_with("enc_"),
                             });
                         }
                     }

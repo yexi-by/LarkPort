@@ -128,6 +128,7 @@ impl MockEngine {
             flags: MessageFlags {
                 at_me: true,
                 sent_by_larkport: false,
+                recalled: false,
             },
             thread: ThreadInfo {
                 scope: ThreadScope::Chat,

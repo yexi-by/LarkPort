@@ -5,7 +5,7 @@ use larkport_types::{
 use tracing::warn;
 
 use crate::content::{
-    decode_message_content_with_self, map_chatter_type, map_message_type, timestamp_to_utc,
+    decode_message_content_full, map_chatter_type, map_message_type, timestamp_to_utc,
 };
 use crate::im;
 
@@ -69,8 +69,22 @@ pub fn normalize_message_with_entities(
     sender_entity: Option<&im::Chatter>,
     self_user_id: &str,
 ) -> NormalizedMessage {
-    let (msg_type, content) =
-        match decode_message_content_with_self(raw.message_type, &raw.content, self_user_id) {
+    let recalled = is_raw_message_recalled(raw);
+    let (msg_type, content) = if recalled {
+        (
+            map_message_type(raw.message_type),
+            MessageContent {
+                text: "[消息已撤回]".to_owned(),
+                ..Default::default()
+            },
+        )
+    } else {
+        match decode_message_content_full(
+            raw.message_type,
+            &raw.content,
+            self_user_id,
+            raw.is_encrypted,
+        ) {
             Ok(decoded) => decoded,
             Err(err) => {
                 warn!(
@@ -87,7 +101,8 @@ pub fn normalize_message_with_entities(
                     },
                 )
             }
-        };
+        }
+    };
 
     let resolved_chat_id = raw_message_chat_id(raw).to_owned();
     let is_thread_chat = chat_entity
@@ -143,15 +158,25 @@ pub fn normalize_message_with_entities(
     let root_id = non_empty(&raw.root_id);
     let parent_id = non_empty(&raw.parent_id);
     let thread_id = non_empty(&raw.thread_id);
+    let distinct_thread_id = thread_id
+        .as_deref()
+        .filter(|t| *t != raw.id.trim())
+        .map(str::to_owned);
 
+    // 飞书线上会给每条普通消息写入 `thread_id == msg.id`，且普通会话的主时间线引用回复携带
+    // `position > 0` 与 `root_id`/`parent_id`；真正的子话题回复位于话题群（`is_thread_chat`）
+    // 或在普通会话中 `position <= 0`（不占主时间线位置）并挂载在某个根话题下。
     let (scope, reply_anchor) = if is_thread_chat {
         let anchor = root_id
             .clone()
+            .or_else(|| distinct_thread_id.clone())
             .or_else(|| thread_id.clone())
             .or_else(|| non_empty(&raw.id));
         (ThreadScope::Topic, anchor)
-    } else if root_id.is_some() || thread_id.is_some() {
-        let anchor = root_id.clone().or_else(|| thread_id.clone());
+    } else if raw.position <= 0
+        && (root_id.is_some() || raw.thread_position > 0 || distinct_thread_id.is_some())
+    {
+        let anchor = root_id.clone().or(distinct_thread_id).or(thread_id);
         (ThreadScope::Topic, anchor)
     } else {
         (ThreadScope::Chat, None)
@@ -171,6 +196,7 @@ pub fn normalize_message_with_entities(
         flags: MessageFlags {
             at_me: at_me_computed,
             sent_by_larkport: false,
+            recalled,
         },
         thread: ThreadInfo {
             scope,

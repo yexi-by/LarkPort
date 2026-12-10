@@ -677,6 +677,10 @@ async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
             msgs.sort_by_key(|m| (m.position.unwrap_or(0), m.created_at.timestamp_millis()));
 
             for msg in msgs {
+                // 跳过断线期间发出并已撤回的历史消息，避免将其作为空白 `message.received` 投递给下游监听脚本。
+                if msg.flags.recalled {
+                    continue;
+                }
                 if enrich_and_ingest_message(
                     &ctx.store,
                     ctx.client.as_ref(),
@@ -892,9 +896,11 @@ pub(crate) fn normalize_thread_info(msg: &mut NormalizedMessage) {
         msg.thread.reply_anchor = root_id
             .or(existing_anchor)
             .or_else(|| Some(msg.msg_id.clone()));
-    } else if let Some(root) = root_id {
+    } else if msg.position.is_none() && (root_id.is_some() || existing_anchor.is_some()) {
+        // 普通会话中不占主时间线 position 的子话题回复属于 Topic 作用域；
+        // 主时间线引用回复（position > 0）虽携带 root_id/parent_id，但仍属于 Chat 作用域。
         msg.thread.scope = ThreadScope::Topic;
-        msg.thread.reply_anchor = Some(root);
+        msg.thread.reply_anchor = root_id.or(existing_anchor);
     } else {
         msg.thread.scope = ThreadScope::Chat;
         msg.thread.reply_anchor = None;

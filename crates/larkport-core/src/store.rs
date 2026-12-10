@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_account_seq ON events(account_id, seq_id);
 CREATE INDEX IF NOT EXISTS idx_events_chat_seq ON events(chat_id, seq_id);
+CREATE INDEX IF NOT EXISTS idx_events_account_msg ON events(account_id, msg_id, event_type);
 
 CREATE TABLE IF NOT EXISTS outbound_fingerprints (
     account_id      TEXT NOT NULL,
@@ -710,8 +711,62 @@ impl Store {
                 .map_err(sqlite_err)?;
 
             if inserted == 0 {
-                tx.commit().map_err(sqlite_err)?;
-                return Ok(None);
+                // 若该消息不久前仅因 `get_message` / `history` 按需归档入库，尚未发出
+                // `message.received` 事件，实时 WS 抵达时仍需补发事件并推进水位，避免竞态漏推。
+                let should_emit_realtime = if mode == DeliveryMode::Realtime {
+                    let already_emitted: Option<i64> = tx
+                        .query_row(
+                            "SELECT 1 FROM events
+                             WHERE account_id = ?1 AND msg_id = ?2 AND event_type = 'message.received'
+                             LIMIT 1",
+                            params![account_id, msg.msg_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(sqlite_err)?;
+                    if already_emitted.is_some() {
+                        false
+                    } else {
+                        let existing_ingested_ms: Option<i64> = tx
+                            .query_row(
+                                "SELECT ingested_at FROM messages
+                                 WHERE account_id = ?1 AND msg_id = ?2",
+                                params![account_id, msg.msg_id],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(sqlite_err)?;
+                        existing_ingested_ms
+                            .is_some_and(|ts| now_ms.saturating_sub(ts) <= 24 * 60 * 60 * 1000)
+                    }
+                } else {
+                    false
+                };
+
+                if !should_emit_realtime {
+                    tx.commit().map_err(sqlite_err)?;
+                    return Ok(None);
+                }
+
+                tx.execute(
+                    "UPDATE messages SET
+                        position = COALESCE(?3, position),
+                        at_me = MAX(at_me, ?4),
+                        sent_by_larkport = MAX(sent_by_larkport, ?5),
+                        text_summary = ?6,
+                        payload_json = ?7
+                     WHERE account_id = ?1 AND msg_id = ?2",
+                    params![
+                        account_id,
+                        msg.msg_id,
+                        msg.position,
+                        i32::from(msg.flags.at_me),
+                        i32::from(msg.flags.sent_by_larkport),
+                        msg.content.text,
+                        payload_json,
+                    ],
+                )
+                .map_err(sqlite_err)?;
             }
 
             // 更新会话记录，并在实时投递连续时推进 `last_position`。

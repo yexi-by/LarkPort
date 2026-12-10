@@ -527,10 +527,10 @@ fn decode_all_message_content_types() {
     assert_eq!(c_img1.attachments[0].width, Some(1024));
     assert!(!c_img1.attachments[0].encrypted);
 
-    // 加密图片（ImageSetV2 线格式，含 ORIGIN 原始尺寸属性）
+    // 普通 V3 CDN 图片（ImageSetV2 自带标准传输 crypto 元数据，但服务端透明解密，不应误标为加密图片）
     let pb_img_v2 = im::ImageContent {
         image_v2: Some(im::ImageSetV2 {
-            image_key: "img_v2_secret_key".to_owned(),
+            image_key: "img_v3_02187_normal_key".to_owned(),
             crypto: vec![1, 2, 3, 4],
             images: vec![
                 im::ImageAttribute {
@@ -556,11 +556,29 @@ fn decode_all_message_content_types() {
     };
     let c_img2 = decode_message_content(5, &pb_img_v2.encode_to_vec()).unwrap();
     assert_eq!(c_img2.attachments.len(), 1);
-    assert_eq!(c_img2.attachments[0].media_key, "img_v2_secret_key");
+    assert_eq!(c_img2.attachments[0].media_key, "img_v3_02187_normal_key");
     assert_eq!(c_img2.attachments[0].width, Some(1400));
     assert_eq!(c_img2.attachments[0].height, Some(2300));
-    assert!(c_img2.attachments[0].encrypted);
-    assert!(c_img2.text.contains("加密图片"));
+    assert!(!c_img2.attachments[0].encrypted);
+    assert_eq!(c_img2.text, "[图片 #1]");
+
+    // 真实端到端加密图片（enc_ 前缀或 Message.is_encrypted=true）应标记为加密图片
+    let pb_img_enc = im::ImageContent {
+        image_v2: Some(im::ImageSetV2 {
+            image_key: "enc_img_secret_key".to_owned(),
+            crypto: vec![1, 2, 3, 4],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let c_img_enc = decode_message_content(5, &pb_img_enc.encode_to_vec()).unwrap();
+    assert!(c_img_enc.attachments[0].encrypted);
+    assert!(c_img_enc.text.contains("加密图片"));
+
+    let (_, c_img_e2ee) =
+        crate::decode_message_content_full(5, &pb_img_v2.encode_to_vec(), "", true).unwrap();
+    assert!(c_img_e2ee.attachments[0].encrypted);
+    assert!(c_img_e2ee.text.contains("加密图片"));
 
     // 文件
     let file_pb = im::FileContent {
@@ -849,6 +867,7 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
         Some("root-1"),
         Some("parent-1"),
         true,
+        true,
     )
     .unwrap();
 
@@ -923,7 +942,132 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
     assert!(normalized.content.text.contains("https://example.com"));
     assert!(normalized.content.text.contains("let x = 1;"));
 
-    // 同时验证图片与文件消息的结构化 PutMessageContent 编码。
+    // 同时验证图片、文件、普通引用回复、话题群发新话题的 PutMessageRequest 编码，以及撤回/引用/子话题归一化。
+    let quote_req = encode_send_message_request(
+        "chat-normal",
+        &SendContent::Text {
+            text: "主时间线引用回复".to_owned(),
+            mentions: Vec::new(),
+        },
+        "cid-quote",
+        Some("root-a"),
+        Some("parent-b"),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(quote_req.root_id, "root-a");
+    assert_eq!(quote_req.parent_id, "parent-b");
+    assert!(!quote_req.is_reply_in_thread);
+    assert!(!quote_req.is_thread_group_topic);
+
+    let topic_starter_req = encode_send_message_request(
+        "chat-topic",
+        &SendContent::Text {
+            text: "话题群顶层新话题".to_owned(),
+            mentions: Vec::new(),
+        },
+        "cid-topic-start",
+        None,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(topic_starter_req.is_thread_group_topic);
+    assert!(!topic_starter_req.is_reply_in_thread);
+
+    // 飞书普通消息自带 thread_id == id，以及主时间线引用回复（position > 0），均属于 ThreadScope::Chat
+    let plain_with_self_tid = normalize_message(
+        &im::Message {
+            id: "m-100".to_owned(),
+            message_type: im::MessageType::Text as i32,
+            channel_id: "c-normal".to_owned(),
+            position: 10,
+            thread_id: "m-100".to_owned(),
+            content: im::TextContent {
+                text: "普通文本".to_owned(),
+                rich_text: None,
+            }
+            .encode_to_vec(),
+            ..Default::default()
+        },
+        false,
+        false,
+        "u-self",
+    );
+    assert_eq!(plain_with_self_tid.thread.scope, ThreadScope::Chat);
+    assert_eq!(plain_with_self_tid.thread.reply_anchor, None);
+
+    let main_quote_msg = normalize_message(
+        &im::Message {
+            id: "m-101".to_owned(),
+            message_type: im::MessageType::Text as i32,
+            channel_id: "c-normal".to_owned(),
+            position: 11,
+            root_id: "m-100".to_owned(),
+            parent_id: "m-100".to_owned(),
+            thread_id: "m-100".to_owned(),
+            content: im::TextContent {
+                text: "引用回复".to_owned(),
+                rich_text: None,
+            }
+            .encode_to_vec(),
+            ..Default::default()
+        },
+        false,
+        false,
+        "u-self",
+    );
+    assert_eq!(main_quote_msg.thread.scope, ThreadScope::Chat);
+    assert_eq!(main_quote_msg.thread.reply_anchor, None);
+    assert_eq!(main_quote_msg.thread.root_id.as_deref(), Some("m-100"));
+    assert_eq!(main_quote_msg.thread.parent_id.as_deref(), Some("m-100"));
+
+    // 普通群中的子话题回复（position <= 0 且带 root_id）属于 ThreadScope::Topic
+    let sub_thread_msg = normalize_message(
+        &im::Message {
+            id: "m-102".to_owned(),
+            message_type: im::MessageType::Text as i32,
+            channel_id: "c-normal".to_owned(),
+            position: -3,
+            root_id: "m-100".to_owned(),
+            parent_id: "m-100".to_owned(),
+            thread_id: "m-100".to_owned(),
+            content: im::TextContent {
+                text: "子话题内跟进".to_owned(),
+                rich_text: None,
+            }
+            .encode_to_vec(),
+            ..Default::default()
+        },
+        false,
+        false,
+        "u-self",
+    );
+    assert_eq!(sub_thread_msg.position, None);
+    assert_eq!(sub_thread_msg.thread.scope, ThreadScope::Topic);
+    assert_eq!(sub_thread_msg.thread.reply_anchor.as_deref(), Some("m-100"));
+
+    // 历史拉取中的已撤回消息不应解码成空正文或幽灵附件，必须标明 recalled=true 与 "[消息已撤回]"
+    let recalled_msg = normalize_message(
+        &im::Message {
+            id: "m-103".to_owned(),
+            message_type: im::MessageType::File as i32,
+            channel_id: "c-normal".to_owned(),
+            position: 12,
+            status: im::MessageStatus::Deleted as i32,
+            content: Vec::new(),
+            ..Default::default()
+        },
+        false,
+        false,
+        "u-self",
+    );
+    assert!(recalled_msg.flags.recalled);
+    assert_eq!(recalled_msg.content.text, "[消息已撤回]");
+    assert!(recalled_msg.content.attachments.is_empty());
+
     let img_req = encode_send_message_request(
         "chat-100",
         &SendContent::Image {
@@ -932,6 +1076,7 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
         "cid-002",
         None,
         None,
+        false,
         false,
     )
     .unwrap();
@@ -952,6 +1097,7 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
         "cid-003",
         None,
         None,
+        false,
         false,
     )
     .unwrap();

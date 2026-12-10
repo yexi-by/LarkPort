@@ -6,7 +6,7 @@ use larkport_types::{
 use prost::Message as _;
 
 use crate::im;
-use crate::richtext::decode_rich_text_with_self;
+use crate::richtext::decode_rich_text_full;
 
 const MAX_MERGE_FORWARD_DEPTH: usize = 8;
 
@@ -52,7 +52,7 @@ pub fn map_message_type(msg_type: i32) -> MessageType {
 /// Audio(7)、Sticker(10)、Card(14)、MergeForward(11，递归解析)、Location(20)、System(6)、
 /// ShareUserCard(23)、ShareGroupChat(9)、Calendar(12/16/18)、VideoChat(19)、Email(8) 与 Hongbao(17/22)。
 pub fn decode_message_content(msg_type: i32, content_bytes: &[u8]) -> Result<MessageContent> {
-    decode_message_content_inner(msg_type, content_bytes, "", 0)
+    decode_message_content_inner(msg_type, content_bytes, "", false, 0)
 }
 
 /// [`decode_message_content`] 的变体，传入 `self_user_id` 以正确标记 `Mention::is_me`。
@@ -61,8 +61,24 @@ pub fn decode_message_content_with_self(
     content_bytes: &[u8],
     self_user_id: &str,
 ) -> Result<(MessageType, MessageContent)> {
+    decode_message_content_full(msg_type, content_bytes, self_user_id, false)
+}
+
+/// [`decode_message_content`] 的完整变体，额外接收消息级端到端加密标记 `is_msg_encrypted`。
+pub fn decode_message_content_full(
+    msg_type: i32,
+    content_bytes: &[u8],
+    self_user_id: &str,
+    is_msg_encrypted: bool,
+) -> Result<(MessageType, MessageContent)> {
     let normalized_type = map_message_type(msg_type);
-    let content = decode_message_content_inner(msg_type, content_bytes, self_user_id, 0)?;
+    let content = decode_message_content_inner(
+        msg_type,
+        content_bytes,
+        self_user_id,
+        is_msg_encrypted,
+        0,
+    )?;
     Ok((normalized_type, content))
 }
 
@@ -70,23 +86,24 @@ fn decode_message_content_inner(
     msg_type: i32,
     content_bytes: &[u8],
     self_user_id: &str,
+    is_msg_encrypted: bool,
     depth: usize,
 ) -> Result<MessageContent> {
     match msg_type {
         // 富文本帖子 (2)
-        2 => decode_post_content(content_bytes, self_user_id),
+        2 => decode_post_content(content_bytes, self_user_id, is_msg_encrypted),
         // 文件 (3)
-        3 => decode_file_content(content_bytes),
+        3 => decode_file_content(content_bytes, is_msg_encrypted),
         // 文本 (4)
-        4 => decode_text_content(content_bytes, self_user_id),
+        4 => decode_text_content(content_bytes, self_user_id, is_msg_encrypted),
         // 图片 (5)：兼容 ImageSet、ImageSetV2 与加密图片
-        5 => decode_image_content(content_bytes),
+        5 => decode_image_content(content_bytes, is_msg_encrypted),
         // 系统消息 (6)
         6 => decode_system_content(content_bytes),
         // 语音 (7)
         7 => decode_audio_content(content_bytes),
         // 邮件 (8)
-        8 => decode_email_content(content_bytes, self_user_id),
+        8 => decode_email_content(content_bytes, self_user_id, is_msg_encrypted),
         // 群名片分享 (9)
         9 => decode_share_group_chat_content(content_bytes),
         // 表情包 (10)
@@ -96,9 +113,9 @@ fn decode_message_content_inner(
         // 日程 (12) / 分享日程 (16) / 通用日程 (18)
         12 | 16 | 18 => decode_calendar_content(content_bytes),
         // 交互卡片 (14)
-        14 => decode_card_content(content_bytes, self_user_id),
+        14 => decode_card_content(content_bytes, self_user_id, is_msg_encrypted),
         // 视频 / 媒体 (15)
-        15 => decode_media_content(content_bytes),
+        15 => decode_media_content(content_bytes, is_msg_encrypted),
         // 红包 (17 / 22)
         17 | 22 => decode_hongbao_content(content_bytes),
         // 视频会议 (19)
@@ -118,10 +135,14 @@ fn decode_message_content_inner(
     }
 }
 
-fn decode_text_content(content_bytes: &[u8], self_user_id: &str) -> Result<MessageContent> {
+fn decode_text_content(
+    content_bytes: &[u8],
+    self_user_id: &str,
+    is_msg_encrypted: bool,
+) -> Result<MessageContent> {
     if let Ok(decoded) = im::TextContent::decode(content_bytes) {
         if let Some(rt) = &decoded.rich_text {
-            let parsed = decode_rich_text_with_self(rt, self_user_id);
+            let parsed = decode_rich_text_full(rt, self_user_id, is_msg_encrypted);
             let text = if parsed.text.is_empty() {
                 decoded.text
             } else {
@@ -163,7 +184,11 @@ fn decode_text_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
     ))
 }
 
-fn decode_post_content(content_bytes: &[u8], self_user_id: &str) -> Result<MessageContent> {
+fn decode_post_content(
+    content_bytes: &[u8],
+    self_user_id: &str,
+    is_msg_encrypted: bool,
+) -> Result<MessageContent> {
     let decoded = im::PostContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 PostContent 失败：{err}"))
     })?;
@@ -173,7 +198,7 @@ fn decode_post_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
         .as_ref()
         .or(decoded.rich_text_with_md.as_ref());
     let mut parsed = rt_ref
-        .map(|rt| decode_rich_text_with_self(rt, self_user_id))
+        .map(|rt| decode_rich_text_full(rt, self_user_id, is_msg_encrypted))
         .unwrap_or_default();
 
     // 保留 PostContent 附带的独立文件附件（field 17）。
@@ -215,7 +240,7 @@ fn decode_post_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
     })
 }
 
-fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
+fn decode_image_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<MessageContent> {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(content_bytes)
         && let Some(key) = json
             .get("image_key")
@@ -223,12 +248,13 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
             .or_else(|| json.get("origin_key"))
             .and_then(serde_json::Value::as_str)
     {
-        let encrypted = json
-            .get("encrypted")
-            .or_else(|| json.get("is_encrypted"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-            || json.get("crypto").is_some_and(|v| !v.is_null());
+        let encrypted = is_msg_encrypted
+            || json
+                .get("encrypted")
+                .or_else(|| json.get("is_encrypted"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            || key.starts_with("enc_");
         let width = json
             .get("width")
             .and_then(serde_json::Value::as_u64)
@@ -289,11 +315,10 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
         })
         .unwrap_or_default();
 
-    let encrypted = raw
-        .image_v2
-        .as_ref()
-        .is_some_and(|v2| !v2.crypto.is_empty())
-        || v1_meta.is_some_and(|m| !m.crypto.is_empty() || !m.secure_key.trim().is_empty())
+    // 飞书 V3 CDN 普通图片会在 `ImageSetV2.crypto` 携带标准传输加密参数（服务端透明解密下载），
+    // 因此仅对端到端密聊消息（`is_msg_encrypted`）、旧版 `secure_key` 或 `enc_` 键标记为加密图片。
+    let encrypted = is_msg_encrypted
+        || v1_meta.is_some_and(|m| !m.secure_key.trim().is_empty())
         || media_key.starts_with("enc_");
 
     let label = if encrypted {
@@ -339,7 +364,7 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
     })
 }
 
-fn decode_file_content(content_bytes: &[u8]) -> Result<MessageContent> {
+fn decode_file_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<MessageContent> {
     let decoded = im::FileContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 FileContent 失败：{err}"))
     })?;
@@ -349,17 +374,18 @@ fn decode_file_content(content_bytes: &[u8]) -> Result<MessageContent> {
         None => "[文件 #1]".to_owned(),
     };
     let mut attachments = Vec::new();
-    if !decoded.key.trim().is_empty() {
+    let key = decoded.key.trim();
+    if !key.is_empty() {
         attachments.push(Attachment {
             index: 1,
             kind: AttachmentKind::File,
-            media_key: decoded.key.trim().to_owned(),
+            media_key: key.to_owned(),
             mime: non_empty(&decoded.mime),
             width: None,
             height: None,
             size: positive_u64(decoded.size),
             filename,
-            encrypted: false,
+            encrypted: is_msg_encrypted || key.starts_with("enc_"),
         });
     }
     Ok(MessageContent {
@@ -369,7 +395,7 @@ fn decode_file_content(content_bytes: &[u8]) -> Result<MessageContent> {
     })
 }
 
-fn decode_media_content(content_bytes: &[u8]) -> Result<MessageContent> {
+fn decode_media_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<MessageContent> {
     let decoded = im::MediaContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 MediaContent 失败：{err}"))
     })?;
@@ -383,17 +409,18 @@ fn decode_media_content(content_bytes: &[u8]) -> Result<MessageContent> {
         .as_ref()
         .and_then(|img| img.origin.as_ref().or(img.middle.as_ref()));
     let mut attachments = Vec::new();
-    if !decoded.key.trim().is_empty() {
+    let key = decoded.key.trim();
+    if !key.is_empty() {
         attachments.push(Attachment {
             index: 1,
             kind: AttachmentKind::Media,
-            media_key: decoded.key.trim().to_owned(),
+            media_key: key.to_owned(),
             mime: non_empty(&decoded.mime),
             width: cover_meta.and_then(|m| positive_u32(m.width)),
             height: cover_meta.and_then(|m| positive_u32(m.height)),
             size: positive_u64(decoded.size),
             filename,
-            encrypted: false,
+            encrypted: is_msg_encrypted || key.starts_with("enc_"),
         });
     }
     Ok(MessageContent {
@@ -473,7 +500,11 @@ fn decode_sticker_content(content_bytes: &[u8]) -> Result<MessageContent> {
     })
 }
 
-fn decode_card_content(content_bytes: &[u8], self_user_id: &str) -> Result<MessageContent> {
+fn decode_card_content(
+    content_bytes: &[u8],
+    self_user_id: &str,
+    is_msg_encrypted: bool,
+) -> Result<MessageContent> {
     let mut title = None;
     let mut summary = None;
     let mut raw_json: Option<serde_json::Value> = None;
@@ -498,7 +529,7 @@ fn decode_card_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
             raw_json = Some(val);
         }
         if let Some(rt) = &decoded.richtext {
-            let parsed = decode_rich_text_with_self(rt, self_user_id);
+            let parsed = decode_rich_text_full(rt, self_user_id, is_msg_encrypted);
             mentions.extend(parsed.mentions);
             attachments.extend(parsed.attachments);
             if summary.is_none() && !parsed.text.is_empty() {
@@ -593,6 +624,7 @@ fn decode_merge_forward_content(
             nested.message_type,
             &nested.content,
             self_user_id,
+            nested.is_encrypted,
             depth + 1,
         )
         .unwrap_or_else(|_| MessageContent {
@@ -677,7 +709,11 @@ fn decode_system_content(content_bytes: &[u8]) -> Result<MessageContent> {
     })
 }
 
-fn decode_email_content(content_bytes: &[u8], self_user_id: &str) -> Result<MessageContent> {
+fn decode_email_content(
+    content_bytes: &[u8],
+    self_user_id: &str,
+    is_msg_encrypted: bool,
+) -> Result<MessageContent> {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(content_bytes) {
         let subject = json
             .get("subject")
@@ -702,7 +738,7 @@ fn decode_email_content(content_bytes: &[u8], self_user_id: &str) -> Result<Mess
     let rich_body = raw
         .rich_text
         .as_ref()
-        .map(|rt| decode_rich_text_with_self(rt, self_user_id).text)
+        .map(|rt| decode_rich_text_full(rt, self_user_id, is_msg_encrypted).text)
         .unwrap_or_default();
     let detail = if !raw.text.trim().is_empty() {
         raw.text.as_str()

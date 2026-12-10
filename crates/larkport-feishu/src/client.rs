@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use futures::stream::{self, StreamExt as _};
 use larkport_proto::{
     DynamicRegistry, encode_send_message_request, im, map_message_type, normalize_chat,
     normalize_chatter, normalize_message_with_entities, raw_message_created_ts,
@@ -36,7 +37,8 @@ const GATEWAY_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const POSITIONS_BATCH_SIZE: usize = 100;
 const MAX_FOLDED_BOX_EXPANSIONS: usize = 5;
-const MAX_P2P_CHATTERS_LOOKUPS: usize = 15;
+const MAX_P2P_CHATTERS_LOOKUPS: usize = 50;
+const P2P_CHATTERS_CONCURRENCY: usize = 8;
 
 // 线上 `entities.FeedCard.Type` 枚举常量
 const FEED_CARD_TYPE_CHAT: i32 = 1;
@@ -212,12 +214,15 @@ impl FeishuWebClient {
         .await
     }
 
-    /// 为名称为空的 P2P 单聊解析对端联系人昵称（优先利用 feed 内联末条消息发送者，剩余少量走 `PullChatChatters`）。
+    /// 为名称为空的 P2P 单聊解析对端联系人昵称：
+    /// 1. 优先利用 feed 内联末条消息发送者或会话 `owner_id`（非本人时即为对端 UID），一次性批量走 `cmd=46`；
+    /// 2. 剩余少数“本人建聊且末条消息由本人发出”的 P2P 会话，以有界并发调用 `cmd=44` 补查成员。
     async fn resolve_p2p_chat_names(
         &self,
         chats: &mut [ChatDetail],
         embedded_messages: &HashMap<String, im::Message>,
         last_msg_by_chat: &HashMap<String, String>,
+        p2p_owner_by_chat: &HashMap<String, String>,
     ) {
         let self_uid = self.credentials.user_id.as_str();
         let mut partner_uid_by_chat: HashMap<String, String> = HashMap::new();
@@ -249,6 +254,13 @@ impl FeishuWebClient {
                 partner_uid_by_chat.insert(cid.clone(), msg.from_id.clone());
                 continue;
             }
+            if let Some(owner_id) = p2p_owner_by_chat.get(cid)
+                && !owner_id.trim().is_empty()
+                && owner_id != self_uid
+            {
+                partner_uid_by_chat.insert(cid.clone(), owner_id.clone());
+                continue;
+            }
             if need_member_lookup.len() < MAX_P2P_CHATTERS_LOOKUPS {
                 need_member_lookup.push(cid.clone());
             }
@@ -277,40 +289,50 @@ impl FeishuWebClient {
             }
         }
 
-        // 2. 对末条消息为本人发出、无法从消息直接推断对端的 P2P 会话，调用 cmd=44 补查成员
-        for cid in need_member_lookup {
-            let req = im::PullChatChattersRequest {
-                chat_id: cid.clone(),
-                need_chatters: true,
-                cursor: 0,
-                offset: String::new(),
-                limit: 5,
-            };
-            let Ok(resp_pkt) = call_gateway_packet(
-                &self.http_gateway,
-                &self.endpoints,
-                &self.credentials,
-                &self.account_id,
-                CMD_PULL_CHAT_CHATTERS,
-                req.encode_to_vec(),
-                None,
-            )
-            .await
-            else {
-                continue;
-            };
-            let Ok(resp) = im::PullChatChattersResponse::decode(resp_pkt.payload.as_slice()) else {
-                continue;
-            };
-            let partner = resp
-                .chatters
-                .values()
-                .find(|c| c.id != self_uid)
-                .or_else(|| resp.chatters.values().next());
-            if let Some(chatter) = partner
-                && let Some(name) = normalize_chatter(chatter).name
-            {
-                resolved_names.insert(cid, name);
+        // 2. 对无法直接推断对端的 P2P 会话，以有界并发调用 cmd=44 补查成员
+        if !need_member_lookup.is_empty() {
+            let fetched: Vec<(String, Option<String>)> = stream::iter(need_member_lookup)
+                .map(|cid| async move {
+                    let req = im::PullChatChattersRequest {
+                        chat_id: cid.clone(),
+                        need_chatters: true,
+                        cursor: 0,
+                        offset: String::new(),
+                        limit: 5,
+                    };
+                    let Ok(resp_pkt) = call_gateway_packet(
+                        &self.http_gateway,
+                        &self.endpoints,
+                        &self.credentials,
+                        &self.account_id,
+                        CMD_PULL_CHAT_CHATTERS,
+                        req.encode_to_vec(),
+                        None,
+                    )
+                    .await
+                    else {
+                        return (cid, None);
+                    };
+                    let Ok(resp) = im::PullChatChattersResponse::decode(resp_pkt.payload.as_slice())
+                    else {
+                        return (cid, None);
+                    };
+                    let partner = resp
+                        .chatters
+                        .values()
+                        .find(|c| c.id != self_uid)
+                        .or_else(|| resp.chatters.values().next());
+                    let name = partner.and_then(|chatter| normalize_chatter(chatter).name);
+                    (cid, name)
+                })
+                .buffer_unordered(P2P_CHATTERS_CONCURRENCY)
+                .collect()
+                .await;
+
+            for (cid, name) in fetched {
+                if let Some(name) = name {
+                    resolved_names.insert(cid, name);
+                }
             }
         }
 
@@ -363,6 +385,7 @@ impl FeishuAccountClient for FeishuWebClient {
         let mut folded_box_ids: Vec<i64> = Vec::new();
         let mut embedded_messages: HashMap<String, im::Message> = HashMap::new();
         let mut last_msg_by_chat: HashMap<String, String> = HashMap::new();
+        let mut p2p_owner_by_chat: HashMap<String, String> = HashMap::new();
 
         // 步骤 1：分页调用 `feed.PullFeedCardsRequest`（cmd=1000）拉取收件箱会话卡片。
         for page in 0..10 {
@@ -407,6 +430,7 @@ impl FeishuAccountClient for FeishuWebClient {
                 &mut folded_box_ids,
                 &mut embedded_messages,
                 &mut last_msg_by_chat,
+                &mut p2p_owner_by_chat,
             );
 
             let next_cursor = resp.next_cursor;
@@ -455,6 +479,7 @@ impl FeishuAccountClient for FeishuWebClient {
                     &mut ignored_nested_boxes,
                     &mut embedded_messages,
                     &mut last_msg_by_chat,
+                    &mut p2p_owner_by_chat,
                 );
             }
         }
@@ -483,8 +508,13 @@ impl FeishuAccountClient for FeishuWebClient {
         }
 
         // 步骤 4：为线上默认返回空 name 的 P2P 单聊与自聊补齐可读展示名。
-        self.resolve_p2p_chat_names(&mut out, &embedded_messages, &last_msg_by_chat)
-            .await;
+        self.resolve_p2p_chat_names(
+            &mut out,
+            &embedded_messages,
+            &last_msg_by_chat,
+            &p2p_owner_by_chat,
+        )
+        .await;
 
         Ok(out)
     }
@@ -805,11 +835,12 @@ impl FeishuAccountClient for FeishuWebClient {
         cid: &str,
         resolved_root_id: Option<&str>,
         resolved_parent_id: Option<&str>,
+        is_thread_chat: bool,
     ) -> Result<SendMessageResponse> {
         // 发送前执行账号级限流并施加随机发送抖动。
         self.rate_limiter.acquire().await;
 
-        let is_thread_hint = resolved_root_id.is_some_and(|s| !s.trim().is_empty())
+        let is_reply_in_thread = is_thread_chat
             || req
                 .reply
                 .as_ref()
@@ -820,7 +851,8 @@ impl FeishuAccountClient for FeishuWebClient {
             cid,
             resolved_root_id,
             resolved_parent_id,
-            is_thread_hint,
+            is_thread_chat,
+            is_reply_in_thread,
         )?;
         let resp_pkt = call_gateway_packet(
             &self.http_gateway,
@@ -1116,6 +1148,7 @@ fn absorb_feed_cards_response(
     folded_box_ids: &mut Vec<i64>,
     embedded_messages: &mut HashMap<String, im::Message>,
     last_msg_by_chat: &mut HashMap<String, String>,
+    p2p_owner_by_chat: &mut HashMap<String, String>,
 ) {
     for (mid, msg) in &resp.messages {
         embedded_messages.insert(mid.clone(), msg.clone());
@@ -1157,6 +1190,9 @@ fn absorb_feed_cards_response(
         let detail = if let Some(raw_chat) = resp.chats.get(card_id) {
             if !raw_chat.last_message_id.trim().is_empty() {
                 last_msg_by_chat.insert(card_id.to_owned(), raw_chat.last_message_id.clone());
+            }
+            if raw_chat.chat_type == im::ChatType::P2p as i32 && !raw_chat.owner_id.trim().is_empty() {
+                p2p_owner_by_chat.insert(card_id.to_owned(), raw_chat.owner_id.trim().to_owned());
             }
             normalize_chat(raw_chat)
         } else {
@@ -1202,6 +1238,11 @@ fn absorb_feed_cards_response(
             if let Some(raw_chat) = resp.chats.get(cid) {
                 if !raw_chat.last_message_id.trim().is_empty() {
                     last_msg_by_chat.insert(cid.clone(), raw_chat.last_message_id.clone());
+                }
+                if raw_chat.chat_type == im::ChatType::P2p as i32
+                    && !raw_chat.owner_id.trim().is_empty()
+                {
+                    p2p_owner_by_chat.insert(cid.clone(), raw_chat.owner_id.trim().to_owned());
                 }
                 if !chats_by_id.contains_key(cid) {
                     ordered_ids.push(cid.clone());

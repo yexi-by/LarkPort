@@ -93,6 +93,7 @@ fn sample_message(msg_id: &str, chat_id: &str, text: &str, topic_anchor: Option<
         flags: MessageFlags {
             at_me: true,
             sent_by_larkport: false,
+            recalled: false,
         },
         thread: ThreadInfo {
             scope: if topic_anchor.is_some() {

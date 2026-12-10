@@ -184,6 +184,7 @@ async fn upload_chunked(
             message: format!("uni_api/upload/create 返回的 JSON 无效：{err}"),
             retryable: false,
         })?;
+    check_uni_upload_json_code(&create_json, "uni_api/upload/create")?;
 
     let upload_id = extract_key(
         &create_json,
@@ -246,18 +247,21 @@ async fn upload_chunked(
         let part_body = part_resp.text().await.unwrap_or_default();
         if !part_body.trim().is_empty()
             && let Ok(part_json) = serde_json::from_str::<serde_json::Value>(&part_body)
-            && let Some(server_crc) = part_json
+        {
+            check_uni_upload_json_code(&part_json, &format!("uni_api/upload/part 分片 #{part_id}"))?;
+            if let Some(server_crc) = part_json
                 .pointer("/data/crc32")
                 .or_else(|| part_json.get("crc32"))
                 .and_then(serde_json::Value::as_u64)
-            && server_crc != u64::from(part_crc32)
-        {
-            return Err(LarkPortError::Upstream {
-                message: format!(
-                    "uni_api/upload/part 分片 #{part_id} CRC32 校验不一致：本地={part_crc32}，服务端={server_crc}"
-                ),
-                retryable: true,
-            });
+                && server_crc != u64::from(part_crc32)
+            {
+                return Err(LarkPortError::Upstream {
+                    message: format!(
+                        "uni_api/upload/part 分片 #{part_id} CRC32 校验不一致：本地={part_crc32}，服务端={server_crc}"
+                    ),
+                    retryable: true,
+                });
+            }
         }
 
         part_to_crc32.insert(part_id.to_string(), part_crc32);
@@ -310,7 +314,7 @@ async fn upload_chunked(
     })
 }
 
-fn extract_upload_media_key(json: &serde_json::Value, op: &str) -> Result<String> {
+fn check_uni_upload_json_code(json: &serde_json::Value, op: &str) -> Result<()> {
     if let Some(code) = json.get("code").and_then(serde_json::Value::as_i64)
         && code != 0
     {
@@ -324,6 +328,11 @@ fn extract_upload_media_key(json: &serde_json::Value, op: &str) -> Result<String
             retryable: matches!(code, 1 | 2), // 1=MISSING_PART, 2=CRC32_FAIL
         });
     }
+    Ok(())
+}
+
+fn extract_upload_media_key(json: &serde_json::Value, op: &str) -> Result<String> {
+    check_uni_upload_json_code(json, op)?;
 
     extract_key(
         json,
@@ -403,7 +412,13 @@ pub(crate) async fn download_media(
             message: format!("媒体 uni_api 下载网络传输错误：{err}"),
             retryable: true,
         })?;
-        if fallback_resp.status().is_success() {
+        let fb_status = fallback_resp.status();
+        if fb_status.is_success()
+            || fb_status == StatusCode::UNAUTHORIZED
+            || fb_status == StatusCode::FORBIDDEN
+            || fb_status == StatusCode::TOO_MANY_REQUESTS
+            || fb_status.is_server_error()
+        {
             fallback_resp
         } else {
             primary_resp

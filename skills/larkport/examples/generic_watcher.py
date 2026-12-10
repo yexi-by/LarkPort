@@ -121,13 +121,19 @@ def dispatch_batch(
     should_fetch = config.history_limit > 0 and (not config.dry_run or config.dry_run_fetch_history)
     if should_fetch:
         fetcher = history_fetcher or (
-            lambda cid, lim, acc: fetch_chat_history(config.larkport_bin, cid, lim, acc)
+            lambda cid, lim, acc: fetch_chat_history(
+                config.larkport_bin,
+                cid,
+                lim,
+                acc,
+                profile=config.profile,
+            )
         )
         history = fetcher(batch.chat_id, config.history_limit, config.account or batch.account_id or None)
     else:
         history = []
 
-    prompt = build_wakeup_prompt(batch, history)
+    prompt = build_wakeup_prompt(batch, history, profile=config.profile)
     invocation = build_command_invocation(batch, prompt, config)
 
     if config.dry_run:
@@ -281,6 +287,7 @@ def config_from_args(args: argparse.Namespace) -> GenericWatcherConfig:
         dispatch_timeout_sec=args.timeout_sec,
         larkport_bin=args.larkport_bin,
         cursor_file=args.cursor_file,
+        profile=args.profile,
         account=args.account,
         from_now=args.from_now,
     )

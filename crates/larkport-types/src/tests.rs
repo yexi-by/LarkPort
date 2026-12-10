@@ -617,6 +617,7 @@ impl FeishuAccountClient for MockClient {
         cid: &str,
         _resolved_root_id: Option<&str>,
         _resolved_parent_id: Option<&str>,
+        _is_thread_chat: bool,
     ) -> Result<SendMessageResponse> {
         Ok(SendMessageResponse {
             msg_id: "m-1".to_owned(),

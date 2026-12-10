@@ -934,6 +934,18 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
                         },
                     );
                     chats.insert(
+                        "p2p-owner-hint".to_owned(),
+                        im::Chat {
+                            id: "p2p-owner-hint".to_owned(),
+                            chat_type: im::ChatType::P2p as i32,
+                            name: String::new(),
+                            owner_id: "u_bot".to_owned(),
+                            member_count: 2,
+                            last_message_position: 3,
+                            ..Default::default()
+                        },
+                    );
+                    chats.insert(
                         "p2p-self".to_owned(),
                         im::Chat {
                             id: "p2p-self".to_owned(),
@@ -960,6 +972,11 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
                         cards: vec![
                             im::FeedCard {
                                 id: "p2p-bob".to_owned(),
+                                entity_type: 1,
+                                ..Default::default()
+                            },
+                            im::FeedCard {
+                                id: "p2p-owner-hint".to_owned(),
                                 entity_type: 1,
                                 ..Default::default()
                             },
@@ -1201,16 +1218,18 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         )
         .unwrap();
 
-    // 验证 PullFeedCards 展开折叠盒 + 解析 P2P 名称 + 识别自聊
+    // 验证 PullFeedCards 展开折叠盒 + 通过末条消息与 owner_id 批量解析 P2P 名称 + 识别自聊
     let recent = feishu_client.pull_recent_chats(20).await.unwrap();
-    assert_eq!(recent.len(), 3);
+    assert_eq!(recent.len(), 4);
     assert_eq!(recent[0].summary.chat_id, "p2p-bob");
     assert_eq!(recent[0].summary.name.as_deref(), Some("Bob"));
-    assert_eq!(recent[1].summary.chat_id, "p2p-self");
-    assert!(recent[1].summary.is_self_chat);
-    assert_eq!(recent[1].summary.name.as_deref(), Some("Self User"));
-    assert_eq!(recent[2].summary.chat_id, "chat-folded");
-    assert_eq!(recent[2].summary.name.as_deref(), Some("折叠群"));
+    assert_eq!(recent[1].summary.chat_id, "p2p-owner-hint");
+    assert_eq!(recent[1].summary.name.as_deref(), Some("告警机器人"));
+    assert_eq!(recent[2].summary.chat_id, "p2p-self");
+    assert!(recent[2].summary.is_self_chat);
+    assert_eq!(recent[2].summary.name.as_deref(), Some("Self User"));
+    assert_eq!(recent[3].summary.chat_id, "chat-folded");
+    assert_eq!(recent[3].summary.name.as_deref(), Some("折叠群"));
 
     let chats = feishu_client
         .pull_chats_by_ids(&["chat-1".to_owned()])
@@ -1260,6 +1279,7 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
             "cid-send-1",
             None,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -1325,6 +1345,12 @@ async fn uni_api_single_and_chunked_upload_and_streaming_download() {
 
     let base_url = spawn_mock_http(move |req| match req.path.as_str() {
         "/uni_api/upload/create" => {
+            if tamper_srv.load(Ordering::SeqCst) == 2 {
+                return MockHttpResponse::json(
+                    200,
+                    &serde_json::json!({"code": 1002, "message": "create rejected"}),
+                );
+            }
             let body_json: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
             assert_eq!(body_json["mount_point"], "im_file");
             assert_eq!(body_json["file_type"], 1);
@@ -1337,6 +1363,12 @@ async fn uni_api_single_and_chunked_upload_and_streaming_download() {
             )
         }
         "/uni_api/upload/part" => {
+            if tamper_srv.load(Ordering::SeqCst) == 3 {
+                return MockHttpResponse::json(
+                    200,
+                    &serde_json::json!({"code": 2, "message": "part crc failed"}),
+                );
+            }
             let ct = req.headers.get("content-type").cloned().unwrap_or_default();
             let file_bytes = extract_multipart_field(&req.body, &ct, "file").unwrap();
             let client_crc: u32 = req.headers.get("x-crc32").unwrap().parse().unwrap();
@@ -1435,6 +1467,34 @@ async fn uni_api_single_and_chunked_upload_and_streaming_download() {
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::UpstreamError);
     assert!(err.is_retryable());
+
+    // create / part 在 HTTP 200 中返回非 0 业务错误码时应立即失败。
+    tamper_crc.store(2, Ordering::SeqCst);
+    let create_err = client
+        .upload_media(
+            MediaUploadKind::File,
+            "bad-create.bin",
+            "application/octet-stream",
+            Bytes::from_static(b"0123456789abcdef0123"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(create_err.code(), ErrorCode::UpstreamError);
+    assert!(!create_err.is_retryable());
+
+    tamper_crc.store(3, Ordering::SeqCst);
+    let part_err = client
+        .upload_media(
+            MediaUploadKind::File,
+            "bad-part.bin",
+            "application/octet-stream",
+            Bytes::from_static(b"0123456789abcdef0123"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(part_err.code(), ErrorCode::UpstreamError);
+    assert!(part_err.is_retryable());
+    tamper_crc.store(0, Ordering::SeqCst);
 
     // 小图片（<= 16 字节）走单次 /uni_api/upload/file
     let img_res = client
@@ -1667,7 +1727,8 @@ async fn send_message_sets_reply_in_thread_for_thread_reply_and_false_for_quote(
         "ws://127.0.0.1:1/ws",
     ));
 
-    // 1. 话题回复：传入 (Some("root-1"), Some("parent-1")) -> is_reply_in_thread == true
+    // 1. 普通会话话题回复：ReplyMode::Thread + (Some("root-1"), Some("parent-1")), is_thread_chat=false
+    //    -> root_id/parent_id 保留且 is_reply_in_thread == true
     client
         .send_message(
             &SendMessageRequest {
@@ -1685,11 +1746,13 @@ async fn send_message_sets_reply_in_thread_for_thread_reply_and_false_for_quote(
             "cid-thread",
             Some("root-1"),
             Some("parent-1"),
+            false,
         )
         .await
         .unwrap();
 
-    // 2. 引用回复：传入 (None, Some("parent-1")) -> is_reply_in_thread == false
+    // 2. 普通会话引用回复：ReplyMode::Quote + (Some("root-1"), Some("parent-1")), is_thread_chat=false
+    //    -> 飞书要求必须同时带 root_id 与 parent_id，且 is_reply_in_thread == false
     client
         .send_message(
             &SendMessageRequest {
@@ -1705,20 +1768,76 @@ async fn send_message_sets_reply_in_thread_for_thread_reply_and_false_for_quote(
                 }),
             },
             "cid-quote",
-            None,
+            Some("root-1"),
             Some("parent-1"),
+            false,
+        )
+        .await
+        .unwrap();
+
+    // 3. 话题群发起顶层新话题（reply=None, is_thread_chat=true）-> is_thread_group_topic == true
+    client
+        .send_message(
+            &SendMessageRequest {
+                account_id: "work".to_owned(),
+                chat_id: "chat-topic".to_owned(),
+                content: SendContent::Text {
+                    text: "new topic".to_owned(),
+                    mentions: Vec::new(),
+                },
+                reply: None,
+            },
+            "cid-topic-new",
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+
+    // 4. 话题群内即便传入 ReplyMode::Quote 也必须强制走 is_reply_in_thread == true
+    client
+        .send_message(
+            &SendMessageRequest {
+                account_id: "work".to_owned(),
+                chat_id: "chat-topic".to_owned(),
+                content: SendContent::Text {
+                    text: "topic reply".to_owned(),
+                    mentions: Vec::new(),
+                },
+                reply: Some(larkport_types::ReplyTarget {
+                    mode: larkport_types::ReplyMode::Quote,
+                    target_msg_id: "parent-1".to_owned(),
+                }),
+            },
+            "cid-topic-reply",
+            Some("root-1"),
+            Some("parent-1"),
+            true,
         )
         .await
         .unwrap();
 
     let reqs = captured.lock().await;
-    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs.len(), 4);
 
     assert_eq!(reqs[0].root_id, "root-1");
     assert_eq!(reqs[0].parent_id, "parent-1");
     assert!(reqs[0].is_reply_in_thread);
+    assert!(!reqs[0].is_thread_group_topic);
 
-    assert_eq!(reqs[1].root_id, "");
+    assert_eq!(reqs[1].root_id, "root-1");
     assert_eq!(reqs[1].parent_id, "parent-1");
     assert!(!reqs[1].is_reply_in_thread);
+    assert!(!reqs[1].is_thread_group_topic);
+
+    assert_eq!(reqs[2].root_id, "");
+    assert_eq!(reqs[2].parent_id, "");
+    assert!(!reqs[2].is_reply_in_thread);
+    assert!(reqs[2].is_thread_group_topic);
+
+    assert_eq!(reqs[3].root_id, "root-1");
+    assert_eq!(reqs[3].parent_id, "parent-1");
+    assert!(reqs[3].is_reply_in_thread);
+    assert!(!reqs[3].is_thread_group_topic);
 }

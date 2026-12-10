@@ -36,7 +36,7 @@ message PutMessageRequest {
   bool is_anonymous = 11;
   bool is_reply_in_thread = 12;
   bool is_encrypted = 13;
-  repeated int64 at_user_id_list = 14;
+  repeated int64 at_user_id_list = 14 [packed = false];
 }
 
 message PutMessageResponse {
@@ -55,14 +55,14 @@ message PushMessagesRequest {
 }
 
 message PushBatchCopyMessagesRequest {
-  repeated int64 message_ids = 1;
+  repeated int64 message_ids = 1 [packed = false];
   FeedCard feed_card = 2;
   Message last_message = 3;
 }
 
 message PushSidRequest {
   string sid = 1;
-  repeated int64 compacted_sids = 13;
+  repeated int64 compacted_sids = 13 [packed = false];
 }
 
 // --- 数据包、消息与实体拉取 RPC ---
@@ -100,7 +100,7 @@ message PullMessagesByIdsResponse {
 // cmd 43: messages.PullMessagesByPositionsRequest
 message PullMessagesByPositionsRequest {
   string chat_id = 1;
-  repeated int32 positions = 2;
+  repeated int32 positions = 2 [packed = false];
   int32 type = 3;
 }
 

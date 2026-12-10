@@ -12,7 +12,7 @@ use larkport_types::{
     LarkPortError, MarkReadRequest, MediaDownloadData, MediaDownloadQuery, MediaUploadKind,
     MediaUploadResponse, NormalizedMessage, QrLoginDriver, QrLoginPollResponse,
     QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest, RawRpcResponse, ReactionRequest,
-    RecallRequest, Region, ReplyMode, Result, SearchQuery, SearchResponse, SendContent,
+    RecallRequest, Region, Result, SearchQuery, SearchResponse, SendContent,
     SendMessageRequest, SendMessageResponse, ServerConfig, StatusResponse, VERSION,
 };
 use tokio::sync::{broadcast, watch};
@@ -454,15 +454,11 @@ impl LarkPortCore {
         res
     }
 
-    async fn resolve_reply_anchors(
+    async fn resolve_send_routing(
         &self,
         handle: &AccountSupervisorHandle,
         req: &SendMessageRequest,
-    ) -> (Option<String>, Option<String>) {
-        let Some(reply) = &req.reply else {
-            return (None, None);
-        };
-
+    ) -> (Option<String>, Option<String>, bool) {
         let cached_chat = self
             .store
             .get_chat(Some(&req.account_id), &req.chat_id)
@@ -473,7 +469,7 @@ impl LarkPortCore {
 
         let chat_detail = match cached_chat {
             Some(detail) => Some(detail),
-            None => match handle
+            None if req.reply.is_some() => match handle
                 .client
                 .pull_chats_by_ids(std::slice::from_ref(&req.chat_id))
                 .await
@@ -492,11 +488,16 @@ impl LarkPortCore {
                 }
                 Err(_) => None,
             },
+            None => None,
         };
 
         let is_thread_chat = chat_detail
             .as_ref()
             .is_some_and(|c| c.summary.is_thread_chat || c.summary.chat_type == ChatType::TopicGroup);
+
+        let Some(reply) = &req.reply else {
+            return (None, None, is_thread_chat);
+        };
 
         let target_msg = match self
             .store
@@ -517,15 +518,19 @@ impl LarkPortCore {
                 }),
         };
 
-        if reply.mode == ReplyMode::Thread || is_thread_chat {
-            let root_id = target_msg
-                .and_then(|m| m.thread.reply_anchor.or(m.thread.root_id))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| reply.target_msg_id.clone());
-            (Some(root_id), Some(reply.target_msg_id.clone()))
-        } else {
-            (None, Some(reply.target_msg_id.clone()))
-        }
+        // 飞书线上 /im/gateway/ PutMessage 对引用回复（Quote）和话题回复（Thread）均要求同时填充
+        // root_id 与 parent_id（若 root_id 为空，服务端会静默丢弃引用关系），两者仅通过
+        // `is_reply_in_thread`（false vs true）区分。
+        let root_id = target_msg
+            .and_then(|m| m.thread.reply_anchor.or(m.thread.root_id))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| reply.target_msg_id.clone());
+
+        (
+            Some(root_id),
+            Some(reply.target_msg_id.clone()),
+            is_thread_chat,
+        )
     }
 
     async fn pull_remote_history_range(
@@ -1038,7 +1043,8 @@ impl LarkPortEngine for LarkPortCore {
         };
 
         let handle = self.coordinator.get_active_client(&req.account_id)?;
-        let (resolved_root_id, resolved_parent_id) = self.resolve_reply_anchors(&handle, &req).await;
+        let (resolved_root_id, resolved_parent_id, is_thread_chat) =
+            self.resolve_send_routing(&handle, &req).await;
 
         let cid = Uuid::now_v7().to_string();
         self.store
@@ -1060,6 +1066,7 @@ impl LarkPortEngine for LarkPortCore {
                         &cid,
                         resolved_root_id.as_deref(),
                         resolved_parent_id.as_deref(),
+                        is_thread_chat,
                     )
                     .await,
             )

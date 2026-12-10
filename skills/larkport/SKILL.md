@@ -68,9 +68,11 @@ larkport raw-rpc chats.PullChatsByIdsRequest --payload '{"chatIds":["<chat_id>"]
 ```
 
 关键使用约定：
-- **定位本人自聊（文件传输助手）**：从 `larkport chats --refresh --json` 中找 `summary.is_self_chat == true`，或调用 `larkport p2p <本人 user_id> --json`。
-- **话题与引用选择**：回复 `data.thread.scope == "topic"` 的消息优先 `reply <msg_id> --mode thread`（或 `send --root <data.thread.reply_anchor>`）；普通会话回复用 `--mode quote`。
-- **文件/图片下载**：`media_key` 取自事件或 `history` 中的 `content.attachments[].media_key`；服务端自动兼容常规下载与 `uni_api` 文件下载。
+- **定位本人自聊（文件传输助手）**：从 `larkport chats --refresh --json` 返回的 `chats[]` 顶层字段中找 `is_self_chat == true`（`ChatDetail` 已展平，非 `summary.is_self_chat`），或直接调用 `larkport p2p <本人 user_id> --json`。
+- **话题与引用选择**：普通群与私聊的主时间线引用回复用 `reply <msg_id> --mode quote`（自动保留完整引用链）；回复 `data.thread.scope == "topic"` 的话题群或子话题消息用 `reply <msg_id> --mode thread`（省略 `--mode` 时 CLI 会按 `thread.scope` / `is_thread_chat` 自动选择）。
+- **已撤回历史消息**：`history` 返回的已撤回消息会保留为占位记录，特征为 `flags.recalled == true`、`content.text == "[消息已撤回]"` 且附件为空；`backfill` 补拉不会将已撤回消息作为新消息事件广播。
+- **搜索范围选择**：`search --scope all` 偏向按相关性返回联系人/群组；若需精确检索历史消息内容，请显式传入 `--scope messages`。
+- **文件/图片下载**：`media_key` 取自事件或 `history` 中的 `content.attachments[].media_key`；飞书常规 V3 图片由服务端透明解密下载（`encrypted: false`），仅端到端密聊图片会标记 `encrypted: true`。
 
 ## 3. Event Envelope v1 关键字段
 
@@ -90,7 +92,8 @@ larkport raw-rpc chats.PullChatsByIdsRequest --payload '{"chatIds":["<chat_id>"]
 | `data.sender.user_id` / `.name` / `.chatter_type` / `.is_self` | `str`/`bool` | 发送者 ID、昵称、类型（`user`/`bot`/`ai`）、是否本人发送 |
 | `data.flags.at_me` | `bool` | 是否 `@` 了当前账号或 `@所有人` |
 | `data.flags.sent_by_larkport` | `bool` | 是否经由 LarkPort 发出（**防回环核心判定字段**） |
-| `data.thread.scope` / `.reply_anchor` | `str`/`null` | `chat` 或 `topic` 及话题根锚点 |
+| `data.flags.recalled` | `bool` | 历史消息是否已撤回（仅 `true` 时输出，常规消息省略） |
+| `data.thread.scope` / `.reply_anchor` | `str`/`null` | `chat`（主时间线/含引用）或 `topic`（话题群/子话题）及话题根锚点 |
 | `data.content.title` / `.text` | `str` | 标题与纯文本摘要（内嵌媒体标注 `[图片 #1]`） |
 | `data.content.attachments[]` | `list` | 附件数组（`index` / `kind` / `media_key` / `filename` / `mime` / `encrypted`） |
 
@@ -117,7 +120,7 @@ larkport raw-rpc chats.PullChatsByIdsRequest --payload '{"chatIds":["<chat_id>"]
    # 例 1：监听指定研发群，仅响应 @我 且忽略机器人消息
    python skills/larkport/examples/antigravity_watcher.py --chat <chat_id> --at-me-only --ignore-bots --from-now
 
-   # 例 2：将本人自聊作为个人 Agent 指令控制台（允许本人手动发送，自动过滤 LarkPort 回声）
+   # 例 2：将本人自聊作为个人 Agent 指令控制台（允许本人手动发送，自动过滤 LarkPort 回声；多方案可附加 --profile <name>）
    python skills/larkport/examples/antigravity_watcher.py --self-chat-only --from-now --cursor-file ~/.larkport/self_console.seq
    ```
 

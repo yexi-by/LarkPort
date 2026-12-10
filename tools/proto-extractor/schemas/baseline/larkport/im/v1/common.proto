@@ -124,7 +124,7 @@ message Packet {
   uint32 wait_retry_interval = 10;
   int32 command = 11;
   uint64 cursor = 12;
-  repeated int64 compacted_sids = 13;
+  repeated int64 compacted_sids = 13 [packed = false];
 }
 
 message ImageVariant {
@@ -146,9 +146,9 @@ message ImageSet {
 }
 
 message RichTextElement {
-  RichTextTag tag = 1;
+  optional RichTextTag tag = 1;
   map<string, string> style = 2;
-  bytes property = 3;
+  optional bytes property = 3;
   repeated string child_ids = 4;
   repeated string style_keys = 5;
 }
@@ -159,7 +159,7 @@ message RichTextElements {
 
 message RichText {
   repeated string element_ids = 1;
-  string inner_text = 2;
+  optional string inner_text = 2;
   RichTextElements elements = 3;
   repeated string image_ids = 5;
   repeated string at_ids = 6;
@@ -213,7 +213,8 @@ message Message {
   repeated string at_out_chatter_ids = 38;
   bool is_no_trace_removed = 41;
   int64 create_time_ms = 62;
-  repeated int64 at_user_id_list = 64;
+  bool is_encrypted = 63;
+  repeated int64 at_user_id_list = 64 [packed = false];
   int64 update_time_ms = 76;
 }
 

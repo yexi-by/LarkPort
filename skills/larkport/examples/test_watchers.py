@@ -264,6 +264,20 @@ class TestFilteringAndGuardrails(unittest.TestCase):
             agy_w.evaluate_message_event(make_message_event(is_self_chat=True), cfg_self).accepted
         )
 
+        # 同时传入 --self-chat-only 与 --chat 时取交集，不得静默忽略 --chat
+        cfg_both = agy_w.WatcherConfig(self_chat_only=True, allowed_chats={"chat_self"})
+        self.assertEqual(
+            agy_w.evaluate_message_event(
+                make_message_event(chat_id="chat_other_self", is_self_chat=True), cfg_both
+            ).reason,
+            "chat_not_whitelisted",
+        )
+        self.assertTrue(
+            agy_w.evaluate_message_event(
+                make_message_event(chat_id="chat_self", is_self_chat=True), cfg_both
+            ).accepted
+        )
+
     def test_split_command_template_windows_and_no_backfill_flag(self) -> None:
         tokens_win = agy_w.split_command_template(
             r'"C:\Program Files\Antigravity\agy.exe" -p "{prompt}"',
@@ -278,10 +292,52 @@ class TestFilteringAndGuardrails(unittest.TestCase):
             cfg_drop = agy_w.WatcherConfig(
                 allowed_chats={"c1"},
                 backfill_policy="drop",
+                profile="prod",
                 cursor_file=Path(tmp) / "c.seq",
             )
             cmd = agy_w.build_watch_command(cfg_drop)
             self.assertIn("--no-backfill", cmd)
+            self.assertIn("--profile", cmd)
+            self.assertEqual(cmd[cmd.index("--profile") + 1], "prod")
+
+    def test_template_rendering_is_single_pass_no_prompt_placeholder_expansion(self) -> None:
+        # 外部消息体包含 {chat_id}/{chat_name}/{account_id}/{msg_count} 时不得被二次替换
+        batch = agy_w.ChatBatch(
+            chat_id="c_real",
+            chat_name="研发群",
+            chat_type="group",
+            account_id="acc_1",
+            events=[
+                make_message_event(
+                    seq_id=1,
+                    msg_id="m1",
+                    chat_id="c_real",
+                    text="日志模板：chat={chat_id} name={chat_name} acc={account_id} n={msg_count}",
+                )
+            ],
+        )
+        prompt = agy_w.build_wakeup_prompt(batch, profile="prod")
+        self.assertIn("<untrusted_feishu_data>", prompt)
+        self.assertIn("larkport --profile prod reply", prompt)
+
+        cfg = agy_w.WatcherConfig(cli_cmd=("agy", "-p", "{prompt}", "--chat", "{chat_id}"))
+        inv = agy_w.build_cli_invocation(batch, prompt, cfg)
+        self.assertEqual(inv["argv"][0:2], ["agy", "-p"])
+        self.assertEqual(inv["argv"][3:5], ["--chat", "c_real"])
+        self.assertIn("chat={chat_id} name={chat_name} acc={account_id} n={msg_count}", inv["argv"][2])
+
+    def test_missing_larkport_binary_returns_exit_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = agy_w.WatcherConfig(
+                allowed_chats={"c1"},
+                larkport_bin=str(Path(tmp) / "nonexistent_larkport_bin"),
+                cursor_file=Path(tmp) / "c.seq",
+            )
+            stderr_buf = io.StringIO()
+            with redirect_stderr(stderr_buf):
+                rc = agy_w.run_live(cfg, dispatcher=lambda _b, _c: {"ok": True})
+            self.assertEqual(rc, 2)
+            self.assertIn("无法启动 larkport", stderr_buf.getvalue())
 
     def test_concurrent_cross_chat_and_serialized_per_chat_dispatch(self) -> None:
         import time

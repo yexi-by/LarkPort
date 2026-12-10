@@ -163,6 +163,7 @@ enum ConnectBehavior {
 struct RecordedSend {
     root_id: Option<String>,
     parent_id: Option<String>,
+    is_thread_chat: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -385,6 +386,7 @@ impl FeishuAccountClient for MockFeishuClient {
         cid: &str,
         resolved_root_id: Option<&str>,
         resolved_parent_id: Option<&str>,
+        is_thread_chat: bool,
     ) -> Result<SendMessageResponse> {
         let seq = self.state.send_counter.fetch_add(1, Ordering::SeqCst) + 1;
         let msg_id = format!("sent-msg-{seq}");
@@ -392,6 +394,7 @@ impl FeishuAccountClient for MockFeishuClient {
         self.state.recorded_sends.lock().unwrap().push(RecordedSend {
             root_id: resolved_root_id.map(str::to_owned),
             parent_id: resolved_parent_id.map(str::to_owned),
+            is_thread_chat,
         });
 
         let should_echo = *self.state.echo_during_send.lock().unwrap();
@@ -1072,6 +1075,11 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
         "c-gap".to_owned(),
         vec![
             make_msg("m11", "c-gap", Some(11), "u-other", "missed 11"),
+            {
+                let mut rec = make_msg("m11b", "c-gap", Some(11), "u-other", "[消息已撤回]");
+                rec.flags.recalled = true;
+                rec
+            },
             make_msg("m12", "c-gap", Some(12), "u-other", "missed 12"),
             make_msg("m13", "c-gap", Some(13), "u-other", "already 13"),
         ],
@@ -1362,8 +1370,8 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     assert!(manual_msg.sender.is_self);
     assert!(!manual_msg.flags.sent_by_larkport);
 
-    // 4. 普通群智能回复：Quote 设置 root_id=None、parent_id=Some(target)；
-    //    Thread 设置 root_id=Some(target)、parent_id=Some(target)。
+    // 4. 普通群智能回复：Quote 与 Thread 均需携带 root_id + parent_id（飞书网关缺 root_id 会静默丢弃引用），
+    //    并准确传递 is_thread_chat=false；另外在话题群无 reply 发起新话题时传递 is_thread_chat=true。
     *state.echo_during_send.lock().unwrap() = false;
     *state.send_delay.lock().unwrap() = None;
     core.send_message(
@@ -1400,12 +1408,32 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     )
     .await
     .unwrap();
+    core.send_message(
+        SendMessageRequest {
+            account_id: "work".to_owned(),
+            chat_id: "c-topic".to_owned(),
+            content: SendContent::Text {
+                text: "top level topic".to_owned(),
+                mentions: vec![],
+            },
+            reply: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
     {
         let sends = state.recorded_sends.lock().unwrap();
-        assert_eq!(sends[1].root_id, None);
+        assert!(sends[0].is_thread_chat);
+        assert_eq!(sends[1].root_id.as_deref(), Some("m-manual-self"));
         assert_eq!(sends[1].parent_id.as_deref(), Some("m-manual-self"));
+        assert!(!sends[1].is_thread_chat);
         assert_eq!(sends[2].root_id.as_deref(), Some("m-manual-self"));
         assert_eq!(sends[2].parent_id.as_deref(), Some("m-manual-self"));
+        assert!(!sends[2].is_thread_chat);
+        assert_eq!(sends[3].root_id, None);
+        assert_eq!(sends[3].parent_id, None);
+        assert!(sends[3].is_thread_chat);
     }
 
     // 5. 验证撤回、表情回复、转发、已读回执、搜索、创建单聊、上传媒体、原始 RPC 与历史自动回源。
@@ -1904,4 +1932,62 @@ async fn concurrent_idempotency_key_coalesces_inflight_send() {
     );
 
     core.shutdown().await;
+}
+
+#[tokio::test]
+async fn realtime_ingest_still_emits_after_archive_messages_only_race() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bus_tx, mut bus_rx) = tokio::sync::broadcast::channel(16);
+    let store = Store::open(dir.path().join("race.db"), bus_tx)
+        .await
+        .unwrap();
+
+    // 先建立会话水位 last_position = 10
+    let chat = ChatDetail {
+        summary: ChatSummary {
+            chat_id: "c-race".to_owned(),
+            chat_type: ChatType::Group,
+            is_thread_chat: false,
+            is_self_chat: false,
+            name: Some("RaceChat".to_owned()),
+        },
+        last_position: 10,
+        updated_at: Utc::now(),
+    };
+    store.upsert_chat_metadata("work", &chat).await.unwrap();
+    store
+        .advance_chat_last_position("work", "c-race", 10)
+        .await
+        .unwrap();
+
+    // 模拟 get_message / history 在 WS 实时帧之前抢先将 pos=11 归档至 messages 表
+    let msg = make_msg("m-race-11", "c-race", Some(11), "u-other", "hello race");
+    assert_eq!(
+        store
+            .archive_messages_only("work", std::slice::from_ref(&msg))
+            .await
+            .unwrap(),
+        1
+    );
+
+    // 紧接着实时 WS 帧抵达：必须正常发出 message.received 并推进 last_position 到 11
+    let emitted = store
+        .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Realtime, msg.clone())
+        .await
+        .unwrap();
+    let env = emitted.expect("实时 WS 推送不应被 archive_messages_only 竞态吞掉");
+    assert_eq!(env.event_type(), EventType::MessageReceived);
+    assert_eq!(env.msg_id(), Some("m-race-11"));
+    let live = bus_rx.recv().await.unwrap();
+    assert_eq!(live.seq_id, env.seq_id);
+
+    let (_, updated_chat) = store.get_chat(Some("work"), "c-race").await.unwrap().unwrap();
+    assert_eq!(updated_chat.last_position, 11);
+
+    // 再次重复推送同一条实时消息：必须严格去重，不得重复发事件
+    let dup = store
+        .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Realtime, msg)
+        .await
+        .unwrap();
+    assert!(dup.is_none(), "已发过事件的实时消息再次抵达必须去重");
 }

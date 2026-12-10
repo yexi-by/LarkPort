@@ -17,7 +17,10 @@ pub mod normalize;
 pub mod registry;
 pub mod richtext;
 
-pub use content::{decode_message_content, decode_message_content_with_self, map_message_type};
+pub use content::{
+    decode_message_content, decode_message_content_full, decode_message_content_with_self,
+    map_message_type,
+};
 pub use encode::{build_plain_rich_text, encode_send_message_request, markdown_to_rich_text};
 pub use frame::{
     DEFAULT_FRONTIER_METHOD, DEFAULT_FRONTIER_SERVICE, UnwrappedWsFrame, build_ack_frame,
@@ -31,7 +34,9 @@ pub use normalize::{
     raw_message_updated_ts,
 };
 pub use registry::{CmdMapFile, CommandSpec, DynamicRegistry};
-pub use richtext::{DecodedRichText, decode_rich_text, decode_rich_text_with_self};
+pub use richtext::{
+    DecodedRichText, decode_rich_text, decode_rich_text_full, decode_rich_text_with_self,
+};
 
 #[cfg(test)]
 mod tests;
