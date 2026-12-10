@@ -37,7 +37,7 @@ impl Region {
         match self {
             Self::Feishu => RegionEndpoints {
                 root_domain: "feishu.cn",
-                web_origin: "https://www.feishu.cn",
+                web_origin: "https://open-dev.feishu.cn",
                 accounts_origin: "https://accounts.feishu.cn",
                 frontier_ticket_url: "https://login.feishu.cn/suite/passport/frontier_ticket/",
                 internal_api_origin: "https://internal-api-lark-api.feishu.cn",
@@ -47,7 +47,7 @@ impl Region {
             },
             Self::Lark => RegionEndpoints {
                 root_domain: "larksuite.com",
-                web_origin: "https://www.larksuite.com",
+                web_origin: "https://open-dev.larksuite.com",
                 accounts_origin: "https://accounts.larksuite.com",
                 frontier_ticket_url: "https://login.larksuite.com/suite/passport/frontier_ticket/",
                 internal_api_origin: "https://internal-api-lark-api.larksuite.com",

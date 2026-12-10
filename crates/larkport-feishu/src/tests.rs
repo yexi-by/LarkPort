@@ -243,7 +243,8 @@ fn frontier_access_key_matches_md5_formula() {
     .unwrap();
     let pairs: HashMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(pairs.get("fpid").map(String::as_str), Some("2"));
-    assert_eq!(pairs.get("aid").map(String::as_str), Some("1161"));
+    assert_eq!(pairs.get("aid").map(String::as_str), Some("1"));
+    assert_eq!(pairs.get("type").map(String::as_str), Some("sdk_main"));
     assert_eq!(pairs.get("device_id").map(String::as_str), Some("dev-001"));
     assert_eq!(pairs.get("access_key"), Some(&key));
     assert_eq!(pairs.get("ticket").map(String::as_str), Some("tkt-999"));
@@ -277,49 +278,71 @@ async fn qr_login_state_machine_and_cookie_import() {
     let poll_calls_srv = Arc::clone(&poll_calls);
 
     let base_url = spawn_mock_http(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/accounts/qrlogin/init") => MockHttpResponse::json(
-            200,
-            &serde_json::json!({
-                "code": 0,
-                "data": {
-                    "step_info": {
-                        "token": "qr-tok-777",
-                        "expires_in": 120
+        ("POST", "/accounts/qrlogin/init") => {
+            assert_eq!(
+                req.headers.get("x-device-info").map(String::as_str),
+                Some("platform=websdk")
+            );
+            assert_eq!(
+                req.headers.get("x-terminal-type").map(String::as_str),
+                Some("2")
+            );
+            MockHttpResponse::json(
+                200,
+                &serde_json::json!({
+                    "code": 0,
+                    "data": {
+                        "step_info": {
+                            "token": "qr-tok-777",
+                            "expires_in": 120
+                        }
                     }
-                }
-            }),
-        )
-        .with_header("x-flow-key", "flow-key-abc"),
+                }),
+            )
+            .with_header("x-flow-key", "flow-key-abc")
+            .with_header("Set-Cookie", "qr_init=ok; Path=/")
+        }
 
         ("POST", "/accounts/qrlogin/polling") => {
             assert_eq!(
                 req.headers.get("x-flow-key").map(String::as_str),
                 Some("flow-key-abc")
             );
+            assert_eq!(
+                req.headers.get("x-device-info").map(String::as_str),
+                Some("platform=websdk")
+            );
             let n = poll_calls_srv.fetch_add(1, Ordering::SeqCst);
             match n {
-                0 => MockHttpResponse::json(
-                    200,
-                    &serde_json::json!({"code": 0, "data": {"step_info": {"status": "waiting"}}}),
-                ),
+                0 => {
+                    assert!(
+                        req.headers
+                            .get("cookie")
+                            .is_some_and(|c| c.contains("qr_init=ok"))
+                    );
+                    MockHttpResponse::json(
+                        200,
+                        &serde_json::json!({"code": 0, "data": {"next_step": "qr_login_polling", "step_info": {"status": 1}}}),
+                    )
+                }
                 1 => MockHttpResponse::json(
                     200,
-                    &serde_json::json!({"code": 0, "data": {"step_info": {"status": "scanned"}}}),
+                    &serde_json::json!({"code": 0, "data": {"next_step": "qr_login_polling", "step_info": {"status": 2}}}),
                 ),
                 2 => MockHttpResponse::json(
                     200,
-                    &serde_json::json!({"code": 0, "data": {"step_info": {"status": "confirmed"}}}),
+                    &serde_json::json!({"code": 0, "data": {"next_step": "finish", "step_info": {"status": 0}}}),
                 )
                 .with_header("Set-Cookie", "session=sess-live-1; Path=/; HttpOnly")
                 .with_header("Set-Cookie", "passport_web_did=did-live-9; Path=/")
                 .with_header("Set-Cookie", "swp_csrf_token=csrf-live-8; Path=/"),
                 3 => MockHttpResponse::json(
                     200,
-                    &serde_json::json!({"code": 0, "data": {"step_info": {"status": "expired"}}}),
+                    &serde_json::json!({"code": 0, "data": {"next_step": "qr_login_polling", "step_info": {"status": 5}}}),
                 ),
                 _ => MockHttpResponse::json(
                     200,
-                    &serde_json::json!({"code": 0, "data": {"step_info": {"status": "canceled"}}}),
+                    &serde_json::json!({"code": 0, "data": {"next_step": "qr_login_polling", "step_info": {"status": 3}}}),
                 ),
             }
         }
@@ -346,7 +369,7 @@ async fn qr_login_state_machine_and_cookie_import() {
             }),
         ),
 
-        ("GET", "/next/messenger/") => MockHttpResponse::text(
+        ("GET", "/messenger/") => MockHttpResponse::text(
             200,
             "text/html",
             r#"<html><script>window.__CONF__ = {"appKey":"feishu_web_live","teaAppId":1161};</script></html>"#,
@@ -1134,8 +1157,8 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
             assert!(req.headers.contains_key("x-crc32"));
             MockHttpResponse::json(200, &serde_json::json!({"data": {"image_key": "img_v3_done"}}))
         }
-        "/im/media/download" => {
-            assert!(req.query.contains("key=file_v3_done"));
+        "/download/messages/msg-1/keys/file_v3_done" => {
+            assert!(req.query.contains("chat_id=chat-1"));
             MockHttpResponse::bytes(200, "application/octet-stream", b"streamed-payload-42".to_vec())
                 .with_header("Content-Disposition", "attachment; filename=\"demo.bin\"")
         }

@@ -190,6 +190,7 @@ impl FeishuWebClient {
             &self.endpoints.frontier_ticket_url,
             &self.endpoints.web_origin,
             &self.credentials.cookie_header(),
+            Some(self.credentials.device_id.as_str()),
             &self.account_id,
         )
         .await

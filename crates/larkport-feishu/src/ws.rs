@@ -47,30 +47,37 @@ pub fn compute_frontier_access_key(app_key: &str, device_id: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// 构造包含 `access_key`、`ticket`、`device_id`、`aid` 与 `accept_encoding=gzip`
+/// 构造包含 `access_key`、`ticket`、`device_id`、`aid=1`、`fpid=2` 与 `accept_encoding=gzip`
 /// 的完整 Frontier WebSocket 连接 URL。
 pub fn build_frontier_ws_url(
     base_ws_url: &str,
     ticket: &str,
     app_key: &str,
     device_id: &str,
-    tea_app_id: &str,
+    _tea_app_id: &str,
 ) -> Result<Url> {
     let mut url = Url::parse(base_ws_url).map_err(|err| {
         LarkPortError::InvalidArgument(format!("Frontier WebSocket URL '{base_ws_url}' 无效：{err}"))
     })?;
     let access_key = compute_frontier_access_key(app_key, device_id);
+    let request_id = &uuid::Uuid::new_v4().simple().to_string()[..10];
     url.query_pairs_mut()
+        .append_pair("accept_encoding", "gzip")
+        .append_pair("sdk_version", "7.72.8")
+        .append_pair("version_code", "7.72.8")
+        .append_pair("type", "sdk_main")
+        .append_pair("platform", "")
+        .append_pair("terminal_type", "2")
+        .append_pair("device_model", "")
+        .append_pair("lark_version", "7.72.0")
+        .append_pair("net_status", "5")
+        .append_pair("lark_env", "online")
+        .append_pair("request_id", request_id)
+        .append_pair("aid", "1")
         .append_pair("fpid", "2")
-        .append_pair("aid", tea_app_id)
         .append_pair("device_id", device_id)
         .append_pair("access_key", &access_key)
-        .append_pair("ticket", ticket)
-        .append_pair("accept_encoding", "gzip")
-        .append_pair("pl", "0")
-        .append_pair("ne", "1")
-        .append_pair("f", "1")
-        .append_pair("os", "web");
+        .append_pair("ticket", ticket);
     Ok(url)
 }
 
@@ -105,6 +112,7 @@ pub(crate) async fn run_frontier_session(
         &ctx.endpoints.frontier_ticket_url,
         &ctx.endpoints.web_origin,
         &ctx.credentials.cookie_header(),
+        Some(ctx.credentials.device_id.as_str()),
         ctx.account_id,
     )
     .await

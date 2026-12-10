@@ -7,7 +7,7 @@ use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use crate::FeishuConfig;
 
 /// 飞书 / Lark Web 协议请求默认使用的类浏览器 User-Agent。
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 
 /// 可覆写的飞书 / Lark Web 上游端点集合（主要用于本地 mock 测试或企业私有化部署）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,13 +70,18 @@ impl EndpointOverrides {
     pub fn web_user_url(&self) -> String {
         format!(
             "{}/accounts/web/user",
-            self.accounts_origin.trim_end_matches('/')
+            self.internal_api_origin.trim_end_matches('/')
         )
     }
 
     #[must_use]
     pub fn messenger_page_url(&self) -> String {
-        format!("{}/next/messenger/", self.web_origin.trim_end_matches('/'))
+        format!("{}/messenger/", self.web_origin.trim_end_matches('/'))
+    }
+
+    #[must_use]
+    pub fn qr_redirect_uri(&self) -> String {
+        format!("{}/next/messenger", self.web_origin.trim_end_matches('/'))
     }
 
     #[must_use]
@@ -120,9 +125,9 @@ impl EndpointOverrides {
     }
 
     #[must_use]
-    pub fn media_download_url(&self) -> String {
+    pub fn media_download_url(&self, msg_id: &str, media_key: &str) -> String {
         format!(
-            "{}/im/media/download",
+            "{}/download/messages/{msg_id}/keys/{media_key}",
             self.file_service_origin.trim_end_matches('/')
         )
     }

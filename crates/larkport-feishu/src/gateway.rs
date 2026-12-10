@@ -51,18 +51,30 @@ pub(crate) async fn call_gateway_packet(
         ..Default::default()
     };
 
+    let app_id = credentials
+        .tea_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("161471");
+
     let mut req = client
         .post(endpoints.im_gateway_url())
         .header(CONTENT_TYPE, "application/x-protobuf")
+        .header("accept", "*/*")
         .header(COOKIE, credentials.cookie_header())
         .header(ORIGIN, &endpoints.web_origin)
         .header(
             REFERER,
             format!("{}/", endpoints.web_origin.trim_end_matches('/')),
         )
+        .header("x-appid", app_id)
         .header("x-command", cmd.to_string())
-        .header("x-lgw-os-type", "3")
+        .header("x-command-version", "5.7.0")
+        .header("x-lgw-os-type", "1")
         .header("x-lgw-terminal-type", "2")
+        .header("x-source", "web")
+        .header("x-web-version", "3.9.32")
         .header("x-request-id", &request_id)
         .header("x-locale", credentials.region.default_locale())
         .body(req_packet.encode_to_vec());

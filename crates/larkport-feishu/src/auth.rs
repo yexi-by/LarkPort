@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -25,6 +26,8 @@ pub struct FeishuQrLoginDriver {
     http_no_redirect: reqwest::Client,
     http_follow: reqwest::Client,
     overrides: HashMap<Region, EndpointOverrides>,
+    /// 按 `flow_key` 暂存每次扫码流程中服务端下发的 Cookie（`init` -> `polling` 连续透传）。
+    qr_cookies: Mutex<HashMap<String, BTreeMap<String, String>>>,
 }
 
 impl FeishuQrLoginDriver {
@@ -36,6 +39,7 @@ impl FeishuQrLoginDriver {
             http_no_redirect,
             http_follow,
             overrides: HashMap::new(),
+            qr_cookies: Mutex::new(HashMap::new()),
         })
     }
 
@@ -76,11 +80,13 @@ impl FeishuQrLoginDriver {
         let cookie_header = format_cookie_map(&cookies);
 
         // 1. 通过 `frontier_ticket` 校验会话有效性。
+        let init_device_id = cookies.get("passport_web_did").cloned();
         let ticket = fetch_frontier_ticket(
             &self.http_no_redirect,
             &ep.frontier_ticket_url,
             &ep.web_origin,
             &cookie_header,
+            init_device_id.as_deref(),
             "login",
         )
         .await?;
@@ -150,10 +156,23 @@ impl FeishuQrLoginDriver {
         cookie_header: &str,
         cookies: &mut BTreeMap<String, String>,
     ) -> Result<(Option<String>, Option<String>)> {
+        let ts_ms = Utc::now().timestamp_millis().to_string();
+        let csrf = cookies
+            .get("swp_csrf_token")
+            .or_else(|| cookies.get("csrf_token"))
+            .cloned()
+            .unwrap_or_default();
         let resp = self
             .http_follow
             .get(ep.web_user_url())
+            .query(&[("app_id", "12"), ("_t", ts_ms.as_str())])
             .header(COOKIE, cookie_header)
+            .header("x-app-id", "12")
+            .header("x-api-version", "1.0.8")
+            .header("x-csrf-token", csrf)
+            .header("x-device-info", "platform=websdk")
+            .header("x-lgw-os-type", "1")
+            .header("x-lgw-terminal-type", "2")
             .header(ORIGIN, &ep.web_origin)
             .header(REFERER, format!("{}/", ep.web_origin.trim_end_matches('/')))
             .send()
@@ -272,18 +291,26 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             .header(ORIGIN, &ep.accounts_origin)
             .header(
                 REFERER,
-                format!("{}/", ep.accounts_origin.trim_end_matches('/')),
+                format!(
+                    "{}/accounts/page/login?app_id=1",
+                    ep.accounts_origin.trim_end_matches('/')
+                ),
             )
+            .header("x-app-id", "1")
             .header("x-api-version", "1.0.8")
-            .header("x-app-id", default_web_app_id_for_region(region))
+            .header("x-device-info", "platform=websdk")
+            .header("x-terminal-type", "2")
             .header("x-locale", region.default_locale())
-            .body("{}")
+            .json(&serde_json::json!({ "redirect_uri": ep.qr_redirect_uri() }))
             .send()
             .await
             .map_err(|err| LarkPortError::Upstream {
                 message: format!("qrlogin/init 请求失败：{err}"),
                 retryable: true,
             })?;
+
+        let mut init_cookies = BTreeMap::new();
+        merge_set_cookie_headers(resp.headers(), &mut init_cookies);
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -359,6 +386,10 @@ impl QrLoginDriver for FeishuQrLoginDriver {
         })
         .to_string();
 
+        if let Ok(mut guard) = self.qr_cookies.lock() {
+            guard.insert(flow_key.clone(), init_cookies);
+        }
+
         Ok(QrLoginSessionHandle {
             session_id: Uuid::new_v4().to_string(),
             region,
@@ -374,20 +405,37 @@ impl QrLoginDriver for FeishuQrLoginDriver {
         let ep = self.endpoints_for(session.region);
         let poll_url = ep.qr_login_poll_url();
 
-        let resp = self
+        let mut cookies = self
+            .qr_cookies
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&session.flow_key).cloned())
+            .unwrap_or_default();
+
+        let mut req = self
             .http_no_redirect
             .post(&poll_url)
             .header(CONTENT_TYPE, "application/json")
             .header(ORIGIN, &ep.accounts_origin)
             .header(
                 REFERER,
-                format!("{}/", ep.accounts_origin.trim_end_matches('/')),
+                format!(
+                    "{}/accounts/page/login?app_id=1",
+                    ep.accounts_origin.trim_end_matches('/')
+                ),
             )
+            .header("x-app-id", "1")
             .header("x-api-version", "1.0.8")
-            .header("x-app-id", default_web_app_id_for_region(session.region))
+            .header("x-device-info", "platform=websdk")
+            .header("x-terminal-type", "2")
             .header("x-flow-key", &session.flow_key)
             .header("x-locale", session.region.default_locale())
-            .json(&serde_json::json!({ "token": session.token }))
+            .body("{}");
+        if !cookies.is_empty() {
+            req = req.header(COOKIE, format_cookie_map(&cookies));
+        }
+
+        let resp = req
             .send()
             .await
             .map_err(|err| LarkPortError::Upstream {
@@ -395,8 +443,10 @@ impl QrLoginDriver for FeishuQrLoginDriver {
                 retryable: true,
             })?;
 
-        let mut cookies = BTreeMap::new();
         merge_set_cookie_headers(resp.headers(), &mut cookies);
+        if let Ok(mut guard) = self.qr_cookies.lock() {
+            guard.insert(session.flow_key.clone(), cookies.clone());
+        }
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -413,6 +463,11 @@ impl QrLoginDriver for FeishuQrLoginDriver {
         })?;
 
         let status = parse_qr_poll_status(&json, &cookies);
+        if status.is_terminal()
+            && let Ok(mut guard) = self.qr_cookies.lock()
+        {
+            guard.remove(&session.flow_key);
+        }
         match status {
             QrLoginStatus::Confirmed => {
                 // 若上游返回用于补全域名 Cookie 的 redirect_url，则跟进请求一次。
@@ -479,7 +534,12 @@ fn parse_qr_poll_status(
     json: &serde_json::Value,
     cookies: &BTreeMap<String, String>,
 ) -> QrLoginStatus {
-    // 优先检查字符串形式的状态字段。
+    // 若响应已下发 session Cookie，说明登录已确认完成。
+    if cookies.contains_key("session") {
+        return QrLoginStatus::Confirmed;
+    }
+
+    // 优先检查字符串形式的 step_info.status / status 字段。
     if let Some(status_str) = extract_str_paths(
         json,
         &[
@@ -487,8 +547,6 @@ fn parse_qr_poll_status(
             "/step_info/status",
             "/data/status",
             "/status",
-            "/data/next_step",
-            "/next_step",
         ],
     ) {
         match status_str.to_ascii_lowercase().as_str() {
@@ -503,7 +561,7 @@ fn parse_qr_poll_status(
         }
     }
 
-    // 检查数值形式的步骤状态约定。
+    // 检查飞书真实数值步骤状态约定：0=成功确认，1=等待扫码，2=已扫码待确认，3=已取消，4=错误，5=已过期。
     if let Some(num) = json
         .pointer("/data/step_info/status")
         .or_else(|| json.pointer("/step_info/status"))
@@ -512,13 +570,20 @@ fn parse_qr_poll_status(
         .and_then(serde_json::Value::as_i64)
     {
         match num {
-            0 | 1 => return QrLoginStatus::Waiting,
+            0 => return QrLoginStatus::Confirmed,
+            1 => return QrLoginStatus::Waiting,
             2 => return QrLoginStatus::Scanned,
-            3 => return QrLoginStatus::Confirmed,
-            -1 | 4 => return QrLoginStatus::Expired,
-            5 => return QrLoginStatus::Canceled,
+            3 => return QrLoginStatus::Canceled,
+            -1 | 4 | 5 => return QrLoginStatus::Expired,
             _ => {}
         }
+    }
+
+    // 检查 next_step：飞书扫码等待期间为 "qr_login_polling"，跳出该步骤表示进入确认完成态。
+    if let Some(next_step) = extract_str_paths(json, &["/data/next_step", "/next_step"])
+        && next_step != "qr_login_polling"
+    {
+        return QrLoginStatus::Confirmed;
     }
 
     // 检查代表过期或取消的错误码。
@@ -528,10 +593,6 @@ fn parse_qr_poll_status(
             4005 | 4206 => return QrLoginStatus::Canceled,
             _ => {}
         }
-    }
-
-    if cookies.contains_key("session") {
-        return QrLoginStatus::Confirmed;
     }
 
     QrLoginStatus::Waiting
@@ -616,14 +677,6 @@ pub(crate) const fn default_app_key_for_region(region: Region) -> &'static str {
 
 pub(crate) const fn default_tea_app_id_for_region(region: Region) -> &'static str {
     match region {
-        Region::Feishu => "1161",
-        Region::Lark => "1664",
-    }
-}
-
-const fn default_web_app_id_for_region(region: Region) -> &'static str {
-    match region {
-        Region::Feishu => "12",
-        Region::Lark => "12",
+        Region::Feishu | Region::Lark => "161471",
     }
 }

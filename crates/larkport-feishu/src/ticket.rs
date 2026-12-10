@@ -21,13 +21,18 @@ pub async fn fetch_frontier_ticket(
     ticket_url: &str,
     web_origin: &str,
     cookie_header: &str,
+    device_id: Option<&str>,
     account_id: &str,
 ) -> Result<FrontierTicket> {
-    let resp = client
+    let mut req = client
         .get(ticket_url)
         .header(COOKIE, cookie_header)
         .header(ORIGIN, web_origin)
-        .header(REFERER, format!("{}/", web_origin.trim_end_matches('/')))
+        .header(REFERER, format!("{}/", web_origin.trim_end_matches('/')));
+    if let Some(did) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.query(&[("local_device_id", did)]);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|err| LarkPortError::Upstream {

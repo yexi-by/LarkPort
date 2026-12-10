@@ -331,12 +331,8 @@ pub(crate) async fn download_media(
 
     let resp = ctx
         .client
-        .get(ctx.endpoints.media_download_url())
-        .query(&[
-            ("chat_id", chat_id),
-            ("msg_id", msg_id),
-            ("key", media_key),
-        ])
+        .get(ctx.endpoints.media_download_url(msg_id, media_key))
+        .query(&[("chat_id", chat_id)])
         .header(COOKIE, ctx.credentials.cookie_header())
         .header(ORIGIN, &ctx.endpoints.web_origin)
         .header(
