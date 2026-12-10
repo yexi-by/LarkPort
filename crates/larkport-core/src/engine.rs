@@ -1283,6 +1283,13 @@ fn validate_send_content(content: &SendContent) -> Result<()> {
                 ));
             }
         }
+        SendContent::ShareUser { user_id } => {
+            if user_id.trim().is_empty() {
+                return Err(LarkPortError::InvalidArgument(
+                    "分享名片的 user_id 不能为空".to_owned(),
+                ));
+            }
+        }
     }
     Ok(())
 }

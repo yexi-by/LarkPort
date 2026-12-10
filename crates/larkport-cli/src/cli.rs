@@ -81,7 +81,7 @@ pub enum Commands {
     /// 与指定 user_id 创建或打开单聊会话
     P2p(P2pArgs),
 
-    /// 发送纯文本、Markdown、图片或文件消息
+    /// 发送纯文本、Markdown、图片、文件或个人名片消息
     Send(SendArgs),
 
     /// 回复已有消息（缺省时自动解析 chat_id 与话题锚点）
@@ -351,7 +351,7 @@ pub struct P2pArgs {
     ArgGroup::new("body")
         .required(true)
         .multiple(false)
-        .args(["text", "markdown", "file", "image"])
+        .args(["text", "markdown", "file", "image", "user_card"])
 ))]
 pub struct SendArgs {
     /// 目标会话 ID
@@ -373,6 +373,10 @@ pub struct SendArgs {
     /// 要上传并发送的本地图片路径
     #[arg(long, value_name = "PATH")]
     pub image: Option<PathBuf>,
+
+    /// 要分享的联系人个人名片 user_id
+    #[arg(long = "user-card", value_name = "USER_ID")]
+    pub user_card: Option<String>,
 
     /// 配合 `--markdown` 富文本消息使用的可选标题
     #[arg(long)]

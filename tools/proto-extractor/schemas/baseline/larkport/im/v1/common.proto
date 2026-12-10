@@ -187,6 +187,7 @@ message PutMessageContent {
   int64 file_size = 13;
   RichText rich_text = 14;
   int32 duration = 15;
+  string share_user_id = 27;
   bool is_origin_source = 31;
 }
 

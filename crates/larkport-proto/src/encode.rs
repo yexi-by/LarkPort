@@ -109,6 +109,20 @@ pub fn encode_send_message_request(
             };
             (im::MessageType::File as i32, body, &[][..])
         }
+        SendContent::ShareUser { user_id } => {
+            let uid = user_id.trim();
+            if uid.is_empty() {
+                return Err(LarkPortError::InvalidArgument(
+                    "分享名片的 user_id 不能为空".to_owned(),
+                ));
+            }
+            let body = im::PutMessageContent {
+                share_user_id: uid.to_owned(),
+                is_notified: true,
+                ..Default::default()
+            };
+            (im::MessageType::ShareUserCard as i32, body, &[][..])
+        }
     };
 
     let resolved_root = root_id.map(str::trim).filter(|s| !s.is_empty());

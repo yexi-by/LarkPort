@@ -1291,6 +1291,41 @@ async fn send_file_and_image_uploads_multipart_then_sends_with_idempotency_key()
     assert!(uuid::Uuid::parse_str(k1).is_ok());
     assert!(uuid::Uuid::parse_str(k2).is_ok());
     assert_ne!(k1, k2);
+    drop(guard);
+
+    let (mut io, _out, err) = CliIo::buffered();
+    let code = run_with_args(
+        [
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "send",
+            "--chat",
+            "chat-media",
+            "--user-card",
+            "7663347550153362389",
+            "--json",
+        ],
+        &mut io,
+        &ctx,
+    )
+    .await;
+    assert_eq!(code, exit_code::SUCCESS, "stderr: {}", err.as_string());
+
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.recorded_sends.len(), 3);
+    match &guard.recorded_sends[2].content {
+        SendContent::ShareUser { user_id } => {
+            assert_eq!(user_id, "7663347550153362389");
+        }
+        other => panic!("期望得到 SendContent::ShareUser，实际为 {other:?}"),
+    }
 }
 
 #[tokio::test]

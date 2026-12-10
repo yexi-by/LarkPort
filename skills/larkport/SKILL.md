@@ -44,11 +44,12 @@ larkport history <chat_id> --limit 20 --json          # 拉取会话历史（默
 larkport history <chat_id> --limit 20 --before <pos> --source remote --json
 larkport search "关键词" --scope all --json           # scope: all | users | chats | messages
 
-# 发送消息（纯文本 / Markdown 富文本 / @提及 / 图片 / 文件 / 引用 / 话题回复）
+# 发送消息（纯文本 / Markdown 富文本 / @人 / 图片 / 文件 / 个人名片 / 引用 / 话题回复）
 larkport send --chat <chat_id> --text "已处理完成" --json
 larkport send --chat <chat_id> --title "排查结论" --markdown "**定位完成**：已提交修复" --at "<user_id>:<显示名>" --json
 larkport send --chat <chat_id> --image ./screenshot.png --json
 larkport send --chat <chat_id> --file ./report.pdf --json
+larkport send --chat <chat_id> --user-card <user_id> --json
 larkport send --chat <chat_id> --text "引用补充" --quote <msg_id> --json
 larkport send --chat <chat_id> --text "话题内跟进" --root <root_msg_id> --json
 

@@ -141,11 +141,12 @@ larkport p2p <user_id> --json
 larkport history <chat_id> --limit 20 --json
 larkport search "报错" --scope messages --json
 
-# 发送文本、Markdown、@人、图片或文件
+# 发送文本、Markdown、@人、图片、文件或个人名片
 larkport send --chat <chat_id> --text "定位完成" --json
 larkport send --chat <chat_id> --markdown "**根因**：连接池耗尽" --at "<user_id>:张三" --json
 larkport send --chat <chat_id> --image ./error.png --json
 larkport send --chat <chat_id> --file ./trace.log --json
+larkport send --chat <chat_id> --user-card <user_id> --json
 
 # 快捷回复（quote 引用 / thread 话题）、表情、撤回、转发、下载附件与动态 RPC
 larkport reply <msg_id> --text "收到，正在排查" --mode quote --json

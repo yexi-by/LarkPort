@@ -1107,4 +1107,21 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
     assert_eq!(file_content.file_name, "bundle.tar.gz");
     assert_eq!(file_content.file_size, 4096);
     assert_eq!(file_content.file_mime, "application/gzip");
+
+    let card_req = encode_send_message_request(
+        "chat-100",
+        &SendContent::ShareUser {
+            user_id: "7663347550153362389".to_owned(),
+        },
+        "cid-004",
+        None,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(card_req.message_type, im::MessageType::ShareUserCard as i32);
+    let card_content = card_req.content.unwrap();
+    assert_eq!(card_content.share_user_id, "7663347550153362389");
+    assert!(card_content.is_notified);
 }

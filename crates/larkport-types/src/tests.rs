@@ -322,6 +322,20 @@ fn api_dtos_and_error_mapping() {
     assert_eq!(file_val["content"]["kind"], "file");
     assert_eq!(file_val["reply"]["mode"], "thread");
 
+    let card_req = SendMessageRequest {
+        account_id: "work".to_owned(),
+        chat_id: "c1".to_owned(),
+        content: SendContent::ShareUser {
+            user_id: "7663347550153362389".to_owned(),
+        },
+        reply: None,
+    };
+    let card_val = serde_json::to_value(&card_req).unwrap();
+    assert_eq!(card_val["content"]["kind"], "share_user");
+    assert_eq!(card_val["content"]["user_id"], "7663347550153362389");
+    let card_roundtrip: SendMessageRequest = serde_json::from_value(card_val).unwrap();
+    assert_eq!(card_roundtrip, card_req);
+
     let stream_q: EventStreamQuery = serde_json::from_str("{}").unwrap();
     assert!(stream_q.include_backfill);
     assert!(!stream_q.from_now);

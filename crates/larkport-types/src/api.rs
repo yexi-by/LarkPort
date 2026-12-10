@@ -261,6 +261,9 @@ pub enum SendContent {
         #[serde(default)]
         mime: Option<String>,
     },
+    ShareUser {
+        user_id: String,
+    },
 }
 
 /// 回复已有消息时的锚定策略。

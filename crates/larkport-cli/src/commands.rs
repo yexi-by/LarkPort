@@ -722,7 +722,9 @@ async fn handle_send(
             "--title 只能与 --markdown 配合使用",
         ));
     }
-    if !mentions.is_empty() && (args.file.is_some() || args.image.is_some()) {
+    if !mentions.is_empty()
+        && (args.file.is_some() || args.image.is_some() || args.user_card.is_some())
+    {
         return Err(CliError::invalid_arg(
             "--at 提及参数仅支持与 --text 或 --markdown 配合使用",
         ));
@@ -755,9 +757,17 @@ async fn handle_send(
             size: Some(uploaded.size),
             mime: Some(uploaded.mime),
         }
+    } else if let Some(user_id) = args.user_card {
+        let uid = user_id.trim();
+        if uid.is_empty() {
+            return Err(CliError::invalid_arg("--user-card 不能为空"));
+        }
+        SendContent::ShareUser {
+            user_id: uid.to_owned(),
+        }
     } else {
         return Err(CliError::invalid_arg(
-            "必须提供 --text、--markdown、--file 或 --image 之一",
+            "必须提供 --text、--markdown、--file、--image 或 --user-card 之一",
         ));
     };
 
