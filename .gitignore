@@ -7,8 +7,9 @@ node_modules/
 dist/
 .pnpm-store/
 
-# 本地运行时数据与密钥
+# 本地运行时数据、密钥与日常维护文档（不追踪）
 /data/
+docs/ops-local.md
 *.db
 *.db-shm
 *.db-wal
