@@ -43,6 +43,7 @@ from watcher_core import (
     parse_timestamp,
     render_command_template,
     resolve_allowed_chats,
+    resolve_effective_account,
     run_dry_run_lines as _core_run_dry_run_lines,
     run_live as _core_run_live,
     split_command_template,
@@ -145,7 +146,7 @@ def build_desktop_request(
 
 
 def build_cli_invocation(batch: ChatBatch, prompt: str, config: WatcherConfig) -> JsonDict:
-    return render_command_template(batch, prompt, config.cli_cmd)
+    return render_command_template(batch, prompt, config.cli_cmd, account=config.account)
 
 
 def dispatch_batch(
@@ -154,6 +155,7 @@ def dispatch_batch(
     *,
     history_fetcher: HistoryFetcher | None = None,
 ) -> JsonDict:
+    effective_account = resolve_effective_account(batch, config.account)
     should_fetch = config.history_limit > 0 and (not config.dry_run or config.dry_run_fetch_history)
     if should_fetch:
         fetcher = history_fetcher or (
@@ -165,11 +167,16 @@ def dispatch_batch(
                 profile=config.profile,
             )
         )
-        history = fetcher(batch.chat_id, config.history_limit, config.account or batch.account_id or None)
+        history = fetcher(batch.chat_id, config.history_limit, effective_account)
     else:
         history = []
 
-    prompt = build_wakeup_prompt(batch, history, profile=config.profile)
+    prompt = build_wakeup_prompt(
+        batch,
+        history,
+        profile=config.profile,
+        account=config.account,
+    )
 
     if config.dry_run:
         dispatch_preview = (
@@ -180,7 +187,7 @@ def dispatch_batch(
         record: JsonDict = {
             "dry_run": True,
             "mode": config.mode,
-            "account_id": batch.account_id,
+            "account_id": effective_account or "",
             "chat_id": batch.chat_id,
             "chat_name": batch.chat_label,
             "seq_ids": batch.seq_ids,
@@ -314,7 +321,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cli-cmd",
         default="agy -p {prompt}",
-        help="cli 模式命令模板（支持 {prompt} / {chat_id} / {chat_name}，省略 {prompt} 则走 stdin）",
+        help="cli 模式命令模板（支持 {prompt} / {chat_id} / {chat_name} / {account_id} / {msg_count}，省略 {prompt} 则走 stdin）",
     )
     return parser.parse_args(argv)
 
@@ -356,8 +363,8 @@ def config_from_args(args: argparse.Namespace) -> WatcherConfig:
         dispatch_timeout_sec=args.timeout_sec,
         larkport_bin=args.larkport_bin,
         cursor_file=args.cursor_file,
-        profile=args.profile,
-        account=args.account,
+        profile=(args.profile or "").strip() or None,
+        account=(args.account or "").strip() or None,
         from_now=args.from_now,
     )
 

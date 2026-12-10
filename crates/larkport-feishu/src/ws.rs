@@ -34,6 +34,7 @@ use crate::gateway::{
     CMD_PUSH_BATCH_COPY_MESSAGES, CMD_PUSH_MESSAGES, CMD_PUSH_SID, call_gateway_packet,
 };
 use crate::ticket::fetch_frontier_ticket;
+use crate::ws_proxy::{WsProxyConfig, connect_ws_with_proxy};
 
 /// 飞书 Web 协议中定义的 Frontier 握手 `access_key` 盐值。
 pub const FRONTIER_ACCESS_KEY_SALT: &str = "f8a69f1719916z";
@@ -100,6 +101,7 @@ pub(crate) struct FrontierSessionContext<'a> {
     pub credentials: &'a AccountCredentials,
     pub account_id: &'a str,
     pub heartbeat_interval: Duration,
+    pub ws_proxy: Option<&'a WsProxyConfig>,
 }
 
 /// 运行单次 Frontier WebSocket 会话生命周期：
@@ -218,13 +220,7 @@ pub(crate) async fn run_frontier_session(
         .headers_mut()
         .insert("user-agent", HeaderValue::from_static(DEFAULT_USER_AGENT));
 
-    let (ws_stream, response) =
-        tokio_tungstenite::connect_async(ws_req)
-            .await
-            .map_err(|err| LarkPortError::Upstream {
-                message: format!("Frontier WebSocket 连接失败：{err}"),
-                retryable: true,
-            })?;
+    let (ws_stream, response) = connect_ws_with_proxy(ws_req, &ws_url, ctx.ws_proxy).await?;
 
     // 读取服务端推荐的 `Handshake-Options: ping-interval=N;`，仅在使用默认心跳间隔时覆盖（保留测试自定义短间隔）。
     let effective_heartbeat = if ctx.heartbeat_interval == DEFAULT_HEARTBEAT_INTERVAL {
@@ -510,7 +506,7 @@ fn dispatch_packet<'a>(
                     })?;
                 let mut entries: Vec<(&String, &frontier::Packet)> =
                     pulled.packets.iter().collect();
-                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+                entries.sort_by_key(|(a, _)| *a);
                 for (_, inner) in entries {
                     dispatch_packet(
                         inner,

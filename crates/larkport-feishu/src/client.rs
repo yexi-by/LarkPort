@@ -32,6 +32,7 @@ use crate::gateway::{
 use crate::media::{DEFAULT_UPLOAD_CHUNK_SIZE, MediaContext, download_media, upload_media};
 use crate::rate_limit::SendRateLimiter;
 use crate::ws::{DEFAULT_HEARTBEAT_INTERVAL, FrontierSessionContext, run_frontier_session};
+use crate::ws_proxy::{WsProxyConfig, parse_ws_proxy_config};
 
 const GATEWAY_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_HTTP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -64,8 +65,9 @@ pub struct FeishuGatewayFactory {
 impl FeishuGatewayFactory {
     /// 基于 `config` 与 `registry` 创建新的客户端工厂。
     pub fn new(config: FeishuConfig, registry: Arc<DynamicRegistry>) -> Result<Self> {
-        // 若配置了代理 URL，提前校验其格式有效性。
+        // 若配置了代理 URL，提前校验 HTTP 与 Frontier WebSocket 代理配置有效性。
         let _ = build_isolated_http_client(&config, false, GATEWAY_HTTP_TIMEOUT)?;
+        let _ = parse_ws_proxy_config(config.proxy_url.as_deref())?;
         Ok(Self {
             config,
             registry,
@@ -148,6 +150,7 @@ pub struct FeishuWebClient {
     http_no_redirect: reqwest::Client,
     http_gateway: reqwest::Client,
     http_media: reqwest::Client,
+    ws_proxy: Option<WsProxyConfig>,
     registry: Arc<DynamicRegistry>,
     rate_limiter: SendRateLimiter,
     heartbeat_interval: Duration,
@@ -166,6 +169,7 @@ impl FeishuWebClient {
         let http_no_redirect = build_isolated_http_client(&config, false, GATEWAY_HTTP_TIMEOUT)?;
         let http_gateway = build_isolated_http_client(&config, false, GATEWAY_HTTP_TIMEOUT)?;
         let http_media = build_isolated_http_client(&config, true, MEDIA_HTTP_TIMEOUT)?;
+        let ws_proxy = parse_ws_proxy_config(config.proxy_url.as_deref())?;
         let rate_limiter =
             SendRateLimiter::new(config.send_rate_limit_per_min, config.send_jitter_ms);
 
@@ -176,6 +180,7 @@ impl FeishuWebClient {
             http_no_redirect,
             http_gateway,
             http_media,
+            ws_proxy,
             registry,
             rate_limiter,
             heartbeat_interval: DEFAULT_HEARTBEAT_INTERVAL,
@@ -372,6 +377,7 @@ impl FeishuAccountClient for FeishuWebClient {
             credentials: &self.credentials,
             account_id: &self.account_id,
             heartbeat_interval: self.heartbeat_interval,
+            ws_proxy: self.ws_proxy.as_ref(),
         };
         run_frontier_session(&ctx, inbound_tx, shutdown).await
     }

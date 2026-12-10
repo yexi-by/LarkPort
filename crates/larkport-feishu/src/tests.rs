@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use bytes::Bytes;
 use chrono::Utc;
 use futures::{SinkExt as _, StreamExt as _};
@@ -20,10 +21,14 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::handshake::server::{Request as WsReq, Response as WsResp};
 
 use crate::gateway::format_gateway_error_body;
 use crate::ws::parse_handshake_ping_interval;
+use crate::ws_proxy::{
+    WsProxyKind, connect_ws_with_proxy, parse_ws_proxy_config, read_http_connect_response,
+};
 use crate::{
     EndpointOverrides, FeishuConfig, FeishuGatewayFactory, FeishuQrLoginDriver, FeishuWebClient,
     SendRateLimiter, build_frontier_ws_url, compute_frontier_access_key, parse_cookie_header,
@@ -1667,9 +1672,41 @@ fn proxy_url_validation_works_for_valid_and_invalid_urls() {
     cfg.proxy_url = Some("socks5://127.0.0.1:1080".to_owned());
     assert!(FeishuQrLoginDriver::new(&cfg).is_ok());
 
-    cfg.proxy_url = Some("http://127.0.0.1:8080".to_owned());
     let reg = Arc::new(DynamicRegistry::load_embedded().unwrap());
     assert!(FeishuGatewayFactory::new(cfg.clone(), Arc::clone(&reg)).is_ok());
+
+    cfg.proxy_url = Some("socks5h://alice:p%40ss@127.0.0.1:1080".to_owned());
+    assert!(FeishuGatewayFactory::new(cfg.clone(), Arc::clone(&reg)).is_ok());
+
+    cfg.proxy_url = Some("http://user%40corp:p%40ss%3A1@[::1]:8080".to_owned());
+    assert!(FeishuGatewayFactory::new(cfg.clone(), Arc::clone(&reg)).is_ok());
+    let parsed = parse_ws_proxy_config(cfg.proxy_url.as_deref())
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed.kind, WsProxyKind::HttpConnect);
+    assert_eq!(parsed.port, 8080);
+    assert_eq!(parsed.endpoint_display(), "http://[::1]:8080");
+    let auth = parsed.auth.as_ref().unwrap();
+    assert_eq!(auth.username, "user@corp");
+    assert_eq!(auth.password, "p@ss:1");
+    assert!(!format!("{parsed:?}").contains("p@ss:1"));
+
+    // 不被 Frontier WS 代理支持的协议（如 https://）应清晰返回 InvalidArgument
+    cfg.proxy_url = Some("https://127.0.0.1:8443".to_owned());
+    let err = FeishuGatewayFactory::new(cfg.clone(), Arc::clone(&reg))
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), ErrorCode::InvalidArgument);
+    assert!(err.to_string().contains("暂不支持"));
+
+    // SOCKS5 凭据超长（>255 字节）应直接拦截
+    let long_user = "u".repeat(256);
+    assert_eq!(
+        parse_ws_proxy_config(Some(&format!("socks5://{long_user}:pw@127.0.0.1:1080")))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidArgument
+    );
 
     cfg.proxy_url = Some("://not-a-valid-proxy-url".to_owned());
     assert_eq!(
@@ -1679,6 +1716,549 @@ fn proxy_url_validation_works_for_valid_and_invalid_urls() {
     assert_eq!(
         FeishuGatewayFactory::new(cfg, reg).err().unwrap().code(),
         ErrorCode::InvalidArgument
+    );
+}
+
+#[tokio::test]
+async fn frontier_ws_connects_via_http_connect_proxy_with_auth() {
+    let expected_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("user@corp:p@ss:1")
+    );
+
+    // 1. 真实目标 HTTP（frontier_ticket）与目标 Frontier WS 服务
+    let http_base = spawn_mock_http(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/suite/passport/frontier_ticket/") => {
+            MockHttpResponse::json(200, &serde_json::json!({"ticket": "tkt-via-http-proxy"}))
+        }
+        (m, p) => MockHttpResponse::text(404, "text/plain", &format!("{m} {p}")),
+    })
+    .await;
+
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+    let ws_url = format!("ws://{ws_addr}/ws/v2");
+
+    tokio::spawn(async move {
+        let (stream, _) = ws_listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut messages = HashMap::new();
+        messages.insert(
+            "msg-via-http-proxy".to_owned(),
+            im::Message {
+                id: "msg-via-http-proxy".to_owned(),
+                message_type: im::MessageType::Text as i32,
+                from_id: "u_bob".to_owned(),
+                create_time_ms: 1_700_000_200_000,
+                content: im::TextContent {
+                    text: "delivered over http connect proxy".to_owned(),
+                    rich_text: None,
+                }
+                .encode_to_vec(),
+                channel_id: "chat-proxy".to_owned(),
+                position: 1,
+                ..Default::default()
+            },
+        );
+        let pkt = frontier::Packet {
+            sid: "sid-proxy-1".to_owned(),
+            payload_type: frontier::PayloadType::Pb2 as i32,
+            cmd: 6,
+            payload: im::PushMessagesRequest {
+                messages,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            ..Default::default()
+        };
+        let frame = wrap_packet_frame_with_options(&pkt, 1, 0, 1, 1, false).unwrap();
+        ws.send(WsMessage::Binary(Bytes::from(frame.encode_to_vec())))
+            .await
+            .unwrap();
+        let _ = ws.next().await;
+    });
+
+    // 2. 本地 Mock HTTP 代理（同时支持普通 HTTP 转发与 CONNECT 隧道，并校验 Proxy-Authorization）
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let observed_http_targets = Arc::new(Mutex::new(Vec::<String>::new()));
+    let observed_connect_targets = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let http_targets_srv = Arc::clone(&observed_http_targets);
+    let connect_targets_srv = Arc::clone(&observed_connect_targets);
+    let expected_auth_srv = expected_auth.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut client_stream, _)) = proxy_listener.accept().await {
+            let http_targets = Arc::clone(&http_targets_srv);
+            let connect_targets = Arc::clone(&connect_targets_srv);
+            let expected_auth = expected_auth_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(2048);
+                let mut tmp = [0u8; 2048];
+                let hdr_end = loop {
+                    let Ok(n) = client_stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let hdr_text = String::from_utf8_lossy(&buf[..hdr_end]).to_string();
+                let mut lines = hdr_text.split("\r\n");
+                let req_line = lines.next().unwrap_or("");
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let target = parts.next().unwrap_or("");
+
+                let mut proxy_auth = None;
+                let mut forwarded_headers = Vec::new();
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("proxy-authorization") {
+                            proxy_auth = Some(v.trim().to_owned());
+                        } else if !k.trim().eq_ignore_ascii_case("proxy-connection") {
+                            forwarded_headers.push(line.to_owned());
+                        }
+                    }
+                }
+
+                if proxy_auth.as_deref() != Some(expected_auth.as_str()) {
+                    let _ = client_stream
+                        .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+
+                if method.eq_ignore_ascii_case("CONNECT") {
+                    connect_targets.lock().await.push(target.to_owned());
+                    let Ok(mut upstream) = TcpStream::connect(target).await else {
+                        let _ = client_stream
+                            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                        return;
+                    };
+                    let _ = client_stream
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await;
+                    let leftover = &buf[hdr_end + 4..];
+                    if !leftover.is_empty() {
+                        let _ = upstream.write_all(leftover).await;
+                    }
+                    let _ = tokio::io::copy_bidirectional(&mut client_stream, &mut upstream).await;
+                } else {
+                    http_targets.lock().await.push(target.to_owned());
+                    let Ok(parsed_url) = url::Url::parse(target) else {
+                        return;
+                    };
+                    let host = parsed_url.host_str().unwrap_or("127.0.0.1");
+                    let port = parsed_url.port_or_known_default().unwrap_or(80);
+                    let path_and_query = match parsed_url.query() {
+                        Some(q) => format!("{}?{q}", parsed_url.path()),
+                        None => parsed_url.path().to_owned(),
+                    };
+                    let Ok(mut upstream) = TcpStream::connect((host, port)).await else {
+                        return;
+                    };
+                    let mut req_out = format!("{method} {path_and_query} HTTP/1.1\r\n");
+                    for h in forwarded_headers {
+                        req_out.push_str(&h);
+                        req_out.push_str("\r\n");
+                    }
+                    req_out.push_str("\r\n");
+                    let _ = upstream.write_all(req_out.as_bytes()).await;
+                    let leftover = &buf[hdr_end + 4..];
+                    if !leftover.is_empty() {
+                        let _ = upstream.write_all(leftover).await;
+                    }
+                    let _ = tokio::io::copy_bidirectional(&mut client_stream, &mut upstream).await;
+                }
+            });
+        }
+    });
+
+    let mut cfg = fast_feishu_config();
+    cfg.proxy_url = Some(format!("http://user%40corp:p%40ss%3A1@{proxy_addr}"));
+    let client = FeishuWebClient::new(
+        "work".to_owned(),
+        sample_credentials(Region::Feishu, "s-proxy"),
+        cfg,
+        Arc::new(DynamicRegistry::load_embedded().unwrap()),
+    )
+    .unwrap()
+    .with_endpoints_override(EndpointOverrides::local_mock(&http_base, &ws_url));
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let (sh_tx, sh_rx) = watch::channel(false);
+    let run_handle = tokio::spawn(async move { client.connect_and_run(tx, sh_rx).await });
+
+    let mut saw_running = false;
+    let mut got_text = None;
+    let deadline = tokio::time::sleep(Duration::from_secs(5));
+    tokio::pin!(deadline);
+
+    while got_text.is_none() {
+        tokio::select! {
+            _ = &mut deadline => panic!("经 HTTP CONNECT 代理等待消息超时"),
+            evt = rx.recv() => match evt.expect("事件通道意外关闭") {
+                InboundFeishuEvent::StatusChanged { status: AccountStatus::Running, .. } => {
+                    saw_running = true;
+                }
+                InboundFeishuEvent::Messages { messages, .. } => {
+                    got_text = messages.into_iter().next().map(|m| (m.msg_id, m.content.text));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    sh_tx.send(true).unwrap();
+    run_handle.await.unwrap().unwrap();
+
+    assert!(saw_running);
+    assert_eq!(
+        got_text,
+        Some((
+            "msg-via-http-proxy".to_owned(),
+            "delivered over http connect proxy".to_owned()
+        ))
+    );
+    assert!(
+        observed_http_targets
+            .lock()
+            .await
+            .iter()
+            .any(|t| t.contains("/suite/passport/frontier_ticket/")),
+        "frontier_ticket HTTP 请求必须经过同一 HTTP 代理"
+    );
+    assert_eq!(
+        observed_connect_targets.lock().await.as_slice(),
+        &[ws_addr.to_string()],
+        "Frontier WebSocket 必须经 HTTP CONNECT 隧道连接目标地址"
+    );
+}
+
+#[tokio::test]
+async fn frontier_ws_http_connect_handles_fragmented_headers_pipelined_bytes_and_rejections() {
+    // 1. 验证响应头跨分片拆分且紧随隧道数据时不丢字节、不误吞后续字节
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut srv, _) = listener.accept().await.unwrap();
+        srv.write_all(b"HTTP/1.1 200 Connection Established\r\nX-Proxy: test\r\n\r")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        srv.write_all(b"\nTUNNEL_BYTES_INTACT").await.unwrap();
+    });
+
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let raw_hdr = read_http_connect_response(&mut client).await.unwrap();
+    assert_eq!(
+        raw_hdr,
+        b"HTTP/1.1 200 Connection Established\r\nX-Proxy: test\r\n\r\n"
+    );
+    let mut tail = [0u8; 19];
+    client.read_exact(&mut tail).await.unwrap();
+    assert_eq!(&tail, b"TUNNEL_BYTES_INTACT");
+
+    // 2. 验证 407 代理认证失败（非重试）与 502 上游拒绝（可重试）
+    for (status_line, expect_retryable) in [
+        ("HTTP/1.1 407 Proxy Authentication Required", false),
+        ("HTTP/1.1 502 Bad Gateway", true),
+    ] {
+        let reject_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reject_addr = reject_listener.local_addr().unwrap();
+        let line_owned = status_line.to_owned();
+        tokio::spawn(async move {
+            let (mut srv, _) = reject_listener.accept().await.unwrap();
+            let mut tmp = [0u8; 1024];
+            let _ = srv.read(&mut tmp).await;
+            let resp = format!("{line_owned}\r\nContent-Length: 0\r\n\r\n");
+            let _ = srv.write_all(resp.as_bytes()).await;
+        });
+
+        let proxy_cfg = parse_ws_proxy_config(Some(&format!("http://{reject_addr}")))
+            .unwrap()
+            .unwrap();
+        let ws_url = url::Url::parse("ws://127.0.0.1:9999/ws/v2").unwrap();
+        let ws_req = ws_url.as_str().into_client_request().unwrap();
+        let err = connect_ws_with_proxy(ws_req, &ws_url, Some(&proxy_cfg))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UpstreamError);
+        assert_eq!(err.is_retryable(), expect_retryable);
+        assert!(err.to_string().contains(status_line));
+    }
+}
+
+#[tokio::test]
+async fn frontier_ws_connects_via_socks5_and_socks5h_proxy() {
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+
+    // 接受三次 WS 连接：1) connect_ws_with_proxy socks5:// 2) socks5h:// 3) FeishuWebClient 全链路 socks5://
+    let http_base = spawn_mock_http(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/suite/passport/frontier_ticket/") => {
+            MockHttpResponse::json(200, &serde_json::json!({"ticket": "tkt-via-socks5"}))
+        }
+        (m, p) => MockHttpResponse::text(404, "text/plain", &format!("{m} {p}")),
+    })
+    .await;
+
+    tokio::spawn(async move {
+        for idx in 0..2 {
+            let (stream, _) = ws_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(WsMessage::Text(format!("socks-ok-{idx}").into()))
+                .await
+                .unwrap();
+            let _ = ws.next().await;
+        }
+        let (stream, _) = ws_listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut messages = HashMap::new();
+        messages.insert(
+            "msg-via-socks5".to_owned(),
+            im::Message {
+                id: "msg-via-socks5".to_owned(),
+                message_type: im::MessageType::Text as i32,
+                from_id: "u_bob".to_owned(),
+                create_time_ms: 1_700_000_210_000,
+                content: im::TextContent {
+                    text: "delivered over socks5 proxy".to_owned(),
+                    rich_text: None,
+                }
+                .encode_to_vec(),
+                channel_id: "chat-socks".to_owned(),
+                position: 1,
+                ..Default::default()
+            },
+        );
+        let pkt = frontier::Packet {
+            sid: "sid-socks-1".to_owned(),
+            payload_type: frontier::PayloadType::Pb2 as i32,
+            cmd: 6,
+            payload: im::PushMessagesRequest {
+                messages,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            ..Default::default()
+        };
+        let frame = wrap_packet_frame_with_options(&pkt, 1, 0, 1, 1, false).unwrap();
+        ws.send(WsMessage::Binary(Bytes::from(frame.encode_to_vec())))
+            .await
+            .unwrap();
+        let _ = ws.next().await;
+    });
+
+    let observed_targets = Arc::new(Mutex::new(Vec::<(u8, String, u16)>::new()));
+    let targets_srv = Arc::clone(&observed_targets);
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = socks_listener.accept().await {
+            let targets = Arc::clone(&targets_srv);
+            tokio::spawn(async move {
+                // 1. Greeting
+                let mut hdr = [0u8; 2];
+                if s.read_exact(&mut hdr).await.is_err() || hdr[0] != 0x05 {
+                    return;
+                }
+                let mut methods = vec![0u8; usize::from(hdr[1])];
+                if s.read_exact(&mut methods).await.is_err() {
+                    return;
+                }
+                if !methods.contains(&0x02) {
+                    let _ = s.write_all(&[0x05, 0xFF]).await;
+                    return;
+                }
+                let _ = s.write_all(&[0x05, 0x02]).await;
+
+                // 2. RFC 1929 Username/Password Auth
+                let mut auth_hdr = [0u8; 2];
+                if s.read_exact(&mut auth_hdr).await.is_err() || auth_hdr[0] != 0x01 {
+                    return;
+                }
+                let mut u_buf = vec![0u8; usize::from(auth_hdr[1])];
+                if s.read_exact(&mut u_buf).await.is_err() {
+                    return;
+                }
+                let mut p_len = [0u8; 1];
+                if s.read_exact(&mut p_len).await.is_err() {
+                    return;
+                }
+                let mut p_buf = vec![0u8; usize::from(p_len[0])];
+                if s.read_exact(&mut p_buf).await.is_err() {
+                    return;
+                }
+                if u_buf != b"alice" || p_buf != b"s3cr3t!" {
+                    let _ = s.write_all(&[0x01, 0x01]).await;
+                    return;
+                }
+                let _ = s.write_all(&[0x01, 0x00]).await;
+
+                // 3. CONNECT request
+                let mut req_hdr = [0u8; 4];
+                if s.read_exact(&mut req_hdr).await.is_err() || req_hdr[1] != 0x01 {
+                    return;
+                }
+                let atyp = req_hdr[3];
+                let dst_host = match atyp {
+                    0x01 => {
+                        let mut ip = [0u8; 4];
+                        if s.read_exact(&mut ip).await.is_err() {
+                            return;
+                        }
+                        std::net::Ipv4Addr::from(ip).to_string()
+                    }
+                    0x03 => {
+                        let mut len = [0u8; 1];
+                        if s.read_exact(&mut len).await.is_err() {
+                            return;
+                        }
+                        let mut domain = vec![0u8; usize::from(len[0])];
+                        if s.read_exact(&mut domain).await.is_err() {
+                            return;
+                        }
+                        String::from_utf8_lossy(&domain).into_owned()
+                    }
+                    _ => return,
+                };
+                let mut port_buf = [0u8; 2];
+                if s.read_exact(&mut port_buf).await.is_err() {
+                    return;
+                }
+                let dst_port = u16::from_be_bytes(port_buf);
+                targets.lock().await.push((atyp, dst_host.clone(), dst_port));
+
+                // 若为 socks5h 的虚拟域名 frontier.proxy.internal，代理解析并转发到本地 mock WS
+                let dial_addr = if dst_host == "frontier.proxy.internal" {
+                    format!("127.0.0.1:{dst_port}")
+                } else {
+                    format!("{dst_host}:{dst_port}")
+                };
+                let Ok(mut upstream) = TcpStream::connect(dial_addr).await else {
+                    let _ = s
+                        .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    return;
+                };
+                let _ = s
+                    .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                    .await;
+                let _ = tokio::io::copy_bidirectional(&mut s, &mut upstream).await;
+            });
+        }
+    });
+
+    // 1. socks5:// 连接 IPv4 WS 端点（ATYP=0x01）
+    let socks5_cfg = parse_ws_proxy_config(Some(&format!("socks5://alice:s3cr3t%21@{socks_addr}")))
+        .unwrap()
+        .unwrap();
+    let ws_ipv4_url = url::Url::parse(&format!("ws://{ws_addr}/ws/v2")).unwrap();
+    let (mut ws1, _) = connect_ws_with_proxy(
+        ws_ipv4_url.as_str().into_client_request().unwrap(),
+        &ws_ipv4_url,
+        Some(&socks5_cfg),
+    )
+    .await
+    .unwrap();
+    let msg1 = ws1.next().await.unwrap().unwrap();
+    assert_eq!(msg1.into_text().unwrap().as_str(), "socks-ok-0");
+    let _ = ws1.close(None).await;
+
+    // 2. socks5h:// 连接本地不可解析域名（验证远端 DNS ATYP=0x03）
+    let socks5h_cfg =
+        parse_ws_proxy_config(Some(&format!("socks5h://alice:s3cr3t%21@{socks_addr}")))
+            .unwrap()
+            .unwrap();
+    let ws_domain_url =
+        url::Url::parse(&format!("ws://frontier.proxy.internal:{}/ws/v2", ws_addr.port())).unwrap();
+    let (mut ws2, _) = connect_ws_with_proxy(
+        ws_domain_url.as_str().into_client_request().unwrap(),
+        &ws_domain_url,
+        Some(&socks5h_cfg),
+    )
+    .await
+    .unwrap();
+    let msg2 = ws2.next().await.unwrap().unwrap();
+    assert_eq!(msg2.into_text().unwrap().as_str(), "socks-ok-1");
+    let _ = ws2.close(None).await;
+
+    // 3. FeishuWebClient::connect_and_run 全链路走同一 socks5:// 代理（HTTP ticket + Frontier WS）
+    let mut socks_client_cfg = fast_feishu_config();
+    socks_client_cfg.proxy_url = Some(format!("socks5://alice:s3cr3t%21@{socks_addr}"));
+    let client = FeishuWebClient::new(
+        "work".to_owned(),
+        sample_credentials(Region::Feishu, "s-socks5"),
+        socks_client_cfg,
+        Arc::new(DynamicRegistry::load_embedded().unwrap()),
+    )
+    .unwrap()
+    .with_endpoints_override(EndpointOverrides::local_mock(
+        &http_base,
+        ws_ipv4_url.as_str(),
+    ));
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let (sh_tx, sh_rx) = watch::channel(false);
+    let run_handle = tokio::spawn(async move { client.connect_and_run(tx, sh_rx).await });
+
+    let mut got_socks_msg = None;
+    let deadline = tokio::time::sleep(Duration::from_secs(5));
+    tokio::pin!(deadline);
+    while got_socks_msg.is_none() {
+        tokio::select! {
+            _ = &mut deadline => panic!("经 SOCKS5 代理等待消息超时"),
+            evt = rx.recv() => {
+                if let InboundFeishuEvent::Messages { messages, .. } = evt.expect("事件通道意外关闭") {
+                    got_socks_msg = messages.into_iter().next().map(|m| (m.msg_id, m.content.text));
+                }
+            }
+        }
+    }
+    sh_tx.send(true).unwrap();
+    run_handle.await.unwrap().unwrap();
+    assert_eq!(
+        got_socks_msg,
+        Some((
+            "msg-via-socks5".to_owned(),
+            "delivered over socks5 proxy".to_owned()
+        ))
+    );
+
+    // 4. 验证 SOCKS5 密码错误时返回非重试认证失败错误
+    let bad_cfg = parse_ws_proxy_config(Some(&format!("socks5://alice:wrong@{socks_addr}")))
+        .unwrap()
+        .unwrap();
+    let err = connect_ws_with_proxy(
+        ws_ipv4_url.as_str().into_client_request().unwrap(),
+        &ws_ipv4_url,
+        Some(&bad_cfg),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UpstreamError);
+    assert!(!err.is_retryable());
+    assert!(err.to_string().contains("认证失败"));
+
+    let http_port = url::Url::parse(&http_base).unwrap().port().unwrap();
+    let recorded = observed_targets.lock().await.clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (0x01, "127.0.0.1".to_owned(), ws_addr.port()),
+            (0x03, "frontier.proxy.internal".to_owned(), ws_addr.port()),
+            (0x01, "127.0.0.1".to_owned(), http_port),
+            (0x01, "127.0.0.1".to_owned(), ws_addr.port()),
+        ]
     );
 }
 

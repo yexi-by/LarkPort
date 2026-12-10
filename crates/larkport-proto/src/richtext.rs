@@ -435,7 +435,7 @@ impl DecodeCtx<'_> {
                     }
                     let mut img_keys: Vec<(&String, &im::ImageSetV2)> =
                         prop.images.iter().collect();
-                    img_keys.sort_by(|(a, _), (b, _)| a.cmp(b));
+                    img_keys.sort_by_key(|(a, _)| *a);
                     for (_, img_v2) in img_keys {
                         let key = img_v2.image_key.trim();
                         if !key.is_empty() {

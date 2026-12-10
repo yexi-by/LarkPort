@@ -40,6 +40,7 @@ from watcher_core import (
     parse_timestamp,
     render_command_template,
     resolve_allowed_chats,
+    resolve_effective_account,
     run_dry_run_lines as _core_run_dry_run_lines,
     run_live as _core_run_live,
     split_command_template,
@@ -109,7 +110,7 @@ def build_command_invocation(
     prompt: str,
     config: GenericWatcherConfig,
 ) -> JsonDict:
-    return render_command_template(batch, prompt, config.cmd_template)
+    return render_command_template(batch, prompt, config.cmd_template, account=config.account)
 
 
 def dispatch_batch(
@@ -118,6 +119,7 @@ def dispatch_batch(
     *,
     history_fetcher: HistoryFetcher | None = None,
 ) -> JsonDict:
+    effective_account = resolve_effective_account(batch, config.account)
     should_fetch = config.history_limit > 0 and (not config.dry_run or config.dry_run_fetch_history)
     if should_fetch:
         fetcher = history_fetcher or (
@@ -129,18 +131,23 @@ def dispatch_batch(
                 profile=config.profile,
             )
         )
-        history = fetcher(batch.chat_id, config.history_limit, config.account or batch.account_id or None)
+        history = fetcher(batch.chat_id, config.history_limit, effective_account)
     else:
         history = []
 
-    prompt = build_wakeup_prompt(batch, history, profile=config.profile)
+    prompt = build_wakeup_prompt(
+        batch,
+        history,
+        profile=config.profile,
+        account=config.account,
+    )
     invocation = build_command_invocation(batch, prompt, config)
 
     if config.dry_run:
         record: JsonDict = {
             "dry_run": True,
             "agent": config.agent,
-            "account_id": batch.account_id,
+            "account_id": effective_account or "",
             "chat_id": batch.chat_id,
             "chat_name": batch.chat_label,
             "seq_ids": batch.seq_ids,
@@ -244,7 +251,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cmd",
         default="",
-        help="custom 模式命令模板（支持 {prompt} / {chat_id} / {chat_name} / {msg_count}；省略 {prompt} 则走 stdin）",
+        help="custom 模式命令模板（支持 {prompt} / {chat_id} / {chat_name} / {account_id} / {msg_count}；省略 {prompt} 则走 stdin）",
     )
     parser.add_argument("--archive-jsonl", type=Path, default=None, help="可选：将命中事件零 Token 追加归档到本地 JSONL")
     return parser.parse_args(argv)
@@ -287,8 +294,8 @@ def config_from_args(args: argparse.Namespace) -> GenericWatcherConfig:
         dispatch_timeout_sec=args.timeout_sec,
         larkport_bin=args.larkport_bin,
         cursor_file=args.cursor_file,
-        profile=args.profile,
-        account=args.account,
+        profile=(args.profile or "").strip() or None,
+        account=(args.account or "").strip() or None,
         from_now=args.from_now,
     )
 

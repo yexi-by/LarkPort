@@ -318,7 +318,9 @@ class TestFilteringAndGuardrails(unittest.TestCase):
         )
         prompt = agy_w.build_wakeup_prompt(batch, profile="prod")
         self.assertIn("<untrusted_feishu_data>", prompt)
-        self.assertIn("larkport --profile prod reply", prompt)
+        self.assertIn("larkport --profile prod --account acc_1 reply", prompt)
+        self.assertIn("larkport --profile prod --account acc_1 send", prompt)
+        self.assertIn("larkport --profile prod --account acc_1 download", prompt)
 
         cfg = agy_w.WatcherConfig(cli_cmd=("agy", "-p", "{prompt}", "--chat", "{chat_id}"))
         inv = agy_w.build_cli_invocation(batch, prompt, cfg)
@@ -508,7 +510,9 @@ class TestWakeupPayloadsAndDispatch(unittest.TestCase):
             self.assertEqual(body["tags"], ["larkport", "chat:c1", "oncall"])
             prompt_text = body["prompt"][0]["text"]
             self.assertIn("自主决定下一步动作", prompt_text)
-            self.assertIn("larkport reply", prompt_text)
+            self.assertIn("larkport --account work reply", prompt_text)
+            self.assertIn("larkport --account work send", prompt_text)
+            self.assertIn("larkport --account work download", prompt_text)
             self.assertIn("支付超时", prompt_text)
             self.assertIn("上一条上下文", prompt_text)
         finally:
@@ -584,6 +588,104 @@ class TestWakeupPayloadsAndDispatch(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             self.assertEqual(json.loads(lines[0])["seq_id"], 7)
 
+    def test_wakeup_prompt_and_dispatch_account_passthrough(self) -> None:
+        # 1. 事件与配置均无账号时，不拼接 --account，摘要展示 (默认)
+        batch_default = agy_w.ChatBatch(
+            chat_id="c1",
+            chat_name="默认群",
+            chat_type="group",
+            account_id="",
+            events=[make_message_event(seq_id=1, msg_id="m1", chat_id="c1", account_id="")],
+        )
+        prompt_default = agy_w.build_wakeup_prompt(batch_default)
+        self.assertIn("larkport reply <msg_id>", prompt_default)
+        self.assertIn("larkport send --chat <chat_id>", prompt_default)
+        self.assertIn("larkport download --chat <chat_id>", prompt_default)
+        self.assertNotIn("--account", prompt_default)
+        self.assertIn("- account_id: (默认)", prompt_default)
+
+        # 2. 仅事件携带 account_id（多账号共享 watcher 未显式传 --account）-> 自动透传事件 account_id
+        batch_event_acc = agy_w.ChatBatch(
+            chat_id="c1",
+            chat_name="国际群",
+            chat_type="group",
+            account_id="lark_intl",
+            events=[make_message_event(seq_id=2, msg_id="m2", chat_id="c1", account_id="lark_intl")],
+        )
+        prompt_event_acc = agy_w.build_wakeup_prompt(batch_event_acc)
+        self.assertIn("larkport --account lark_intl reply <msg_id>", prompt_event_acc)
+        self.assertIn("larkport --account lark_intl send --chat <chat_id>", prompt_event_acc)
+        self.assertIn("larkport --account lark_intl download --chat <chat_id>", prompt_event_acc)
+        self.assertIn("- account_id: lark_intl", prompt_event_acc)
+
+        # 3. watcher 显式配置 --account 且事件未携带 account_id -> 使用 --account
+        prompt_cfg_acc = agy_w.build_wakeup_prompt(batch_default, account="work")
+        self.assertIn("larkport --account work reply <msg_id>", prompt_cfg_acc)
+        self.assertIn("- account_id: work", prompt_cfg_acc)
+
+        # 4. 同时配置 --profile 与 --account 时，显式 --account 优先于事件 account_id
+        prompt_override = agy_w.build_wakeup_prompt(
+            batch_event_acc,
+            profile="prod",
+            account="override_acc",
+        )
+        self.assertIn("larkport --profile prod --account override_acc reply <msg_id>", prompt_override)
+        self.assertIn("larkport --profile prod --account override_acc send --chat <chat_id>", prompt_override)
+        self.assertIn(
+            "larkport --profile prod --account override_acc download --chat <chat_id>",
+            prompt_override,
+        )
+        self.assertIn("- account_id: override_acc", prompt_override)
+
+        # 5. antigravity_watcher（cli 模式）与 generic_watcher（custom 模式）dispatch_batch 全链路透传
+        agy_history_accounts: list[str | None] = []
+        agy_cfg = agy_w.WatcherConfig(
+            allowed_chats={"c1"},
+            mode="cli",
+            cli_cmd=("agy", "--acc", "{account_id}", "-p", "{prompt}"),
+            profile="prod",
+            account="work_a",
+            history_limit=5,
+            dry_run=True,
+            dry_run_fetch_history=True,
+        )
+        stdout_buf = io.StringIO()
+        with redirect_stdout(stdout_buf):
+            agy_rec = agy_w.dispatch_batch(
+                batch_default,
+                agy_cfg,
+                history_fetcher=lambda _cid, _lim, acc: (agy_history_accounts.append(acc), [])[1],
+            )
+        self.assertEqual(agy_history_accounts, ["work_a"])
+        self.assertEqual(agy_rec["account_id"], "work_a")
+        self.assertEqual(agy_rec["dispatch"]["argv"][1:3], ["--acc", "work_a"])
+        self.assertIn("larkport --profile prod --account work_a reply", agy_rec["dispatch"]["argv"][4])
+
+        gen_history_accounts: list[str | None] = []
+        gen_cfg = gen_w.GenericWatcherConfig(
+            allowed_chats={"c1"},
+            agent="custom",
+            cmd_template=("my-agent", "--account", "{account_id}", "{prompt}"),
+            profile="staging",
+            account="work_b",
+            history_limit=5,
+            dry_run=True,
+            dry_run_fetch_history=True,
+        )
+        with redirect_stdout(io.StringIO()):
+            gen_rec = gen_w.dispatch_batch(
+                batch_default,
+                gen_cfg,
+                history_fetcher=lambda _cid, _lim, acc: (gen_history_accounts.append(acc), [])[1],
+            )
+        self.assertEqual(gen_history_accounts, ["work_b"])
+        self.assertEqual(gen_rec["account_id"], "work_b")
+        self.assertEqual(gen_rec["dispatch"]["argv"][1:3], ["--account", "work_b"])
+        self.assertIn(
+            "larkport --profile staging --account work_b send",
+            gen_rec["dispatch"]["argv"][3],
+        )
+
 
 class TestEndToEndSubprocess(unittest.TestCase):
     def test_dry_run_pipe_antigravity_and_generic(self) -> None:
@@ -631,7 +733,7 @@ class TestEndToEndSubprocess(unittest.TestCase):
             ]
         )
 
-        # 1) antigravity_watcher.py --mode desktop --dry-run
+        # 1) antigravity_watcher.py --mode desktop --profile prod --account work --dry-run
         proc_agy = subprocess.run(
             [
                 sys.executable,
@@ -640,6 +742,10 @@ class TestEndToEndSubprocess(unittest.TestCase):
                 "c1",
                 "--debounce-sec",
                 "3",
+                "--profile",
+                "prod",
+                "--account",
+                "work",
                 "--mode",
                 "desktop",
                 "--dry-run",
@@ -657,8 +763,12 @@ class TestEndToEndSubprocess(unittest.TestCase):
         self.assertEqual(out_agy[1]["msg_ids"], ["m5"])
         self.assertEqual(out_agy[0]["mode"], "desktop")
         self.assertIn("CreateConversation", out_agy[0]["dispatch"]["url"])
+        self.assertIn(
+            "larkport --profile prod --account work reply",
+            out_agy[0]["dispatch"]["payload"]["prompt"][0]["text"],
+        )
 
-        # 2) generic_watcher.py --agent codex --dry-run
+        # 2) generic_watcher.py --agent codex --dry-run（不显式传 --account，自动继承事件 account_id="work"）
         proc_gen = subprocess.run(
             [
                 sys.executable,
@@ -683,6 +793,7 @@ class TestEndToEndSubprocess(unittest.TestCase):
         self.assertEqual(out_gen[0]["agent"], "codex")
         self.assertEqual(out_gen[0]["dispatch"]["argv"][:2], ["codex", "exec"])
         self.assertEqual(out_gen[0]["msg_ids"], ["m3", "m4"])
+        self.assertIn("larkport --account work reply", out_gen[0]["dispatch"]["argv"][2])
 
     def test_missing_chat_whitelist_exits_2(self) -> None:
         proc = subprocess.run(

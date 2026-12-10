@@ -13,6 +13,7 @@ pub mod media;
 pub mod rate_limit;
 pub mod ticket;
 pub mod ws;
+mod ws_proxy;
 
 pub use auth::FeishuQrLoginDriver;
 pub use client::{FeishuGatewayFactory, FeishuWebClient};
