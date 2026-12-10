@@ -1,5 +1,5 @@
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -125,8 +125,171 @@ pub(crate) fn parse_ws_proxy_config(proxy_url: Option<&str>) -> Result<Option<Ws
     }))
 }
 
-/// 建立 Frontier WebSocket 连接；当 `proxy` 为 `Some` 时先经代理建立 TCP 隧道，再复用
-/// `tokio_tungstenite::client_async_tls` 完成 `ws://` / `wss://` 握手。
+/// 未显式配置 `feishu.proxy_url` 时，按标准环境变量优先级回退解析 WebSocket 代理
+/// （`wss://`：`HTTPS_PROXY`/`ALL_PROXY`；`ws://`：`HTTP_PROXY`/`ALL_PROXY`，同时遵守 `NO_PROXY`），
+/// 保持与 `reqwest` 环境变量代理语义一致。
+pub(crate) fn resolve_env_ws_proxy(ws_url: &Url) -> Result<Option<WsProxyConfig>> {
+    resolve_env_ws_proxy_with(ws_url, |key| std::env::var(key).ok())
+}
+
+pub(crate) fn resolve_env_ws_proxy_with<F>(ws_url: &Url, env_get: F) -> Result<Option<WsProxyConfig>>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let no_proxy = env_get("NO_PROXY")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env_get("no_proxy").filter(|s| !s.trim().is_empty()));
+    if let Some(np) = no_proxy.as_deref()
+        && is_url_in_no_proxy(ws_url, np)
+    {
+        return Ok(None);
+    }
+
+    let keys: &[&str] = match ws_url.scheme() {
+        "wss" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "ws" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => return Ok(None),
+    };
+    let raw_proxy = keys
+        .iter()
+        .find_map(|k| env_get(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()));
+    let Some(raw) = raw_proxy else {
+        return Ok(None);
+    };
+
+    let normalized = if raw.contains("://") {
+        raw
+    } else {
+        format!("http://{raw}")
+    };
+    parse_ws_proxy_config(Some(&normalized))
+}
+
+fn is_url_in_no_proxy(url: &Url, no_proxy: &str) -> bool {
+    let Some(target_host) = url.host() else {
+        return false;
+    };
+    let target_port = url.port().or_else(|| match url.scheme() {
+        "wss" => Some(443),
+        "ws" => Some(80),
+        _ => None,
+    });
+    let target_ip: Option<IpAddr> = match &target_host {
+        Host::Ipv4(v4) => Some(IpAddr::V4(*v4)),
+        Host::Ipv6(v6) => Some(IpAddr::V6(*v6)),
+        Host::Domain(_) => None,
+    };
+    let target_host_lower = match &target_host {
+        Host::Domain(d) => d.trim_end_matches('.').to_ascii_lowercase(),
+        Host::Ipv4(v4) => v4.to_string(),
+        Host::Ipv6(v6) => v6.to_string(),
+    };
+
+    for raw_entry in no_proxy.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        if entry.contains('/') {
+            if let Some(ip) = target_ip
+                && ip_matches_cidr(ip, entry)
+            {
+                return true;
+            }
+            continue;
+        }
+
+        let (entry_host_raw, entry_port) = split_no_proxy_host_port(entry);
+        if let Some(req_port) = entry_port
+            && target_port != Some(req_port)
+        {
+            continue;
+        }
+
+        let entry_host = entry_host_raw.trim_end_matches('.').to_ascii_lowercase();
+        if entry_host.is_empty() {
+            continue;
+        }
+
+        if let Some(ip) = target_ip {
+            if entry_host.parse::<IpAddr>().ok() == Some(ip) {
+                return true;
+            }
+            continue;
+        }
+
+        let clean_domain = entry_host.trim_start_matches('.');
+        if clean_domain.is_empty() {
+            continue;
+        }
+        if target_host_lower == clean_domain
+            || target_host_lower.ends_with(&format!(".{clean_domain}"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_no_proxy_host_port(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok());
+        return (host, port);
+    }
+    if entry.parse::<IpAddr>().is_ok() {
+        return (entry, None);
+    }
+    if let Some((host, port_str)) = entry.rsplit_once(':')
+        && !host.contains(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        return (host, Some(port));
+    }
+    (entry, None)
+}
+
+fn ip_matches_cidr(ip: IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
+        return false;
+    };
+    let net_clean = net_str
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let Ok(net_ip) = net_clean.parse::<IpAddr>() else {
+        return false;
+    };
+    match (ip, net_ip) {
+        (IpAddr::V4(addr), IpAddr::V4(net)) if prefix <= 32 => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix);
+            (u32::from(addr) & mask) == (u32::from(net) & mask)
+        }
+        (IpAddr::V6(addr), IpAddr::V6(net)) if prefix <= 128 => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix);
+            (u128::from(addr) & mask) == (u128::from(net) & mask)
+        }
+        _ => false,
+    }
+}
+
+/// 建立 Frontier WebSocket 连接；当显式配置 `proxy` 或命中环境变量代理时先经代理建立 TCP 隧道，
+/// 再复用 `tokio_tungstenite::client_async_tls` 完成 `ws://` / `wss://` 握手。
 pub(crate) async fn connect_ws_with_proxy(
     ws_req: Request,
     ws_url: &Url,
@@ -151,13 +314,23 @@ async fn connect_ws_with_proxy_inner(
     ws_url: &Url,
     proxy: Option<&WsProxyConfig>,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response)> {
-    let Some(proxy_cfg) = proxy else {
-        return tokio_tungstenite::connect_async(ws_req)
-            .await
-            .map_err(|err| LarkPortError::Upstream {
-                message: format!("Frontier WebSocket 连接失败：{err}"),
-                retryable: true,
-            });
+    let env_proxy;
+    let proxy_cfg = match proxy {
+        Some(cfg) => cfg,
+        None => {
+            env_proxy = resolve_env_ws_proxy(ws_url)?;
+            match env_proxy.as_ref() {
+                Some(cfg) => cfg,
+                None => {
+                    return tokio_tungstenite::connect_async(ws_req)
+                        .await
+                        .map_err(|err| LarkPortError::Upstream {
+                            message: format!("Frontier WebSocket 连接失败：{err}"),
+                            retryable: true,
+                        });
+                }
+            }
+        }
     };
 
     let target_host = ws_url
@@ -180,6 +353,11 @@ async fn connect_ws_with_proxy_inner(
                 ws_url.scheme()
             ))
         })?;
+    if target_port == 0 {
+        return Err(LarkPortError::InvalidArgument(
+            "Frontier WebSocket URL 端口不能为 0".to_owned(),
+        ));
+    }
 
     let stream = match proxy_cfg.kind {
         WsProxyKind::HttpConnect => {
@@ -357,11 +535,79 @@ fn parse_http_connect_status(raw: &[u8]) -> std::result::Result<(u16, String), S
     Ok((status, status_line.to_owned()))
 }
 
+enum Socks5Target<'a> {
+    Ipv4(Ipv4Addr),
+    Ipv6(Ipv6Addr),
+    Domain(&'a str),
+}
+
 async fn open_socks5_tunnel(
     proxy: &WsProxyConfig,
     target_host: &Host<String>,
     target_port: u16,
     remote_dns: bool,
+) -> Result<TcpStream> {
+    match target_host {
+        Host::Ipv4(ip) => {
+            open_socks5_tunnel_to_target(proxy, Socks5Target::Ipv4(*ip), target_port).await
+        }
+        Host::Ipv6(ip) => {
+            open_socks5_tunnel_to_target(proxy, Socks5Target::Ipv6(*ip), target_port).await
+        }
+        Host::Domain(domain) if remote_dns => {
+            open_socks5_tunnel_to_target(proxy, Socks5Target::Domain(domain), target_port).await
+        }
+        Host::Domain(domain) => {
+            let resolved = tokio::net::lookup_host((domain.as_str(), target_port))
+                .await
+                .map_err(|err| LarkPortError::Upstream {
+                    message: format!(
+                        "SOCKS5 本地解析目标主机 '{domain}' 失败（如需由代理解析域名请改用 socks5h://）：{err}"
+                    ),
+                    retryable: true,
+                })?;
+
+            // 去重并保留多栈解析候选地址（避免双栈环境下首个地址不可达时直接失败）。
+            let mut candidates: Vec<IpAddr> = Vec::new();
+            for addr in resolved {
+                if !candidates.contains(&addr.ip()) {
+                    candidates.push(addr.ip());
+                    if candidates.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                return Err(LarkPortError::Upstream {
+                    message: format!("SOCKS5 本地解析目标主机 '{domain}' 未返回地址"),
+                    retryable: true,
+                });
+            }
+
+            let mut last_err = None;
+            for ip in candidates {
+                let target = match ip {
+                    IpAddr::V4(v4) => Socks5Target::Ipv4(v4),
+                    IpAddr::V6(v6) => Socks5Target::Ipv6(v6),
+                };
+                match open_socks5_tunnel_to_target(proxy, target, target_port).await {
+                    Ok(stream) => return Ok(stream),
+                    Err(err) if !err.is_retryable() => return Err(err),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            Err(last_err.unwrap_or_else(|| LarkPortError::Upstream {
+                message: format!("SOCKS5 本地解析目标主机 '{domain}' 后建立隧道失败"),
+                retryable: true,
+            }))
+        }
+    }
+}
+
+async fn open_socks5_tunnel_to_target(
+    proxy: &WsProxyConfig,
+    target: Socks5Target<'_>,
+    target_port: u16,
 ) -> Result<TcpStream> {
     let endpoint = proxy.endpoint_display();
     let mut stream =
@@ -445,7 +691,16 @@ async fn open_socks5_tunnel(
                     message: format!("读取 SOCKS5 代理 {endpoint} 认证结果失败：{err}"),
                     retryable: true,
                 })?;
-            if auth_reply[0] != 0x01 || auth_reply[1] != 0x00 {
+            if auth_reply[0] != 0x01 {
+                return Err(LarkPortError::Upstream {
+                    message: format!(
+                        "SOCKS5 代理 {endpoint} 认证响应版本非法 0x{:02x}",
+                        auth_reply[0]
+                    ),
+                    retryable: true,
+                });
+            }
+            if auth_reply[1] != 0x00 {
                 return Err(LarkPortError::Upstream {
                     message: format!(
                         "SOCKS5 代理 {endpoint} 用户名/密码认证失败（status=0x{:02x}）",
@@ -472,49 +727,23 @@ async fn open_socks5_tunnel(
     // 2. 发送 CONNECT 命令（RFC 1928 §4）
     let mut connect_req = Vec::with_capacity(64);
     connect_req.extend_from_slice(&[0x05, 0x01, 0x00]);
-    match target_host {
-        Host::Ipv4(ip) => {
+    match target {
+        Socks5Target::Ipv4(ip) => {
             connect_req.push(0x01);
             connect_req.extend_from_slice(&ip.octets());
         }
-        Host::Ipv6(ip) => {
+        Socks5Target::Ipv6(ip) => {
             connect_req.push(0x04);
             connect_req.extend_from_slice(&ip.octets());
         }
-        Host::Domain(domain) => {
-            if remote_dns {
-                let d_bytes = domain.as_bytes();
-                let d_len = u8::try_from(d_bytes.len()).map_err(|_| {
-                    LarkPortError::InvalidArgument(format!("目标域名 '{domain}' 超过 255 字节"))
-                })?;
-                connect_req.push(0x03);
-                connect_req.push(d_len);
-                connect_req.extend_from_slice(d_bytes);
-            } else {
-                let resolved = tokio::net::lookup_host((domain.as_str(), target_port))
-                    .await
-                    .map_err(|err| LarkPortError::Upstream {
-                        message: format!(
-                            "SOCKS5 本地解析目标主机 '{domain}' 失败（如需由代理解析域名请改用 socks5h://）：{err}"
-                        ),
-                        retryable: true,
-                    })?
-                    .next()
-                    .ok_or_else(|| LarkPortError::Upstream {
-                        message: format!("SOCKS5 本地解析目标主机 '{domain}' 未返回地址"),
-                        retryable: true,
-                    })?;
-                match resolved {
-                    SocketAddr::V4(v4) => {
-                        connect_req.push(0x01);
-                        connect_req.extend_from_slice(&v4.ip().octets());
-                    }
-                    SocketAddr::V6(v6) => {
-                        connect_req.push(0x04);
-                        connect_req.extend_from_slice(&v6.ip().octets());
-                    }
-                }
-            }
+        Socks5Target::Domain(domain) => {
+            let d_bytes = domain.as_bytes();
+            let d_len = u8::try_from(d_bytes.len()).map_err(|_| {
+                LarkPortError::InvalidArgument(format!("目标域名 '{domain}' 超过 255 字节"))
+            })?;
+            connect_req.push(0x03);
+            connect_req.push(d_len);
+            connect_req.extend_from_slice(d_bytes);
         }
     }
     connect_req.extend_from_slice(&target_port.to_be_bytes());

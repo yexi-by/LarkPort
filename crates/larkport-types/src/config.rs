@@ -146,7 +146,7 @@ impl Default for StorageSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeishuSection {
     #[serde(default = "default_backfill_interval_sec")]
     pub backfill_interval_sec: u64,
@@ -160,6 +160,39 @@ pub struct FeishuSection {
     pub descriptor_path: Option<PathBuf>,
     #[serde(default)]
     pub cmd_map_path: Option<PathBuf>,
+}
+
+fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(authority_end);
+        if let Some((_, host_port)) = authority.rsplit_once('@') {
+            return format!("{scheme}://<redacted>@{host_port}{suffix}");
+        }
+        return trimmed.to_owned();
+    }
+    if trimmed.contains('@') {
+        "<redacted>".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+impl fmt::Debug for FeishuSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FeishuSection")
+            .field("backfill_interval_sec", &self.backfill_interval_sec)
+            .field("send_rate_limit_per_min", &self.send_rate_limit_per_min)
+            .field("send_jitter_ms", &self.send_jitter_ms)
+            .field(
+                "proxy_url",
+                &self.proxy_url.as_deref().map(redact_proxy_url),
+            )
+            .field("descriptor_path", &self.descriptor_path)
+            .field("cmd_map_path", &self.cmd_map_path)
+            .finish()
+    }
 }
 
 impl Default for FeishuSection {

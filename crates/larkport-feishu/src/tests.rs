@@ -28,6 +28,7 @@ use crate::gateway::format_gateway_error_body;
 use crate::ws::parse_handshake_ping_interval;
 use crate::ws_proxy::{
     WsProxyKind, connect_ws_with_proxy, parse_ws_proxy_config, read_http_connect_response,
+    resolve_env_ws_proxy_with,
 };
 use crate::{
     EndpointOverrides, FeishuConfig, FeishuGatewayFactory, FeishuQrLoginDriver, FeishuWebClient,
@@ -1708,6 +1709,11 @@ fn proxy_url_validation_works_for_valid_and_invalid_urls() {
         ErrorCode::InvalidArgument
     );
 
+    cfg.proxy_url = Some("http://alice:SuperSecretPw@bad host:8080".to_owned());
+    let qr_err = FeishuQrLoginDriver::new(&cfg).err().unwrap();
+    assert_eq!(qr_err.code(), ErrorCode::InvalidArgument);
+    assert!(!qr_err.to_string().contains("SuperSecretPw"));
+
     cfg.proxy_url = Some("://not-a-valid-proxy-url".to_owned());
     assert_eq!(
         FeishuQrLoginDriver::new(&cfg).err().unwrap().code(),
@@ -1717,6 +1723,62 @@ fn proxy_url_validation_works_for_valid_and_invalid_urls() {
         FeishuGatewayFactory::new(cfg, reg).err().unwrap().code(),
         ErrorCode::InvalidArgument
     );
+}
+
+#[test]
+fn env_ws_proxy_resolution_and_no_proxy_matching() {
+    let wss_url = url::Url::parse("wss://msg-frontier.feishu.cn/ws/v2").unwrap();
+    let ws_local = url::Url::parse("ws://127.0.0.1:8787/ws/v2").unwrap();
+    let ws_v6 = url::Url::parse("ws://[::1]:8787/ws/v2").unwrap();
+
+    // 1. wss 优先读取 HTTPS_PROXY，支持无协议头 host:port 默认补全 http://
+    let env_wss = HashMap::from([
+        ("HTTPS_PROXY", "127.0.0.1:7890"),
+        ("HTTP_PROXY", "http://127.0.0.1:8080"),
+        ("NO_PROXY", "localhost,127.0.0.0/8,[::1]"),
+    ]);
+    let resolved_wss = resolve_env_ws_proxy_with(&wss_url, |k| env_wss.get(k).map(|s| (*s).to_owned()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved_wss.kind, WsProxyKind::HttpConnect);
+    assert_eq!(resolved_wss.port, 7890);
+
+    // 2. 命中 NO_PROXY（CIDR 127.0.0.0/8 与 IPv6 [::1]）返回 None 直连
+    assert!(
+        resolve_env_ws_proxy_with(&ws_local, |k| env_wss.get(k).map(|s| (*s).to_owned()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        resolve_env_ws_proxy_with(&ws_v6, |k| env_wss.get(k).map(|s| (*s).to_owned()))
+            .unwrap()
+            .is_none()
+    );
+
+    // 3. 域名后缀与通配符命中 NO_PROXY
+    let env_domain_bypass = HashMap::from([
+        ("ALL_PROXY", "socks5h://127.0.0.1:1080"),
+        ("NO_PROXY", ".feishu.cn"),
+    ]);
+    assert!(
+        resolve_env_ws_proxy_with(&wss_url, |k| {
+            env_domain_bypass.get(k).map(|s| (*s).to_owned())
+        })
+        .unwrap()
+        .is_none()
+    );
+
+    // 4. ALL_PROXY 回退与端口限定 NO_PROXY（端口不匹配时不跳过代理）
+    let env_all = HashMap::from([
+        ("ALL_PROXY", "socks5h://127.0.0.1:1080"),
+        ("NO_PROXY", "msg-frontier.feishu.cn:8443"),
+    ]);
+    let resolved_all =
+        resolve_env_ws_proxy_with(&wss_url, |k| env_all.get(k).map(|s| (*s).to_owned()))
+            .unwrap()
+            .unwrap();
+    assert_eq!(resolved_all.kind, WsProxyKind::Socks5 { remote_dns: true });
+    assert_eq!(resolved_all.port, 1080);
 }
 
 #[tokio::test]
@@ -1994,6 +2056,66 @@ async fn frontier_ws_http_connect_handles_fragmented_headers_pipelined_bytes_and
         assert_eq!(err.is_retryable(), expect_retryable);
         assert!(err.to_string().contains(status_line));
     }
+
+    // 3. 若宿主支持 IPv6 回环，验证 http://[::1]:<port> 代理真实 TCP 拨号与 CONNECT 隧道建立
+    if let Ok(v6_proxy) = TcpListener::bind("[::1]:0").await {
+        let v6_proxy_addr = v6_proxy.local_addr().unwrap();
+        let ws_v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_v4_addr = ws_v4.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (stream, _) = ws_v4.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(WsMessage::Text("ipv6-proxy-ok".into()))
+                .await
+                .unwrap();
+            let _ = ws.next().await;
+        });
+
+        tokio::spawn(async move {
+            let (mut s, _) = v6_proxy.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let hdr_end = loop {
+                let n = s.read(&mut tmp).await.unwrap();
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+            };
+            let req_line = String::from_utf8_lossy(&buf[..hdr_end]);
+            let target = req_line
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap()
+                .to_owned();
+            let mut upstream = TcpStream::connect(target).await.unwrap();
+            s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let leftover = &buf[hdr_end + 4..];
+            if !leftover.is_empty() {
+                upstream.write_all(leftover).await.unwrap();
+            }
+            let _ = tokio::io::copy_bidirectional(&mut s, &mut upstream).await;
+        });
+
+        let v6_cfg = parse_ws_proxy_config(Some(&format!("http://{v6_proxy_addr}")))
+            .unwrap()
+            .unwrap();
+        let ws_url = url::Url::parse(&format!("ws://{ws_v4_addr}/ws/v2")).unwrap();
+        let (mut ws, _) = connect_ws_with_proxy(
+            ws_url.as_str().into_client_request().unwrap(),
+            &ws_url,
+            Some(&v6_cfg),
+        )
+        .await
+        .unwrap();
+        let msg = ws.next().await.unwrap().unwrap();
+        assert_eq!(msg.into_text().unwrap().as_str(), "ipv6-proxy-ok");
+        let _ = ws.close(None).await;
+    }
 }
 
 #[tokio::test]
@@ -2259,6 +2381,257 @@ async fn frontier_ws_connects_via_socks5_and_socks5h_proxy() {
             (0x01, "127.0.0.1".to_owned(), http_port),
             (0x01, "127.0.0.1".to_owned(), ws_addr.port()),
         ]
+    );
+}
+
+#[tokio::test]
+async fn frontier_ws_socks5_local_dns_dual_stack_fallback_and_bnd_atyp_variants() {
+    // 目标 WS 仅监听 IPv4 127.0.0.1，用于验证 `socks5://` 本地解析 `localhost` 在返回 [::1] 优先时
+    // 自动回退到 127.0.0.1，并同时验证 BND.ATYP=0x03（域名）与 BND.ATYP=0x04（IPv6）响应对齐。
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        for idx in 0..2 {
+            let (stream, _) = ws_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(WsMessage::Text(format!("dual-stack-ok-{idx}").into()))
+                .await
+                .unwrap();
+            let _ = ws.next().await;
+        }
+    });
+
+    let bnd_mode = Arc::new(AtomicUsize::new(0));
+    let bnd_mode_srv = Arc::clone(&bnd_mode);
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = socks_listener.accept().await {
+            let mode_ref = Arc::clone(&bnd_mode_srv);
+            tokio::spawn(async move {
+                let mut hdr = [0u8; 2];
+                if s.read_exact(&mut hdr).await.is_err() || hdr[0] != 0x05 {
+                    return;
+                }
+                let mut methods = vec![0u8; usize::from(hdr[1])];
+                if s.read_exact(&mut methods).await.is_err() {
+                    return;
+                }
+                let _ = s.write_all(&[0x05, 0x00]).await;
+
+                let mut req_hdr = [0u8; 4];
+                if s.read_exact(&mut req_hdr).await.is_err() || req_hdr[1] != 0x01 {
+                    return;
+                }
+                let dial_addr = match req_hdr[3] {
+                    0x01 => {
+                        let mut ip = [0u8; 4];
+                        if s.read_exact(&mut ip).await.is_err() {
+                            return;
+                        }
+                        let mut port_buf = [0u8; 2];
+                        if s.read_exact(&mut port_buf).await.is_err() {
+                            return;
+                        }
+                        std::net::SocketAddr::from((
+                            std::net::Ipv4Addr::from(ip),
+                            u16::from_be_bytes(port_buf),
+                        ))
+                    }
+                    0x04 => {
+                        let mut ip = [0u8; 16];
+                        if s.read_exact(&mut ip).await.is_err() {
+                            return;
+                        }
+                        let mut port_buf = [0u8; 2];
+                        if s.read_exact(&mut port_buf).await.is_err() {
+                            return;
+                        }
+                        // 模拟仅支持 IPv4 出口的 SOCKS5 代理，立即拒绝 IPv6 候选地址以验证自动回退。
+                        let _ = s
+                            .write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                            .await;
+                        return;
+                    }
+                    _ => return,
+                };
+
+                let Ok(mut upstream) = TcpStream::connect(dial_addr).await else {
+                    let _ = s
+                        .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    return;
+                };
+
+                let seq = mode_ref.fetch_add(1, Ordering::SeqCst);
+                if seq == 0 {
+                    // 返回 BND.ATYP=0x03（域名）
+                    let mut rep = vec![0x05, 0x00, 0x00, 0x03, 9];
+                    rep.extend_from_slice(b"proxy.lan");
+                    rep.extend_from_slice(&[0x04, 0x38]);
+                    let _ = s.write_all(&rep).await;
+                } else {
+                    // 返回 BND.ATYP=0x04（IPv6 ::1）
+                    let mut rep = vec![0x05, 0x00, 0x00, 0x04];
+                    rep.extend_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+                    rep.extend_from_slice(&[0x04, 0x38]);
+                    let _ = s.write_all(&rep).await;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut s, &mut upstream).await;
+            });
+        }
+    });
+
+    let proxy_cfg = parse_ws_proxy_config(Some(&format!("socks5://{socks_addr}")))
+        .unwrap()
+        .unwrap();
+
+    // 两次通过 `ws://localhost:<port>/ws/v2` 连接，覆盖双栈回退 + BND.ATYP=0x03 + BND.ATYP=0x04
+    for idx in 0..2 {
+        let ws_url = url::Url::parse(&format!("ws://localhost:{}/ws/v2", ws_addr.port())).unwrap();
+        let (mut ws, _) = connect_ws_with_proxy(
+            ws_url.as_str().into_client_request().unwrap(),
+            &ws_url,
+            Some(&proxy_cfg),
+        )
+        .await
+        .unwrap();
+        let msg = ws.next().await.unwrap().unwrap();
+        assert_eq!(msg.into_text().unwrap().as_str(), format!("dual-stack-ok-{idx}"));
+        let _ = ws.close(None).await;
+    }
+}
+
+#[tokio::test]
+async fn frontier_wss_over_http_connect_and_socks5h_initiates_tls_client_hello_with_sni() {
+    // 1. 验证 wss:// 经 HTTP CONNECT 代理默认使用 443 端口并在隧道内发送携带正确 SNI 的 TLS ClientHello
+    let http_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_proxy_addr = http_proxy_listener.local_addr().unwrap();
+    let observed_connect = Arc::new(Mutex::new(String::new()));
+    let observed_tls_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+    let connect_srv = Arc::clone(&observed_connect);
+    let tls_srv = Arc::clone(&observed_tls_bytes);
+    tokio::spawn(async move {
+        let (mut s, _) = http_proxy_listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let hdr_end = loop {
+            let n = s.read(&mut tmp).await.unwrap();
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let req_line = String::from_utf8_lossy(&buf[..hdr_end])
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        *connect_srv.lock().await = req_line;
+        s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+
+        let mut tls_buf = [0u8; 2048];
+        if let Ok(n) = s.read(&mut tls_buf).await {
+            tls_srv.lock().await.extend_from_slice(&tls_buf[..n]);
+        }
+        // 主动关闭，触发 TLS 握手失败（仅验证隧道建立与 ClientHello + SNI）
+    });
+
+    let http_proxy_cfg = parse_ws_proxy_config(Some(&format!("http://{http_proxy_addr}")))
+        .unwrap()
+        .unwrap();
+    let wss_url = url::Url::parse("wss://msg-frontier.feishu.cn/ws/v2?aid=1").unwrap();
+    let _ = connect_ws_with_proxy(
+        wss_url.as_str().into_client_request().unwrap(),
+        &wss_url,
+        Some(&http_proxy_cfg),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        observed_connect.lock().await.as_str(),
+        "CONNECT msg-frontier.feishu.cn:443 HTTP/1.1"
+    );
+    let client_hello = observed_tls_bytes.lock().await.clone();
+    assert!(
+        client_hello.len() > 40 && client_hello[0] == 0x16 && client_hello[1] == 0x03 && client_hello[5] == 0x01,
+        "HTTP CONNECT 隧道内必须立即发起标准 TLS ClientHello，实际首字节：{:?}",
+        &client_hello[..client_hello.len().min(8)]
+    );
+    assert!(
+        client_hello
+            .windows(b"msg-frontier.feishu.cn".len())
+            .any(|w| w == b"msg-frontier.feishu.cn"),
+        "TLS ClientHello 必须携带目标域名 SNI"
+    );
+
+    // 2. 验证 wss:// 经 SOCKS5H 代理发送 ATYP=0x03 远端域名 + 443 端口并发起带 SNI 的 TLS ClientHello
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    let socks_target = Arc::new(Mutex::new((0u8, String::new(), 0u16)));
+    let socks_tls = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+    let st_srv = Arc::clone(&socks_target);
+    let stls_srv = Arc::clone(&socks_tls);
+    tokio::spawn(async move {
+        let (mut s, _) = socks_listener.accept().await.unwrap();
+        let mut g = [0u8; 3];
+        s.read_exact(&mut g).await.unwrap();
+        s.write_all(&[0x05, 0x00]).await.unwrap();
+
+        let mut req_hdr = [0u8; 4];
+        s.read_exact(&mut req_hdr).await.unwrap();
+        let atyp = req_hdr[3];
+        let mut dlen = [0u8; 1];
+        s.read_exact(&mut dlen).await.unwrap();
+        let mut domain = vec![0u8; usize::from(dlen[0])];
+        s.read_exact(&mut domain).await.unwrap();
+        let mut pbuf = [0u8; 2];
+        s.read_exact(&mut pbuf).await.unwrap();
+        *st_srv.lock().await = (
+            atyp,
+            String::from_utf8_lossy(&domain).into_owned(),
+            u16::from_be_bytes(pbuf),
+        );
+        s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+
+        let mut tls_buf = [0u8; 2048];
+        if let Ok(n) = s.read(&mut tls_buf).await {
+            stls_srv.lock().await.extend_from_slice(&tls_buf[..n]);
+        }
+    });
+
+    let socks5h_cfg = parse_ws_proxy_config(Some(&format!("socks5h://{socks_addr}")))
+        .unwrap()
+        .unwrap();
+    let _ = connect_ws_with_proxy(
+        wss_url.as_str().into_client_request().unwrap(),
+        &wss_url,
+        Some(&socks5h_cfg),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        *socks_target.lock().await,
+        (0x03, "msg-frontier.feishu.cn".to_owned(), 443)
+    );
+    let socks_hello = socks_tls.lock().await.clone();
+    assert!(
+        socks_hello.len() > 40 && socks_hello[0] == 0x16 && socks_hello[1] == 0x03 && socks_hello[5] == 0x01
+    );
+    assert!(
+        socks_hello
+            .windows(b"msg-frontier.feishu.cn".len())
+            .any(|w| w == b"msg-frontier.feishu.cn")
     );
 }
 

@@ -374,13 +374,17 @@ media_cache_ttl_hours = 12
 backfill_interval_sec = 60
 send_rate_limit_per_min = 20
 send_jitter_ms = [100, 400]
+proxy_url = "socks5h://alice:proxy-secret-pw@127.0.0.1:1080"
 "#;
 
     let cfg = ServerConfig::from_toml_str(toml_str).unwrap();
     assert_eq!(cfg.server.bind, "127.0.0.1:9000");
     assert_eq!(cfg.storage.event_retention_days, 14);
     assert_eq!(cfg.feishu.send_jitter_ms, [100, 400]);
-    assert!(!format!("{cfg:?}").contains("lp_from_file"));
+    let cfg_debug = format!("{cfg:?}");
+    assert!(!cfg_debug.contains("lp_from_file"));
+    assert!(!cfg_debug.contains("proxy-secret-pw"));
+    assert!(cfg_debug.contains("socks5h://<redacted>@127.0.0.1:1080"));
 
     // 未设置环境变量时回退至 server.auth_token。
     let token_from_file = cfg.resolve_auth_token_with(|_| None).unwrap();

@@ -435,6 +435,110 @@ class TestDebouncerAndEvents(unittest.TestCase):
         self.assertIn("已被撤回", stderr_buf.getvalue())
         self.assertIn("larkport login", stderr_buf.getvalue())
 
+    def test_multi_account_same_chat_isolation_filter_recall_and_whitespace_flags(self) -> None:
+        # 1. 同一群 chat_id 下多账号消息不得在 ChatDebouncer 串批，撤回仅剔除对应账号
+        debouncer = agy_w.ChatDebouncer(debounce_sec=3.0, max_wait_sec=15.0)
+        ev_a1 = make_message_event(seq_id=1, msg_id="m_a1", chat_id="c_shared", account_id="acc_a")
+        ev_a2 = make_message_event(seq_id=2, msg_id="m_a2", chat_id="c_shared", account_id="acc_a")
+        ev_b1 = make_message_event(seq_id=3, msg_id="m_b1", chat_id="c_shared", account_id="acc_b")
+        debouncer.add(ev_a1, 100.0)
+        debouncer.add(ev_a2, 100.2)
+        debouncer.add(ev_b1, 100.5)
+
+        # 仅撤回 acc_a 的 m_a1，不得影响 acc_b
+        self.assertTrue(debouncer.recall("c_shared", "m_a1", account_id="acc_a"))
+        self.assertFalse(debouncer.recall("c_shared", "m_b1", account_id="acc_a"))
+
+        batches = debouncer.flush_all()
+        self.assertEqual(
+            [(b.account_id, b.chat_id, b.msg_ids) for b in batches],
+            [
+                ("acc_a", "c_shared", ["m_a2"]),
+                ("acc_b", "c_shared", ["m_b1"]),
+            ],
+        )
+
+        # 向后兼容：不传 account_id 的 2 参数 recall 仍可正常剔除
+        debouncer.add(ev_b1, 200.0)
+        self.assertTrue(debouncer.recall("c_shared", "m_b1"))
+        self.assertEqual(debouncer.flush_all(), [])
+
+        # 2. 显式限定 --account 时，evaluate_message_event 与 handle_parsed_event 必须过滤其他账号事件
+        cfg_a = agy_w.WatcherConfig(allowed_chats={"c_shared"}, account="acc_a", debounce_sec=0.0, dry_run=True)
+        self.assertEqual(agy_w.evaluate_message_event(ev_b1, cfg_a).reason, "account_mismatch")
+        self.assertTrue(agy_w.evaluate_message_event(ev_a1, cfg_a).accepted)
+        # 兼容不携带 account_id 的精简测试事件
+        ev_no_acc = make_message_event(seq_id=4, msg_id="m_noacc", chat_id="c_shared", account_id="")
+        self.assertTrue(agy_w.evaluate_message_event(ev_no_acc, cfg_a).accepted)
+
+        # dry-run 回放混有多账号消息与他账号 auth_required 时，仅输出目标账号批次且不误报他账号掉线
+        other_status = make_status_event(seq_id=5, status="auth_required")
+        other_status["account_id"] = "acc_b"
+        stderr_buf = io.StringIO()
+        stdout_buf = io.StringIO()
+        with redirect_stderr(stderr_buf), redirect_stdout(stdout_buf):
+            dry_results = agy_w.run_dry_run_lines(
+                [json.dumps(ev) for ev in [ev_a1, ev_b1, other_status]],
+                cfg_a,
+            )
+        self.assertEqual(len(dry_results), 1)
+        self.assertEqual(dry_results[0]["account_id"], "acc_a")
+        self.assertEqual(dry_results[0]["msg_ids"], ["m_a1"])
+        self.assertNotIn("acc_b", stderr_buf.getvalue())
+
+        # 3. 仅空白的 profile/account 不得在 watch 命令或重登提示中拼出空参数
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_ws = agy_w.WatcherConfig(
+                allowed_chats={"c1"},
+                profile="   ",
+                account="  ",
+                cursor_file=Path(tmp) / "c.seq",
+            )
+            watch_cmd = agy_w.build_watch_command(cfg_ws)
+            self.assertNotIn("--profile", watch_cmd)
+            self.assertNotIn("--account", watch_cmd)
+
+            status_ws = make_status_event(seq_id=6, status="auth_required")
+            status_ws["account_id"] = "   "
+            err_ws = io.StringIO()
+            with redirect_stderr(err_ws):
+                agy_w.handle_parsed_event(status_ws, cfg_ws, agy_w.ChatDebouncer(), clock_now=1.0)
+            self.assertIn("`larkport login --account default`", err_ws.getvalue())
+            self.assertNotIn("--profile", err_ws.getvalue())
+
+    def test_dispatcher_isolates_same_chat_across_accounts_concurrently(self) -> None:
+        import time
+
+        both_accounts_running = threading.Event()
+        in_flight: set[tuple[str, str]] = set()
+        lock = threading.Lock()
+
+        def dispatch_fn(batch: agy_w.ChatBatch, _cfg: agy_w.WatcherConfig) -> JsonDict:
+            key = (batch.account_id, batch.chat_id)
+            with lock:
+                in_flight.add(key)
+                if len(in_flight) >= 2:
+                    both_accounts_running.set()
+            time.sleep(0.08)
+            with lock:
+                in_flight.discard(key)
+            return {"ok": True}
+
+        cfg = agy_w.WatcherConfig(allowed_chats={"c_shared"}, max_workers=4)
+        pool = agy_w.ChatBatchDispatcher(dispatch_fn, cfg, max_workers=4)
+        pool.submit(
+            agy_w.ChatBatch(
+                "c_shared", "共享群", "group", "acc_a", [make_message_event(seq_id=1, msg_id="m1", chat_id="c_shared", account_id="acc_a")]
+            )
+        )
+        pool.submit(
+            agy_w.ChatBatch(
+                "c_shared", "共享群", "group", "acc_b", [make_message_event(seq_id=2, msg_id="m2", chat_id="c_shared", account_id="acc_b")]
+            )
+        )
+        pool.shutdown(wait=True)
+        self.assertTrue(both_accounts_running.is_set(), "同群不同账号应允许并发分发，互不阻塞")
+
 
 class TestWakeupPayloadsAndDispatch(unittest.TestCase):
     def test_antigravity_desktop_payload_and_live_http_dispatch(self) -> None:

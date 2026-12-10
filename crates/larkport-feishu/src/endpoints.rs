@@ -172,7 +172,7 @@ pub(crate) fn build_isolated_http_client(
         .filter(|s| !s.is_empty())
     {
         let proxy = reqwest::Proxy::all(proxy_raw).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("feishu.proxy_url '{proxy_raw}' 无效：{err}"))
+            LarkPortError::InvalidArgument(format!("feishu.proxy_url 无效：{err}"))
         })?;
         builder = builder.proxy(proxy);
     }

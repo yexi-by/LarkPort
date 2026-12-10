@@ -3,8 +3,8 @@
 
 统一封装：
 - 零 Token 确定性过滤守卫（防自环、backfill 策略、会话白名单、发送者白名单、忽略机器人、自聊模式、@我、关键词与正则）
-- 按 chat_id 聚合的防抖缓冲器与撤回剔除（ChatDebouncer）
-- 跨会话并发、同会话严格保序的后台分发池（ChatBatchDispatcher）
+- 按 (account_id, chat_id) 聚合的防抖缓冲器与撤回剔除（ChatDebouncer）
+- 跨会话并发、同账号同会话严格保序的后台分发池（ChatBatchDispatcher）
 - 跨平台命令行模板拆分（兼容 Windows 反斜杠路径与 POSIX 引号）
 - larkport history 拉取、结构化唤醒 Prompt 构造（含外部消息安全边界声明）、干跑回放与常驻监听主循环
 """
@@ -31,6 +31,14 @@ from typing import Any, Literal
 type JsonDict = dict[str, Any]
 type BackfillPolicy = Literal["drop", "recent", "allow"]
 type HistoryFetcher = Callable[[str, int, str | None], list[JsonDict]]
+type _ChatKey = tuple[str, str]
+
+
+def _clean_opt(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 @dataclass(slots=True)
@@ -165,6 +173,12 @@ def evaluate_message_event(
     if flags.get("sent_by_larkport") is True:
         return FilterDecision(False, "sent_by_larkport")
 
+    # 多账号隔离：显式限定 --account 时，丢弃属于其他账号的事件（兼容未携带 account_id 的精简测试事件）
+    configured_account = _clean_opt(config.account)
+    event_account = _clean_opt(event.get("account_id"))
+    if configured_account and event_account and event_account != configured_account:
+        return FilterDecision(False, "account_mismatch")
+
     # 硬守卫 2：显式区分缺口补拉（backfill）与实时事件
     if event.get("delivery_mode") == "backfill":
         if config.backfill_policy == "drop":
@@ -221,25 +235,27 @@ def evaluate_message_event(
 
 
 class ChatDebouncer:
-    """按 chat_id 聚合短时间连发消息，并支持撤回事件剔除待发缓冲。"""
+    """按 (account_id, chat_id) 聚合短时间连发消息，并支持撤回事件剔除待发缓冲。"""
 
     def __init__(self, debounce_sec: float = 3.0, max_wait_sec: float = 15.0) -> None:
         self.debounce_sec = max(0.0, debounce_sec)
         self.max_wait_sec = max(self.debounce_sec, max_wait_sec)
-        self._pending: dict[str, _PendingChat] = {}
+        self._pending: dict[_ChatKey, _PendingChat] = {}
 
     def add(self, event: JsonDict, now: float) -> list[ChatBatch]:
         flushed = self.flush_due(now)
         chat_id = str(event["data"]["chat"]["chat_id"])
+        account_id = _clean_opt(event.get("account_id")) or ""
+        key: _ChatKey = (account_id, chat_id)
 
         if self.debounce_sec <= 0.0:
-            flushed.append(self._make_batch(chat_id, [event]))
+            flushed.append(self._make_batch(key, [event]))
             return flushed
 
-        pending = self._pending.get(chat_id)
+        pending = self._pending.get(key)
         if pending is None:
             due_at = min(now + self.debounce_sec, now + self.max_wait_sec)
-            self._pending[chat_id] = _PendingChat(
+            self._pending[key] = _PendingChat(
                 events=[event],
                 first_seen=now,
                 due_at=due_at,
@@ -252,18 +268,29 @@ class ChatDebouncer:
         flushed.extend(self.flush_due(now))
         return flushed
 
-    def recall(self, chat_id: str, msg_id: str) -> bool:
-        pending = self._pending.get(chat_id)
-        if pending is None or not msg_id:
+    def recall(self, chat_id: str, msg_id: str, account_id: str | None = None) -> bool:
+        if not chat_id or not msg_id:
             return False
-        before = len(pending.events)
-        pending.events = [
-            ev for ev in pending.events if str(ev.get("data", {}).get("msg_id", "")) != msg_id
-        ]
-        removed = len(pending.events) < before
-        if not pending.events:
-            del self._pending[chat_id]
-        return removed
+        target_account = _clean_opt(account_id)
+        if target_account is not None:
+            candidate_keys = [(target_account, chat_id)]
+        else:
+            candidate_keys = [key for key in list(self._pending) if key[1] == chat_id]
+
+        removed_any = False
+        for key in candidate_keys:
+            pending = self._pending.get(key)
+            if pending is None:
+                continue
+            before = len(pending.events)
+            pending.events = [
+                ev for ev in pending.events if str(ev.get("data", {}).get("msg_id", "")) != msg_id
+            ]
+            if len(pending.events) < before:
+                removed_any = True
+                if not pending.events:
+                    del self._pending[key]
+        return removed_any
 
     def next_due(self) -> float | None:
         if not self._pending:
@@ -272,23 +299,24 @@ class ChatDebouncer:
 
     def flush_due(self, now: float) -> list[ChatBatch]:
         due_chats = [
-            (item.first_seen, chat_id)
-            for chat_id, item in self._pending.items()
+            (item.first_seen, key)
+            for key, item in self._pending.items()
             if item.due_at <= now
         ]
         due_chats.sort()
-        return [self._pop_batch(chat_id) for _, chat_id in due_chats]
+        return [self._pop_batch(key) for _, key in due_chats]
 
     def flush_all(self) -> list[ChatBatch]:
-        ordered = sorted((item.first_seen, chat_id) for chat_id, item in self._pending.items())
-        return [self._pop_batch(chat_id) for _, chat_id in ordered]
+        ordered = sorted((item.first_seen, key) for key, item in self._pending.items())
+        return [self._pop_batch(key) for _, key in ordered]
 
-    def _pop_batch(self, chat_id: str) -> ChatBatch:
-        pending = self._pending.pop(chat_id)
-        return self._make_batch(chat_id, pending.events)
+    def _pop_batch(self, key: _ChatKey) -> ChatBatch:
+        pending = self._pending.pop(key)
+        return self._make_batch(key, pending.events)
 
     @staticmethod
-    def _make_batch(chat_id: str, events: list[JsonDict]) -> ChatBatch:
+    def _make_batch(key: _ChatKey, events: list[JsonDict]) -> ChatBatch:
+        account_id, chat_id = key
         last_event = events[-1]
         data = last_event.get("data", {})
         chat = data.get("chat", {}) if isinstance(data, dict) else {}
@@ -296,13 +324,13 @@ class ChatDebouncer:
             chat_id=chat_id,
             chat_name=str(chat.get("name") or ""),
             chat_type=str(chat.get("chat_type") or "unknown"),
-            account_id=str(last_event.get("account_id") or ""),
+            account_id=account_id,
             events=events,
         )
 
 
 class ChatBatchDispatcher[ConfigT: BaseWatcherConfig]:
-    """跨会话并发、同会话串行保序的后台唤醒分发器。
+    """跨会话并发、同账号同会话串行保序的后台唤醒分发器。
 
     避免单个慢响应 Agent 阻塞事件消费主循环或其他会话的撤回与唤醒。
     """
@@ -321,18 +349,19 @@ class ChatBatchDispatcher[ConfigT: BaseWatcherConfig]:
             thread_name_prefix="larkport-dispatch",
         )
         self._lock = threading.Lock()
-        self._queues: dict[str, deque[ChatBatch]] = {}
-        self._active_chats: set[str] = set()
+        self._queues: dict[_ChatKey, deque[ChatBatch]] = {}
+        self._active_chats: set[_ChatKey] = set()
         self._futures: set[Future[None]] = set()
 
     def submit(self, batch: ChatBatch) -> None:
+        key: _ChatKey = (_clean_opt(batch.account_id) or "", batch.chat_id)
         with self._lock:
-            q = self._queues.setdefault(batch.chat_id, deque())
+            q = self._queues.setdefault(key, deque())
             q.append(batch)
-            if batch.chat_id in self._active_chats:
+            if key in self._active_chats:
                 return
-            self._active_chats.add(batch.chat_id)
-            fut = self._pool.submit(self._drain_chat, batch.chat_id)
+            self._active_chats.add(key)
+            fut = self._pool.submit(self._drain_chat, key)
             self._futures.add(fut)
             fut.add_done_callback(self._on_done)
 
@@ -340,19 +369,21 @@ class ChatBatchDispatcher[ConfigT: BaseWatcherConfig]:
         with self._lock:
             self._futures.discard(fut)
 
-    def _drain_chat(self, chat_id: str) -> None:
+    def _drain_chat(self, key: _ChatKey) -> None:
         while True:
             with self._lock:
-                q = self._queues.get(chat_id)
+                q = self._queues.get(key)
                 if not q:
-                    self._queues.pop(chat_id, None)
-                    self._active_chats.discard(chat_id)
+                    self._queues.pop(key, None)
+                    self._active_chats.discard(key)
                     return
                 batch = q.popleft()
             try:
                 self._dispatcher(batch, self._config)
             except Exception as exc:
-                log_err(f"唤醒分发失败（chat={batch.chat_id}）：{exc}")
+                log_err(
+                    f"唤醒分发失败（account={batch.account_id or 'default'} chat={batch.chat_id}）：{exc}"
+                )
 
     def shutdown(self, *, wait: bool = True) -> None:
         self._pool.shutdown(wait=wait)
@@ -369,10 +400,12 @@ def fetch_chat_history(
     if limit <= 0:
         return []
     cmd = [larkport_bin, "history", chat_id, "--limit", str(limit), "--json"]
-    if profile:
-        cmd.extend(["--profile", profile])
-    if account:
-        cmd.extend(["--account", account])
+    clean_profile = _clean_opt(profile)
+    clean_account = _clean_opt(account)
+    if clean_profile:
+        cmd.extend(["--profile", clean_profile])
+    if clean_account:
+        cmd.extend(["--account", clean_account])
     try:
         completed = subprocess.run(
             cmd,
@@ -415,11 +448,10 @@ def _format_cli_token(value: str) -> str:
 
 def resolve_effective_account(batch: ChatBatch, account: str | None = None) -> str | None:
     """优先使用显式传入的 --account，未指定时回退到事件携带的 account_id。"""
-    configured = (account or "").strip()
+    configured = _clean_opt(account)
     if configured:
         return configured
-    event_account = (batch.account_id or "").strip()
-    return event_account or None
+    return _clean_opt(batch.account_id)
 
 
 def build_wakeup_prompt(
@@ -524,17 +556,23 @@ def handle_parsed_event(
     epoch_now: float | None = None,
     on_accepted: Callable[[JsonDict], None] | None = None,
 ) -> list[ChatBatch]:
+    configured_account = _clean_opt(config.account)
+    event_account = _clean_opt(event.get("account_id"))
+    if configured_account and event_account and event_account != configured_account:
+        return debouncer.flush_due(clock_now)
+
     event_type = event.get("event_type")
     if event_type == "account.status_changed":
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         status = data.get("status")
-        account_id = event.get("account_id") or config.account or "default"
+        account_id = event_account or configured_account or "default"
         reason = data.get("reason") or ""
         if status == "auth_required":
             login_parts = ["larkport"]
-            if config.profile:
-                login_parts.extend(["--profile", _format_cli_token(config.profile.strip())])
-            login_parts.extend(["login", "--account", _format_cli_token(str(account_id))])
+            clean_profile = _clean_opt(config.profile)
+            if clean_profile:
+                login_parts.extend(["--profile", _format_cli_token(clean_profile)])
+            login_parts.extend(["login", "--account", _format_cli_token(account_id)])
             log_err(
                 f"警告：账号 {account_id} 飞书登录态已失效（{reason}），请运行 `{' '.join(login_parts)}` 重新扫码。"
             )
@@ -546,7 +584,7 @@ def handle_parsed_event(
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         chat_id = str(data.get("chat_id") or "")
         msg_id = str(data.get("msg_id") or "")
-        if debouncer.recall(chat_id, msg_id):
+        if debouncer.recall(chat_id, msg_id, account_id=event_account):
             log_err(f"消息 {msg_id} 已被撤回，已从会话 {chat_id} 待唤醒缓冲中移除")
         return debouncer.flush_due(clock_now)
 
@@ -616,10 +654,12 @@ def build_watch_command(config: BaseWatcherConfig) -> list[str]:
         str(config.cursor_file),
         "--json",
     ]
-    if config.profile:
-        cmd.extend(["--profile", config.profile])
-    if config.account:
-        cmd.extend(["--account", config.account])
+    clean_profile = _clean_opt(config.profile)
+    clean_account = _clean_opt(config.account)
+    if clean_profile:
+        cmd.extend(["--profile", clean_profile])
+    if clean_account:
+        cmd.extend(["--account", clean_account])
     if config.from_now:
         cmd.append("--from-now")
     if config.backfill_policy == "drop":
@@ -745,11 +785,13 @@ def run_live[ConfigT: BaseWatcherConfig](
         log_err("LarkPort 单密钥鉴权失败，请检查 LARKPORT_TOKEN 或本地配置。")
     elif exit_code == 4:
         relogin_parts = ["larkport"]
-        if config.profile:
-            relogin_parts.extend(["--profile", _format_cli_token(config.profile.strip())])
+        clean_profile = _clean_opt(config.profile)
+        clean_account = _clean_opt(config.account)
+        if clean_profile:
+            relogin_parts.extend(["--profile", _format_cli_token(clean_profile)])
         relogin_parts.append("login")
-        if config.account:
-            relogin_parts.extend(["--account", _format_cli_token(config.account.strip())])
+        if clean_account:
+            relogin_parts.extend(["--account", _format_cli_token(clean_account)])
         log_err(f"飞书账号登录态已失效，请运行 `{' '.join(relogin_parts)}` 重新扫码。")
     return exit_code
 
