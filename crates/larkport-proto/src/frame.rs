@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::Utc;
 use flate2::Compression;
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use flate2::write::GzEncoder;
@@ -12,9 +13,9 @@ use crate::{frontier, im};
 
 static NEXT_FRAME_SEQID: AtomicU64 = AtomicU64::new(1);
 
-/// IM 通信使用的默认 Frontier 服务 ID。
+/// IM 通信使用的默认 Frontier 服务 ID（`Lark = 1`）。
 pub const DEFAULT_FRONTIER_SERVICE: i32 = 1;
-/// 二进制 Protobuf 数据包帧使用的默认 Frontier 方法 ID。
+/// 二进制 Protobuf 数据包帧使用的默认 Frontier 方法 ID（`Default = 1`）。
 pub const DEFAULT_FRONTIER_METHOD: i32 = 1;
 
 /// [`unwrap_ws_frame`] 的解包结果。
@@ -34,23 +35,49 @@ pub enum UnwrappedWsFrame {
     Empty { frame: frontier::Frame },
 }
 
-/// `cmd=6000` 数据包中承载的 `PushSidRequest` 载荷线格式。
+/// `cmd=6000` 数据包中可能嵌套的 `PushSid` 载荷线格式。
 #[derive(Clone, PartialEq, prost::Message)]
 struct PushSidPayload {
     #[prost(string, tag = "1")]
     sid: String,
     #[prost(string, repeated, tag = "2")]
-    compacted_sids: Vec<String>,
+    compacted_sids_str: Vec<String>,
+    #[prost(int64, repeated, packed = false, tag = "13")]
+    compacted_sids_i64: Vec<i64>,
+}
+
+/// 获取数据包的有效命令号（线上部分包使用字段 3 `cmd`，扩展命令使用字段 11 `command`）。
+#[must_use]
+pub const fn packet_effective_cmd(packet: &frontier::Packet) -> i32 {
+    if packet.cmd != 0 {
+        packet.cmd
+    } else {
+        packet.command
+    }
+}
+
+fn next_monotonic_seqid() -> u64 {
+    let now_ms = u64::try_from(Utc::now().timestamp_millis().max(1)).unwrap_or(1);
+    loop {
+        let prev = NEXT_FRAME_SEQID.load(Ordering::Relaxed);
+        let next = prev.saturating_add(1).max(now_ms);
+        if NEXT_FRAME_SEQID
+            .compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return next;
+        }
+    }
 }
 
 /// 将内部 [`frontier::Packet`] 封装进 Frontier [`frontier::Frame`]。
 #[must_use]
 pub fn wrap_packet_frame(packet: &frontier::Packet) -> frontier::Frame {
-    let seqid = NEXT_FRAME_SEQID.fetch_add(1, Ordering::Relaxed);
+    let seqid = next_monotonic_seqid();
     wrap_packet_frame_with_options(
         packet,
         seqid,
-        0,
+        seqid,
         DEFAULT_FRONTIER_SERVICE,
         DEFAULT_FRONTIER_METHOD,
         false,
@@ -81,14 +108,16 @@ pub fn wrap_packet_frame_with_options(
         (String::new(), raw_payload)
     };
 
+    let req_time_us = Utc::now().timestamp_micros().max(0).to_string();
+
     Ok(frontier::Frame {
         seqid,
         logid,
         service,
         method,
         headers: vec![frontier::ExtendedEntry {
-            key: "type".to_owned(),
-            value: "pb".to_owned(),
+            key: "x-request-time".to_owned(),
+            value: req_time_us,
         }],
         payload_encoding,
         payload_type: "pb".to_owned(),
@@ -204,17 +233,17 @@ pub fn decode_push_messages(payload: &[u8]) -> Result<im::PushMessagesRequest> {
     })
 }
 
-/// 解码 `cmd=134`（`PushMessageForward` / `PushBatchCopyMessages`）数据包载荷。
-pub fn decode_batch_copy_messages(payload: &[u8]) -> Result<im::PushMessageForwardRequest> {
-    im::PushMessageForwardRequest::decode(payload).map_err(|err| {
+/// 解码 `cmd=134`（`messages.PushBatchCopyMessages`）数据包载荷。
+pub fn decode_batch_copy_messages(payload: &[u8]) -> Result<im::PushBatchCopyMessages> {
+    im::PushBatchCopyMessages::decode(payload).map_err(|err| {
         LarkPortError::InvalidArgument(format!(
-            "解码 PushMessageForwardRequest（cmd=134）失败：{err}"
+            "解码 PushBatchCopyMessages（cmd=134）失败：{err}"
         ))
     })
 }
 
 /// 从已解码的 [`frontier::Packet`] 中提取 `sid` 与 `compacted_sids`，
-/// 包含嵌套在 `packet.payload` 内的 `PushSidRequest`。
+/// 包含嵌套在 `packet.payload` 内的 `PushSid` 载荷。
 #[must_use]
 pub fn extract_packet_sids(packet: &frontier::Packet) -> Vec<String> {
     let mut out = Vec::new();
@@ -222,20 +251,29 @@ pub fn extract_packet_sids(packet: &frontier::Packet) -> Vec<String> {
 
     push_unique_sid(&mut out, &mut seen, &packet.sid);
     for sid in &packet.compacted_sids {
-        push_unique_sid(&mut out, &mut seen, sid);
+        if *sid > 0 {
+            push_unique_sid(&mut out, &mut seen, &sid.to_string());
+        }
     }
 
     if !packet.payload.is_empty() {
         if let Ok(inner_push) = PushSidPayload::decode(packet.payload.as_slice()) {
             push_unique_sid(&mut out, &mut seen, &inner_push.sid);
-            for sid in &inner_push.compacted_sids {
+            for sid in &inner_push.compacted_sids_str {
                 push_unique_sid(&mut out, &mut seen, sid);
+            }
+            for sid in &inner_push.compacted_sids_i64 {
+                if *sid > 0 {
+                    push_unique_sid(&mut out, &mut seen, &sid.to_string());
+                }
             }
         }
         if let Ok(inner_pkt) = frontier::Packet::decode(packet.payload.as_slice()) {
             push_unique_sid(&mut out, &mut seen, &inner_pkt.sid);
             for sid in &inner_pkt.compacted_sids {
-                push_unique_sid(&mut out, &mut seen, sid);
+                if *sid > 0 {
+                    push_unique_sid(&mut out, &mut seen, &sid.to_string());
+                }
             }
         }
     }
@@ -267,8 +305,13 @@ pub fn decode_push_sids(raw_frame_or_packet: &[u8]) -> Result<Vec<String>> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         push_unique_sid(&mut out, &mut seen, &push_sid.sid);
-        for sid in &push_sid.compacted_sids {
+        for sid in &push_sid.compacted_sids_str {
             push_unique_sid(&mut out, &mut seen, sid);
+        }
+        for sid in &push_sid.compacted_sids_i64 {
+            if *sid > 0 {
+                push_unique_sid(&mut out, &mut seen, &sid.to_string());
+            }
         }
         if !out.is_empty() {
             return Ok(out);
@@ -290,6 +333,10 @@ pub fn decode_push_sids(raw_frame_or_packet: &[u8]) -> Result<Vec<String>> {
             for item in arr {
                 if let Some(s) = item.as_str() {
                     push_unique_sid(&mut out, &mut seen, s);
+                } else if let Some(n) = item.as_i64()
+                    && n > 0
+                {
+                    push_unique_sid(&mut out, &mut seen, &n.to_string());
                 }
             }
         }

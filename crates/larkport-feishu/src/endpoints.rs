@@ -2,12 +2,17 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use larkport_types::{LarkPortError, Region, Result};
-use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
+use reqwest::StatusCode;
+use reqwest::header::{COOKIE, HeaderMap, HeaderValue, LOCATION, ORIGIN, REFERER, USER_AGENT};
+use url::Url;
 
 use crate::FeishuConfig;
 
 /// 飞书 / Lark Web 协议请求默认使用的类浏览器 User-Agent。
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
+
+/// 与飞书线上 Messenger Web 前端对齐的协议与客户端版本号。
+pub const DEFAULT_WEB_VERSION: &str = "8.9.0";
 
 /// 可覆写的飞书 / Lark Web 上游端点集合（主要用于本地 mock 测试或企业私有化部署）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,9 +98,17 @@ impl EndpointOverrides {
     }
 
     #[must_use]
+    pub fn upload_file_url(&self) -> String {
+        format!(
+            "{}/uni_api/upload/file",
+            self.file_service_origin.trim_end_matches('/')
+        )
+    }
+
+    #[must_use]
     pub fn upload_create_url(&self) -> String {
         format!(
-            "{}/upload/create",
+            "{}/uni_api/upload/create",
             self.file_service_origin.trim_end_matches('/')
         )
     }
@@ -103,7 +116,7 @@ impl EndpointOverrides {
     #[must_use]
     pub fn upload_part_url(&self) -> String {
         format!(
-            "{}/upload/part",
+            "{}/uni_api/upload/part",
             self.file_service_origin.trim_end_matches('/')
         )
     }
@@ -111,15 +124,7 @@ impl EndpointOverrides {
     #[must_use]
     pub fn upload_complete_url(&self) -> String {
         format!(
-            "{}/upload/complete",
-            self.file_service_origin.trim_end_matches('/')
-        )
-    }
-
-    #[must_use]
-    pub fn image_upload_url(&self) -> String {
-        format!(
-            "{}/im/image/upload",
+            "{}/uni_api/upload/complete",
             self.file_service_origin.trim_end_matches('/')
         )
     }
@@ -128,6 +133,14 @@ impl EndpointOverrides {
     pub fn media_download_url(&self, msg_id: &str, media_key: &str) -> String {
         format!(
             "{}/download/messages/{msg_id}/keys/{media_key}",
+            self.file_service_origin.trim_end_matches('/')
+        )
+    }
+
+    #[must_use]
+    pub fn media_download_uni_url(&self) -> String {
+        format!(
+            "{}/uni_api/download/file",
             self.file_service_origin.trim_end_matches('/')
         )
     }
@@ -167,6 +180,68 @@ pub(crate) fn build_isolated_http_client(
     builder.build().map_err(|err| {
         LarkPortError::Internal(format!("构造飞书 HTTP 客户端失败：{err}"))
     })
+}
+
+/// 判断目标主机名是否属于指定区域根域名或其本地测试回环地址，用于同根域跨子域重定向时安全透传 Cookie。
+pub(crate) fn is_cookie_trusted_host(host: &str, root_domain: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let root = root_domain.trim().to_ascii_lowercase();
+    if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+        return true;
+    }
+    h == root || h.ends_with(&format!(".{root}"))
+}
+
+/// 手动跟随同根域重定向（例如 `www.feishu.cn/messenger/` -> `<tenant>.feishu.cn/next/messenger/`），
+/// 在每一跳保留受信任域名的 `Cookie` 并吸收响应 `Set-Cookie`，避免 `reqwest` 默认跨子域重定向丢弃 Cookie。
+pub(crate) async fn get_following_same_root_redirects(
+    http_no_redirect: &reqwest::Client,
+    start_url: &str,
+    root_domain: &str,
+    origin: &str,
+    cookies: &mut BTreeMap<String, String>,
+    max_hops: usize,
+) -> std::result::Result<(Url, StatusCode, String), String> {
+    let mut current_url = Url::parse(start_url).map_err(|e| format!("无效 URL '{start_url}'：{e}"))?;
+
+    for _hop in 0..=max_hops {
+        let mut req = http_no_redirect
+            .get(current_url.as_str())
+            .header(ORIGIN, origin)
+            .header(REFERER, format!("{}/", origin.trim_end_matches('/')));
+        if let Some(host) = current_url.host_str()
+            && is_cookie_trusted_host(host, root_domain)
+            && !cookies.is_empty()
+        {
+            req = req.header(COOKIE, format_cookie_map(cookies));
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("请求 '{}' 失败：{e}", current_url))?;
+        merge_set_cookie_headers(resp.headers(), cookies);
+        let status = resp.status();
+
+        if matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) && let Some(loc_val) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+            && let Ok(next_url) = current_url.join(loc_val.trim())
+        {
+            current_url = next_url;
+            continue;
+        }
+
+        let body = resp.text().await.unwrap_or_default();
+        return Ok((current_url, status, body));
+    }
+
+    Err(format!("请求 '{}' 超过最大重定向次数（{max_hops}）", start_url))
 }
 
 /// 将 HTTP `Cookie` 请求头字符串解析为有序键值映射。

@@ -14,7 +14,7 @@ pub struct DecodedRichText {
     pub has_at_all: bool,
 }
 
-/// 将 [`im::RichText`] 解码为纯文本、提及列表及全部内嵌图片/视频/文件/表情
+/// 将 [`im::RichText`] 解码为纯文本、提及列表及全部内嵌图片/视频/表情
 /// （保留多图顺序，不遗漏任何媒体项）。
 #[must_use]
 pub fn decode_rich_text(rich_text: &im::RichText) -> DecodedRichText {
@@ -27,18 +27,22 @@ pub fn decode_rich_text_with_self(
     rich_text: &im::RichText,
     self_user_id: &str,
 ) -> DecodedRichText {
-    if rich_text.elements.is_empty() {
+    let Some(dict) = rich_text
+        .elements
+        .as_ref()
+        .map(|wrapper| &wrapper.dictionary)
+        .filter(|d| !d.is_empty())
+    else {
         return DecodedRichText {
-            text: rich_text.inner_text.trim().to_owned(),
+            text: rich_text.inner_text().trim().to_owned(),
             ..Default::default()
         };
-    }
+    };
 
     let mut ctx = DecodeCtx {
-        elements: &rich_text.elements,
+        elements: dict,
         self_user_id,
         visited: HashSet::new(),
-        seen_media_keys: HashSet::new(),
         seen_mentions: HashSet::new(),
         text: String::new(),
         mentions: Vec::new(),
@@ -53,19 +57,17 @@ pub fn decode_rich_text_with_self(
         }
     } else {
         // 当 element_ids 为空时回退：按确定性排序遍历未被其他节点引用的顶层键。
-        let child_set: HashSet<&str> = rich_text
-            .elements
+        let child_set: HashSet<&str> = dict
             .values()
             .flat_map(|el| el.child_ids.iter().map(String::as_str))
             .collect();
-        let mut roots: Vec<&String> = rich_text
-            .elements
+        let mut roots: Vec<&String> = dict
             .keys()
             .filter(|k| !child_set.contains(k.as_str()))
             .collect();
         roots.sort();
         if roots.is_empty() {
-            roots = rich_text.elements.keys().collect();
+            roots = dict.keys().collect();
             roots.sort();
         }
         for id in roots {
@@ -73,8 +75,7 @@ pub fn decode_rich_text_with_self(
         }
     }
 
-    // 2. 扫描索引数组（`image_ids`、`media_ids`、`at_ids`、`anchor_ids`、`docs_ids`），
-    //    确保扁平结构或未挂入树中的内嵌媒体与提及绝不遗漏。
+    // 2. 扫描索引数组，确保扁平结构或未挂入树中的内嵌媒体、Markdown 与提及绝不遗漏。
     for id in rich_text
         .image_ids
         .iter()
@@ -82,21 +83,23 @@ pub fn decode_rich_text_with_self(
         .chain(&rich_text.at_ids)
         .chain(&rich_text.anchor_ids)
         .chain(&rich_text.docs_ids)
+        .chain(&rich_text.mention_ids)
+        .chain(&rich_text.at_user_group_ids)
+        .chain(&rich_text.markdown_ids)
     {
         if !ctx.visited.contains(id.as_str()) {
             ctx.visit(id);
         }
     }
 
-    // 3. 最后兜底扫描 `elements` 映射中尚未访问到的媒体/附件节点。
-    let mut remaining: Vec<&String> = rich_text
-        .elements
+    // 3. 最后兜底扫描 `dictionary` 中尚未访问到的媒体/附件节点。
+    let mut remaining: Vec<&String> = dict
         .keys()
         .filter(|k| !ctx.visited.contains(k.as_str()))
         .collect();
     remaining.sort();
     for id in remaining {
-        if let Some(el) = rich_text.elements.get(id)
+        if let Some(el) = dict.get(id)
             && is_media_element(el)
         {
             ctx.visit(id);
@@ -105,7 +108,7 @@ pub fn decode_rich_text_with_self(
 
     let cleaned_text = clean_whitespace(&ctx.text);
     let final_text = if cleaned_text.is_empty() {
-        rich_text.inner_text.trim().to_owned()
+        rich_text.inner_text().trim().to_owned()
     } else {
         cleaned_text
     };
@@ -122,7 +125,6 @@ struct DecodeCtx<'a> {
     elements: &'a HashMap<String, im::RichTextElement>,
     self_user_id: &'a str,
     visited: HashSet<String>,
-    seen_media_keys: HashSet<String>,
     seen_mentions: HashSet<(String, String)>,
     text: String,
     mentions: Vec<Mention>,
@@ -139,130 +141,124 @@ impl DecodeCtx<'_> {
             return;
         };
 
-        let tag = im::RichTextElementTag::try_from(el.tag)
-            .unwrap_or(im::RichTextElementTag::RichTextTagUnknown);
+        let tag = el.tag();
+        let prop_bytes = el.property();
 
         match tag {
-            im::RichTextElementTag::RichTextTagText => {
-                if let Some(prop) = resolve_text_property(el) {
-                    self.text.push_str(&prop.content);
+            im::RichTextElementTag::RichTextTagText
+            | im::RichTextElementTag::RichTextTagB
+            | im::RichTextElementTag::RichTextTagI
+            | im::RichTextElementTag::RichTextTagU => {
+                if let Some(prop) = decode_text_property(prop_bytes) {
+                    self.text.push_str(prop.content());
                 }
                 self.visit_children(el);
             }
             im::RichTextElementTag::RichTextTagImg => {
-                if let Some(prop) = resolve_image_property(el) {
-                    let key = prop.origin_key.trim().to_owned();
+                if let Some(prop) = decode_image_property(prop_bytes) {
+                    let key = resolve_image_property_key(&prop);
+                    let (v2_w, v2_h) = prop
+                        .image
+                        .as_ref()
+                        .map(image_set_v2_dimensions)
+                        .unwrap_or((None, None));
+                    let width = positive_u32(prop.origin_width)
+                        .or_else(|| positive_u32(prop.width))
+                        .or(v2_w);
+                    let height = positive_u32(prop.origin_height)
+                        .or_else(|| positive_u32(prop.height))
+                        .or(v2_h);
+                    let encrypted = !prop.cipher.is_empty()
+                        || prop.cipher_type > 0
+                        || prop
+                            .image
+                            .as_ref()
+                            .is_some_and(|v2| !v2.crypto.is_empty())
+                        || key.starts_with("enc_");
                     let idx = self.push_attachment(Attachment {
                         index: 0,
                         kind: AttachmentKind::Image,
                         media_key: key,
-                        mime: non_empty(&prop.mime),
-                        width: positive_u32(prop.origin_width),
-                        height: positive_u32(prop.origin_height),
-                        size: positive_u64(prop.size),
+                        mime: None,
+                        width,
+                        height,
+                        size: positive_u64(prop.origin_size),
                         filename: non_empty(&prop.alt),
-                        encrypted: false,
+                        encrypted,
                     });
-                    self.push_inline_token(&format!("[图片 #{idx}]"));
+                    if encrypted {
+                        self.push_inline_token(&format!("[加密图片 #{idx}]"));
+                    } else {
+                        self.push_inline_token(&format!("[图片 #{idx}]"));
+                    }
                 }
                 self.visit_children(el);
             }
             im::RichTextElementTag::RichTextTagMedia => {
-                if let Some(prop) = resolve_media_property(el) {
+                if let Some(prop) = decode_media_property(prop_bytes) {
+                    let cover = prop
+                        .image
+                        .as_ref()
+                        .and_then(|c| c.origin.as_ref().or(c.middle.as_ref()));
+                    let encrypted = !prop.crypto.is_empty() || !prop.crypto_token.trim().is_empty();
                     let idx = self.push_attachment(Attachment {
                         index: 0,
                         kind: AttachmentKind::Media,
                         media_key: prop.key.trim().to_owned(),
                         mime: non_empty(&prop.mime),
-                        width: prop
-                            .cover
-                            .as_ref()
-                            .and_then(|c| c.origin.as_ref())
-                            .and_then(|o| positive_u32(o.width)),
-                        height: prop
-                            .cover
-                            .as_ref()
-                            .and_then(|c| c.origin.as_ref())
-                            .and_then(|o| positive_u32(o.height)),
+                        width: cover.and_then(|o| positive_u32(o.width)),
+                        height: cover.and_then(|o| positive_u32(o.height)),
                         size: positive_u64(prop.size),
                         filename: non_empty(&prop.name),
-                        encrypted: prop.encrypted,
+                        encrypted,
                     });
                     self.push_inline_token(&format!("[视频 #{idx}]"));
                 }
                 self.visit_children(el);
             }
-            im::RichTextElementTag::RichTextTagFile => {
-                if let Some(prop) = resolve_file_property(el) {
-                    let idx = self.push_attachment(Attachment {
-                        index: 0,
-                        kind: AttachmentKind::File,
-                        media_key: prop.key.trim().to_owned(),
-                        mime: non_empty(&prop.mime),
-                        width: None,
-                        height: None,
-                        size: positive_u64(prop.size),
-                        filename: non_empty(&prop.name),
-                        encrypted: prop.encrypted,
-                    });
-                    self.push_inline_token(&format!("[文件 #{idx}]"));
-                }
-                self.visit_children(el);
-            }
             im::RichTextElementTag::RichTextTagEmotion => {
-                if let Some(prop) = resolve_emotion_property(el) {
+                if let Some(prop) = decode_emotion_property(prop_bytes) {
                     let key = prop.key.trim().to_owned();
-                    let desc = prop.description.trim();
                     if !key.is_empty() {
                         let idx = self.push_attachment(Attachment {
                             index: 0,
                             kind: AttachmentKind::Sticker,
-                            media_key: key,
+                            media_key: key.clone(),
                             mime: None,
                             width: None,
                             height: None,
                             size: None,
-                            filename: non_empty(desc),
+                            filename: Some(key.clone()),
                             encrypted: false,
                         });
-                        if desc.is_empty() {
-                            self.push_inline_token(&format!("[表情 #{idx}]"));
-                        } else {
-                            self.push_inline_token(&format!("[表情 #{idx}: {desc}]"));
-                        }
-                    } else if !desc.is_empty() {
-                        self.text.push_str(desc);
+                        self.push_inline_token(&format!("[表情 #{idx}: {key}]"));
                     }
                 }
                 self.visit_children(el);
             }
-            im::RichTextElementTag::RichTextTagAt | im::RichTextElementTag::RichTextTagMention => {
-                if let Some(prop) = resolve_at_property(el) {
-                    let raw_name = prop.at_content.trim().trim_start_matches('@').trim();
+            im::RichTextElementTag::RichTextTagAt => {
+                if let Some(prop) = decode_at_property(prop_bytes) {
+                    let user_id = prop.user_id().trim();
+                    let is_all = user_id.eq_ignore_ascii_case("all");
+                    let raw_name = prop.content().trim().trim_start_matches('@').trim();
                     let display_name = if raw_name.is_empty() {
-                        if prop.is_all {
+                        if is_all {
                             "所有人".to_owned()
                         } else {
-                            prop.user_id.clone()
+                            user_id.to_owned()
                         }
                     } else {
                         raw_name.to_owned()
                     };
-                    if prop.is_all || prop.user_id.eq_ignore_ascii_case("all") {
+                    if is_all {
                         self.has_at_all = true;
                     }
-                    let is_me =
-                        !self.self_user_id.is_empty() && prop.user_id == self.self_user_id;
-                    if !prop.user_id.is_empty() || prop.is_all {
-                        let uid = if prop.user_id.is_empty() {
-                            "all".to_owned()
-                        } else {
-                            prop.user_id.clone()
-                        };
-                        let dedup_key = (uid.clone(), display_name.clone());
+                    let is_me = !self.self_user_id.is_empty() && user_id == self.self_user_id;
+                    if !user_id.is_empty() {
+                        let dedup_key = (user_id.to_owned(), display_name.clone());
                         if self.seen_mentions.insert(dedup_key) {
                             self.mentions.push(Mention {
-                                user_id: uid,
+                                user_id: user_id.to_owned(),
                                 name: display_name.clone(),
                                 is_me,
                             });
@@ -273,14 +269,59 @@ impl DecodeCtx<'_> {
                 }
                 self.visit_children(el);
             }
-            im::RichTextElementTag::RichTextTagA
-            | im::RichTextElementTag::RichTextTagLink
-            | im::RichTextElementTag::RichTextTagDocs => {
-                if let Some(prop) = resolve_anchor_property(el) {
-                    let label = non_empty(&prop.text_content)
-                        .or_else(|| non_empty(&prop.content))
+            im::RichTextElementTag::RichTextTagMention => {
+                if let Some(prop) = decode_mention_property(prop_bytes) {
+                    let raw_name = prop.content.trim().trim_start_matches('@').trim();
+                    let uid = prop
+                        .item
+                        .as_ref()
+                        .map(|i| i.id.trim())
                         .unwrap_or_default();
-                    let href = prop.href.trim();
+                    let display_name = if raw_name.is_empty() {
+                        uid.to_owned()
+                    } else {
+                        raw_name.to_owned()
+                    };
+                    if !uid.is_empty() {
+                        let is_me = !self.self_user_id.is_empty() && uid == self.self_user_id;
+                        let dedup_key = (uid.to_owned(), display_name.clone());
+                        if self.seen_mentions.insert(dedup_key) {
+                            self.mentions.push(Mention {
+                                user_id: uid.to_owned(),
+                                name: display_name.clone(),
+                                is_me,
+                            });
+                        }
+                    }
+                    if !display_name.is_empty() {
+                        self.text.push('@');
+                        self.text.push_str(&display_name);
+                    }
+                } else if let Some(prop) = decode_at_property(prop_bytes) {
+                    let raw_name = prop.content().trim().trim_start_matches('@').trim();
+                    if !raw_name.is_empty() {
+                        self.text.push('@');
+                        self.text.push_str(raw_name);
+                    }
+                }
+                self.visit_children(el);
+            }
+            im::RichTextElementTag::RichTextTagAtUserGroup => {
+                if let Some(prop) = decode_at_user_group_property(prop_bytes) {
+                    let name = prop.default_group_name.trim();
+                    if !name.is_empty() {
+                        self.text.push('@');
+                        self.text.push_str(name);
+                    }
+                }
+                self.visit_children(el);
+            }
+            im::RichTextElementTag::RichTextTagA | im::RichTextElementTag::RichTextTagDocs => {
+                if let Some(prop) = decode_anchor_property(prop_bytes) {
+                    let label = non_empty(&prop.text_content)
+                        .or_else(|| non_empty(prop.content()))
+                        .unwrap_or_default();
+                    let href = prop.href().trim();
                     match (label.is_empty(), href.is_empty()) {
                         (false, false) if label != href => {
                             self.text.push_str(&label);
@@ -295,11 +336,25 @@ impl DecodeCtx<'_> {
                 }
                 self.visit_children(el);
             }
+            im::RichTextElementTag::RichTextTagLink => {
+                if let Some(prop) = decode_link_property(prop_bytes) {
+                    let url = prop.url.trim();
+                    if !url.is_empty() {
+                        self.text.push_str(url);
+                    }
+                } else if let Some(prop) = decode_anchor_property(prop_bytes) {
+                    let href = prop.href().trim();
+                    if !href.is_empty() {
+                        self.text.push_str(href);
+                    }
+                }
+                self.visit_children(el);
+            }
             im::RichTextElementTag::RichTextTagCodeBlock => {
                 self.ensure_newline();
-                if let Some(prop) = resolve_code_block_property(el) {
+                if let Some(prop) = decode_code_block_property(prop_bytes) {
                     self.text.push_str("```");
-                    self.text.push_str(prop.language.trim());
+                    self.text.push_str(code_block_v1_language_name(prop.language));
                     self.text.push('\n');
                     self.text.push_str(&prop.content);
                     if !prop.content.ends_with('\n') {
@@ -316,10 +371,88 @@ impl DecodeCtx<'_> {
                 }
                 self.ensure_newline();
             }
+            im::RichTextElementTag::RichTextTagCodeBlockV2 => {
+                self.ensure_newline();
+                if let Some(prop) = decode_code_block_v2_property(prop_bytes) {
+                    self.text.push_str("```");
+                    self.text.push_str(code_block_v2_language_name(prop.language));
+                    self.text.push('\n');
+                    let lines: Vec<String> = prop
+                        .contents
+                        .iter()
+                        .map(|line| {
+                            line.contents
+                                .iter()
+                                .map(|seg| seg.content.as_str())
+                                .collect::<String>()
+                        })
+                        .collect();
+                    let joined = lines.join("\n");
+                    self.text.push_str(&joined);
+                    if !joined.ends_with('\n') {
+                        self.text.push('\n');
+                    }
+                    self.text.push_str("```");
+                } else {
+                    self.text.push_str("```\n");
+                    self.visit_children(el);
+                    if !self.text.ends_with('\n') {
+                        self.text.push('\n');
+                    }
+                    self.text.push_str("```");
+                }
+                self.ensure_newline();
+            }
+            im::RichTextElementTag::RichTextTagMarkdown => {
+                if let Some(prop) = decode_markdown_property(prop_bytes) {
+                    if prop.is_at_all {
+                        self.has_at_all = true;
+                    }
+                    for uid in &prop.at_user_ids {
+                        let uid_str = uid.to_string();
+                        let is_me =
+                            !self.self_user_id.is_empty() && uid_str == self.self_user_id;
+                        let dedup_key = (uid_str.clone(), uid_str.clone());
+                        if self.seen_mentions.insert(dedup_key) {
+                            self.mentions.push(Mention {
+                                user_id: uid_str.clone(),
+                                name: uid_str,
+                                is_me,
+                            });
+                        }
+                    }
+                    let mut img_keys: Vec<(&String, &im::ImageSetV2)> =
+                        prop.images.iter().collect();
+                    img_keys.sort_by(|(a, _), (b, _)| a.cmp(b));
+                    for (_, img_v2) in img_keys {
+                        let key = img_v2.image_key.trim();
+                        if !key.is_empty() {
+                            let (width, height) = image_set_v2_dimensions(img_v2);
+                            self.push_attachment(Attachment {
+                                index: 0,
+                                kind: AttachmentKind::Image,
+                                media_key: key.to_owned(),
+                                mime: None,
+                                width,
+                                height,
+                                size: None,
+                                filename: None,
+                                encrypted: !img_v2.crypto.is_empty(),
+                            });
+                        }
+                    }
+                    if !prop.content.is_empty() {
+                        self.ensure_newline();
+                        self.text.push_str(&prop.content);
+                        self.ensure_newline();
+                    }
+                }
+                self.visit_children(el);
+            }
             im::RichTextElementTag::RichTextTagCode => {
-                if let Some(prop) = resolve_text_property(el) {
+                if let Some(prop) = decode_text_property(prop_bytes) {
                     self.text.push('`');
-                    self.text.push_str(&prop.content);
+                    self.text.push_str(prop.content());
                     self.text.push('`');
                 } else if !el.child_ids.is_empty() {
                     self.text.push('`');
@@ -350,61 +483,35 @@ impl DecodeCtx<'_> {
             | im::RichTextElementTag::RichTextTagH1
             | im::RichTextElementTag::RichTextTagH2
             | im::RichTextElementTag::RichTextTagH3
+            | im::RichTextElementTag::RichTextTagH4
+            | im::RichTextElementTag::RichTextTagH5
+            | im::RichTextElementTag::RichTextTagH6
             | im::RichTextElementTag::RichTextTagUl
-            | im::RichTextElementTag::RichTextTagOl => {
+            | im::RichTextElementTag::RichTextTagOl
+            | im::RichTextElementTag::RichTextTagTable
+            | im::RichTextElementTag::RichTextTagTableRow => {
                 self.ensure_newline();
-                if let Some(prop) = resolve_text_property(el) {
-                    self.text.push_str(&prop.content);
+                if let Some(prop) = decode_text_property(prop_bytes) {
+                    self.text.push_str(prop.content());
                 }
                 self.visit_children(el);
                 self.ensure_newline();
             }
-            im::RichTextElementTag::RichTextTagB
-            | im::RichTextElementTag::RichTextTagI
-            | im::RichTextElementTag::RichTextTagU
+            im::RichTextElementTag::RichTextTagTableCell => {
+                if !self.text.is_empty() && !self.text.ends_with('\n') && !self.text.ends_with(' ') {
+                    self.text.push_str(" | ");
+                }
+                if let Some(prop) = decode_text_property(prop_bytes) {
+                    self.text.push_str(prop.content());
+                }
+                self.visit_children(el);
+            }
+            im::RichTextElementTag::RichTextTagButton
+            | im::RichTextElementTag::RichTextTagTime
+            | im::RichTextElementTag::RichTextTagReaction
             | im::RichTextElementTag::RichTextTagUnknown => {
-                // 未知标签或行内样式标签：优先检查强类型兜底属性字段，再递归遍历子节点。
-                if let Some(prop) = &el.image_property {
-                    let idx = self.push_attachment(Attachment {
-                        index: 0,
-                        kind: AttachmentKind::Image,
-                        media_key: prop.origin_key.trim().to_owned(),
-                        mime: non_empty(&prop.mime),
-                        width: positive_u32(prop.origin_width),
-                        height: positive_u32(prop.origin_height),
-                        size: positive_u64(prop.size),
-                        filename: non_empty(&prop.alt),
-                        encrypted: false,
-                    });
-                    self.push_inline_token(&format!("[图片 #{idx}]"));
-                } else if let Some(prop) = &el.media_property {
-                    let idx = self.push_attachment(Attachment {
-                        index: 0,
-                        kind: AttachmentKind::Media,
-                        media_key: prop.key.trim().to_owned(),
-                        mime: non_empty(&prop.mime),
-                        width: None,
-                        height: None,
-                        size: positive_u64(prop.size),
-                        filename: non_empty(&prop.name),
-                        encrypted: prop.encrypted,
-                    });
-                    self.push_inline_token(&format!("[视频 #{idx}]"));
-                } else if let Some(prop) = &el.file_property {
-                    let idx = self.push_attachment(Attachment {
-                        index: 0,
-                        kind: AttachmentKind::File,
-                        media_key: prop.key.trim().to_owned(),
-                        mime: non_empty(&prop.mime),
-                        width: None,
-                        height: None,
-                        size: positive_u64(prop.size),
-                        filename: non_empty(&prop.name),
-                        encrypted: prop.encrypted,
-                    });
-                    self.push_inline_token(&format!("[文件 #{idx}]"));
-                } else if let Some(prop) = resolve_text_property(el) {
-                    self.text.push_str(&prop.content);
+                if let Some(prop) = decode_text_property(prop_bytes) {
+                    self.text.push_str(prop.content());
                 }
                 self.visit_children(el);
             }
@@ -428,9 +535,6 @@ impl DecodeCtx<'_> {
         }
         let idx = (self.attachments.len() as u32) + 1;
         attachment.index = idx;
-        if !attachment.media_key.is_empty() {
-            self.seen_media_keys.insert(attachment.media_key.clone());
-        }
         self.attachments.push(attachment);
         idx
     }
@@ -454,114 +558,201 @@ impl DecodeCtx<'_> {
 
 fn is_media_element(el: &im::RichTextElement) -> bool {
     matches!(
-        im::RichTextElementTag::try_from(el.tag).ok(),
-        Some(
-            im::RichTextElementTag::RichTextTagImg
-                | im::RichTextElementTag::RichTextTagMedia
-                | im::RichTextElementTag::RichTextTagFile
-                | im::RichTextElementTag::RichTextTagEmotion
-        )
-    ) || el.image_property.is_some()
-        || el.media_property.is_some()
-        || el.file_property.is_some()
-        || el.emotion_property.is_some()
+        el.tag(),
+        im::RichTextElementTag::RichTextTagImg
+            | im::RichTextElementTag::RichTextTagMedia
+            | im::RichTextElementTag::RichTextTagEmotion
+    )
 }
 
-fn resolve_text_property(el: &im::RichTextElement) -> Option<im::TextProperty> {
-    if let Some(prop) = &el.text_property {
-        return Some(prop.clone());
+pub(crate) fn image_set_v2_dimensions(v2: &im::ImageSetV2) -> (Option<u32>, Option<u32>) {
+    // 优先采用 ORIGIN(1) 原始裁剪属性，其次取首个具备有效宽高的条目。
+    let preferred = v2
+        .images
+        .iter()
+        .find(|item| {
+            item.crop_type == 1
+                && item
+                    .attribute
+                    .as_ref()
+                    .is_some_and(|a| a.width > 0 && a.height > 0)
+        })
+        .or_else(|| {
+            v2.images.iter().find(|item| {
+                item.attribute
+                    .as_ref()
+                    .is_some_and(|a| a.width > 0 && a.height > 0)
+            })
+        });
+    match preferred.and_then(|item| item.attribute.as_ref()) {
+        Some(attr) => (
+            (attr.width > 0).then_some(attr.width),
+            (attr.height > 0).then_some(attr.height),
+        ),
+        None => (None, None),
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::TextProperty::decode(el.property.as_slice())
-        && !prop.content.is_empty()
-    {
-        return Some(prop);
-    }
-    None
 }
 
-fn resolve_at_property(el: &im::RichTextElement) -> Option<im::AtProperty> {
-    if let Some(prop) = &el.at_property {
-        return Some(prop.clone());
-    }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::AtProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
-    }
-    None
+fn resolve_image_property_key(prop: &im::ImageProperty) -> String {
+    non_empty(&prop.origin_key)
+        .or_else(|| prop.image.as_ref().and_then(|v2| non_empty(&v2.image_key)))
+        .or_else(|| non_empty(&prop.middle_key))
+        .or_else(|| non_empty(&prop.thumb_key))
+        .or_else(|| non_empty(&prop.token))
+        .unwrap_or_default()
 }
 
-fn resolve_image_property(el: &im::RichTextElement) -> Option<im::ImageProperty> {
-    if let Some(prop) = &el.image_property {
-        return Some(prop.clone());
+fn decode_text_property(raw: &[u8]) -> Option<im::TextProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::ImageProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
-    }
-    None
+    im::TextProperty::decode(raw)
+        .ok()
+        .filter(|p| !p.content().is_empty())
 }
 
-fn resolve_media_property(el: &im::RichTextElement) -> Option<im::MediaProperty> {
-    if let Some(prop) = &el.media_property {
-        return Some(prop.clone());
+fn decode_at_property(raw: &[u8]) -> Option<im::AtProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::MediaProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
-    }
-    None
+    im::AtProperty::decode(raw).ok()
 }
 
-fn resolve_anchor_property(el: &im::RichTextElement) -> Option<im::AnchorProperty> {
-    if let Some(prop) = &el.anchor_property {
-        return Some(prop.clone());
+fn decode_at_user_group_property(raw: &[u8]) -> Option<im::AtUserGroupProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::AnchorProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
-    }
-    None
+    im::AtUserGroupProperty::decode(raw).ok()
 }
 
-fn resolve_emotion_property(el: &im::RichTextElement) -> Option<im::EmotionProperty> {
-    if let Some(prop) = &el.emotion_property {
-        return Some(prop.clone());
+fn decode_mention_property(raw: &[u8]) -> Option<im::MentionProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::EmotionProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
-    }
-    None
+    im::MentionProperty::decode(raw)
+        .ok()
+        .filter(|p| p.item.is_some() || !p.content.is_empty())
 }
 
-fn resolve_file_property(el: &im::RichTextElement) -> Option<im::FileProperty> {
-    if let Some(prop) = &el.file_property {
-        return Some(prop.clone());
+fn decode_image_property(raw: &[u8]) -> Option<im::ImageProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::FileProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
-    }
-    None
+    im::ImageProperty::decode(raw).ok()
 }
 
-fn resolve_code_block_property(el: &im::RichTextElement) -> Option<im::CodeBlockProperty> {
-    if let Some(prop) = &el.code_block_property {
-        return Some(prop.clone());
+fn decode_media_property(raw: &[u8]) -> Option<im::MediaProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    if !el.property.is_empty()
-        && let Ok(prop) = im::CodeBlockProperty::decode(el.property.as_slice())
-    {
-        return Some(prop);
+    im::MediaProperty::decode(raw).ok()
+}
+
+fn decode_anchor_property(raw: &[u8]) -> Option<im::AnchorProperty> {
+    if raw.is_empty() {
+        return None;
     }
-    None
+    im::AnchorProperty::decode(raw).ok()
+}
+
+fn decode_link_property(raw: &[u8]) -> Option<im::LinkProperty> {
+    if raw.is_empty() {
+        return None;
+    }
+    im::LinkProperty::decode(raw)
+        .ok()
+        .filter(|p| !p.url.trim().is_empty())
+}
+
+fn decode_emotion_property(raw: &[u8]) -> Option<im::EmotionProperty> {
+    if raw.is_empty() {
+        return None;
+    }
+    im::EmotionProperty::decode(raw).ok()
+}
+
+fn decode_code_block_property(raw: &[u8]) -> Option<im::CodeBlockProperty> {
+    if raw.is_empty() {
+        return None;
+    }
+    im::CodeBlockProperty::decode(raw).ok()
+}
+
+fn decode_code_block_v2_property(raw: &[u8]) -> Option<im::CodeBlockV2Property> {
+    if raw.is_empty() {
+        return None;
+    }
+    im::CodeBlockV2Property::decode(raw)
+        .ok()
+        .filter(|p| !p.contents.is_empty())
+}
+
+fn decode_markdown_property(raw: &[u8]) -> Option<im::MarkdownProperty> {
+    if raw.is_empty() {
+        return None;
+    }
+    im::MarkdownProperty::decode(raw).ok()
+}
+
+fn code_block_v1_language_name(lang: i32) -> &'static str {
+    match lang {
+        0 => "javascript",
+        1 => "apache",
+        2 => "bash",
+        3 => "csharp",
+        4 => "cpp",
+        5 => "coffeescript",
+        6 => "html",
+        7 => "xml",
+        8 => "http",
+        9 => "json",
+        10 => "java",
+        11 => "makefile",
+        12 => "markdown",
+        13 => "nginx",
+        14 => "objc",
+        15 => "php",
+        16 => "perl",
+        17 => "python",
+        18 => "ruby",
+        19 => "sql",
+        20 => "shell",
+        21 => "go",
+        22 => "scss",
+        23 => "lua",
+        24 => "django",
+        25 => "kotlin",
+        _ => "",
+    }
+}
+
+fn code_block_v2_language_name(lang: i32) -> &'static str {
+    match lang {
+        6 => "bash",
+        7 => "csharp",
+        8 => "cpp",
+        9 => "c",
+        12 => "css",
+        19 => "dockerfile",
+        23 => "go",
+        26 => "html",
+        30 => "json",
+        31 => "java",
+        32 => "javascript",
+        34 => "kotlin",
+        40 => "markdown",
+        44 => "php",
+        46 => "powershell",
+        48 => "python",
+        51 => "ruby",
+        52 => "rust",
+        55 => "shell",
+        56 => "sql",
+        60 => "typescript",
+        64 => "xml",
+        65 => "yaml",
+        _ => "",
+    }
 }
 
 fn non_empty(s: &str) -> Option<String> {

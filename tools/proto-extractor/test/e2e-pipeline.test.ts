@@ -90,27 +90,43 @@ describe("端到端 CLI 流水线与生成的基线产物", () => {
     assert.ok(descriptorBytes.byteLength > 2000);
     assert.equal(descriptorBytes[0], 0x0a);
 
-    // 校验全部必备核心命令及已知命令编号均存在
+    // 校验全部必备核心命令及已实测验证的飞书线上命令编号均存在
     const byName = new Map(cmdMap.commands.map((c) => [c.name, c]));
     assert.equal(byName.get("Ack")?.cmd, 1);
     assert.equal(byName.get("Ping")?.cmd, 4);
     assert.equal(byName.get("PutMessage")?.cmd, 5);
     assert.equal(byName.get("PushMessages")?.cmd, 6);
+    assert.equal(byName.get("PullMessagesByIds")?.cmd, 8);
+    assert.equal(byName.get("DeleteMessage")?.cmd, 9);
+    assert.equal(byName.get("PutReadMessages")?.cmd, 40);
+    assert.equal(byName.get("PullMessagesByPositions")?.cmd, 43);
+    assert.equal(byName.get("PullChatMembers")?.cmd, 44);
+    assert.equal(byName.get("PullChattersByIds")?.cmd, 46);
+    assert.equal(byName.get("PutP2PChats")?.cmd, 50);
+    assert.equal(byName.get("PutTransmitMessage")?.cmd, 51);
+    assert.equal(byName.get("PullChatsByIds")?.cmd, 64);
     assert.equal(byName.get("PushBatchCopyMessages")?.cmd, 134);
+    assert.equal(byName.get("PullFeedCards")?.cmd, 1000);
+    assert.equal(byName.get("PutMergeForwardMessage")?.cmd, 1201);
     assert.equal(byName.get("PushSid")?.cmd, 6000);
+    assert.equal(byName.get("Search")?.cmd, 11021);
+    assert.equal(byName.get("PullPacketsBySids")?.cmd, 12001);
 
     const requiredNames = [
       "PutMessage",
       "PushMessages",
+      "PullChatMessages",
       "PushBatchCopyMessages",
       "PushSid",
       "PullPacketsBySids",
       "PullMessagesByIds",
       "PullMessagesByPositions",
       "PullChatsByIds",
+      "PullRecentChats",
       "PullFeedCards",
       "PullChattersByIds",
       "PullChatMembers",
+      "PutP2PChats",
       "DeleteMessage",
       "PutReaction",
       "DeleteReaction",
@@ -148,7 +164,7 @@ describe("端到端 CLI 流水线与生成的基线产物", () => {
       }
     }
 
-    // 对深度嵌套的 PushMessagesRequest 执行 JSON <-> Protobuf 往返编解码校验
+    // 对与飞书线上线格式一致的 PushMessagesRequest 执行 JSON <-> Protobuf 往返编解码校验
     const PushMessagesRequest = root.lookupType("larkport.im.v1.PushMessagesRequest");
     const pushPayload = {
       messages: {
@@ -156,27 +172,14 @@ describe("端到端 CLI 流水线与生成的基线产物", () => {
           id: "7446123456789012345",
           type: 2,
           fromId: "7011223344556677889",
-          chatId: "7123456789012345678",
+          channelId: "7123456789012345678",
           position: 819,
-          isAtMe: true,
-          content: {
-            title: "Build alert",
-            text: "Image attached",
-            richText: {
-              elementIds: ["e1"],
-              innerText: "Image attached",
-              elements: {
-                e1: {
-                  tag: 2,
-                  imageKey: "img_v3_02a1_xxxx",
-                },
-              },
-              imageIds: ["e1"],
-            },
-          },
+          isRemoved: false,
         },
       },
-      messagesAtMe: ["7446123456789012345"],
+      messagesAtMe: {
+        "7446123456789012345": true,
+      },
     };
     const encoded = PushMessagesRequest.encode(PushMessagesRequest.fromObject(pushPayload)).finish();
     const roundTripped = PushMessagesRequest.toObject(PushMessagesRequest.decode(encoded), {
@@ -185,10 +188,7 @@ describe("端到端 CLI 流水线与生成的基线产物", () => {
     }) as typeof pushPayload;
 
     assert.equal(roundTripped.messages["7446123456789012345"]?.position, 819);
-    assert.equal(
-      roundTripped.messages["7446123456789012345"]?.content?.richText?.elements["e1"]?.imageKey,
-      "img_v3_02a1_xxxx",
-    );
-    assert.deepEqual(roundTripped.messagesAtMe, ["7446123456789012345"]);
+    assert.equal(roundTripped.messages["7446123456789012345"]?.channelId, "7123456789012345678");
+    assert.deepEqual(roundTripped.messagesAtMe, { "7446123456789012345": true });
   });
 });

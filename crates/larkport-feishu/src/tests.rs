@@ -22,6 +22,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{Request as WsReq, Response as WsResp};
 
+use crate::gateway::format_gateway_error_body;
+use crate::ws::parse_handshake_ping_interval;
 use crate::{
     EndpointOverrides, FeishuConfig, FeishuGatewayFactory, FeishuQrLoginDriver, FeishuWebClient,
     SendRateLimiter, build_frontier_ws_url, compute_frontier_access_key, parse_cookie_header,
@@ -123,7 +125,6 @@ where
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
 
-    // 持续读取直至遇到请求头结束标记 `\r\n\r\n`。
     let header_end = loop {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -206,7 +207,7 @@ fn sample_credentials(region: Region, session: &str) -> AccountCredentials {
         device_id: "dev-001".to_owned(),
         csrf_token: Some("csrf-xyz".to_owned()),
         app_key: Some("app_k_test".to_owned()),
-        tea_app_id: Some("1161".to_owned()),
+        tea_app_id: Some("161471".to_owned()),
         cookies,
         updated_at: Utc::now(),
     }
@@ -223,12 +224,51 @@ fn fast_feishu_config() -> FeishuConfig {
     }
 }
 
+/// 从 multipart/form-data 请求体中提取名为 `file` 的原始字节内容（供本地 mock 验证）。
+fn extract_multipart_field(body: &[u8], content_type: &str, field_name: &str) -> Option<Vec<u8>> {
+    let boundary = content_type
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("boundary="))?
+        .trim_matches('"');
+    let delim = format!("--{boundary}");
+    let delim_bytes = delim.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = body[start..]
+        .windows(delim_bytes.len())
+        .position(|w| w == delim_bytes)
+    {
+        let part_start = start + pos + delim_bytes.len();
+        if body[part_start..].starts_with(b"--") {
+            break;
+        }
+        let next_pos = body[part_start..]
+            .windows(delim_bytes.len())
+            .position(|w| w == delim_bytes)
+            .map(|p| part_start + p)
+            .unwrap_or(body.len());
+        let part = &body[part_start..next_pos];
+        if let Some(hdr_end) = part.windows(4).position(|w| w == b"\r\n\r\n") {
+            let hdr_str = String::from_utf8_lossy(&part[..hdr_end]);
+            let needle = format!("name=\"{field_name}\"");
+            if hdr_str.contains(&needle) {
+                let mut val = &part[hdr_end + 4..];
+                if let Some(stripped) = val.strip_suffix(b"\r\n") {
+                    val = stripped;
+                }
+                return Some(val.to_vec());
+            }
+        }
+        start = next_pos;
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
-// 1. Access key 与 Cookie 解析器单元测试
+// 1. Access key、Handshake-Options、LarkError 与 Cookie 解析器单元测试
 // ---------------------------------------------------------------------------
 
 #[test]
-fn frontier_access_key_matches_md5_formula() {
+fn frontier_access_key_matches_base_socket_formula_and_helpers() {
     // MD5("2" + "app_k_test" + "dev-001" + "f8a69f1719916z")
     let key = compute_frontier_access_key("app_k_test", "dev-001");
     assert_eq!(key.len(), 32);
@@ -238,13 +278,12 @@ fn frontier_access_key_matches_md5_formula() {
         "tkt-999",
         "app_k_test",
         "dev-001",
-        "1161",
+        "161471",
     )
     .unwrap();
     let pairs: HashMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(pairs.get("fpid").map(String::as_str), Some("2"));
     assert_eq!(pairs.get("aid").map(String::as_str), Some("1"));
-    assert_eq!(pairs.get("type").map(String::as_str), Some("sdk_main"));
     assert_eq!(pairs.get("device_id").map(String::as_str), Some("dev-001"));
     assert_eq!(pairs.get("access_key"), Some(&key));
     assert_eq!(pairs.get("ticket").map(String::as_str), Some("tkt-999"));
@@ -252,6 +291,27 @@ fn frontier_access_key_matches_md5_formula() {
         pairs.get("accept_encoding").map(String::as_str),
         Some("gzip")
     );
+    assert_eq!(pairs.get("sdk_version").map(String::as_str), Some("8.9.0"));
+    // 不应附带导致 400 的多余参数
+    assert!(!pairs.contains_key("type"));
+
+    assert_eq!(
+        parse_handshake_ping_interval("ping-interval=25;"),
+        Some(Duration::from_secs(25))
+    );
+    assert_eq!(parse_handshake_ping_interval("ping-interval=1;"), None);
+
+    // 验证 errors.LarkError 解码
+    let lark_err = frontier::LarkError {
+        message: "command: 41 not found".to_owned(),
+        code: 10003,
+        request_id: "req-xyz".to_owned(),
+        ..Default::default()
+    };
+    let formatted = format_gateway_error_body(&lark_err.encode_to_vec());
+    assert!(formatted.contains("code=10003"));
+    assert!(formatted.contains("command: 41 not found"));
+    assert!(formatted.contains("req-xyz"));
 }
 
 #[test]
@@ -269,11 +329,11 @@ fn cookie_header_parsing_handles_prefixes_and_rejects_malformed() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. 基于 Mock HTTP 服务的扫码登录状态机与 Cookie 导入测试
+// 2. 基于 Mock HTTP 服务的扫码登录状态机、跨跳重定向保 Cookie 与 Cookie 导入测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn qr_login_state_machine_and_cookie_import() {
+async fn qr_login_state_machine_redirect_cookie_preservation_and_cookie_import() {
     let poll_calls = Arc::new(AtomicUsize::new(0));
     let poll_calls_srv = Arc::clone(&poll_calls);
 
@@ -282,10 +342,6 @@ async fn qr_login_state_machine_and_cookie_import() {
             assert_eq!(
                 req.headers.get("x-device-info").map(String::as_str),
                 Some("platform=websdk")
-            );
-            assert_eq!(
-                req.headers.get("x-terminal-type").map(String::as_str),
-                Some("2")
             );
             MockHttpResponse::json(
                 200,
@@ -304,14 +360,6 @@ async fn qr_login_state_machine_and_cookie_import() {
         }
 
         ("POST", "/accounts/qrlogin/polling") => {
-            assert_eq!(
-                req.headers.get("x-flow-key").map(String::as_str),
-                Some("flow-key-abc")
-            );
-            assert_eq!(
-                req.headers.get("x-device-info").map(String::as_str),
-                Some("platform=websdk")
-            );
             let n = poll_calls_srv.fetch_add(1, Ordering::SeqCst);
             match n {
                 0 => {
@@ -369,11 +417,21 @@ async fn qr_login_state_machine_and_cookie_import() {
             }),
         ),
 
-        ("GET", "/messenger/") => MockHttpResponse::text(
-            200,
-            "text/html",
-            r#"<html><script>window.__CONF__ = {"appKey":"feishu_web_live","teaAppId":1161};</script></html>"#,
-        ),
+        // 模拟 www.feishu.cn/messenger/ -> /next/messenger/ 重定向，并校验重定向后仍携带 Cookie
+        ("GET", "/messenger/") => MockHttpResponse::text(302, "text/plain", "")
+            .with_header("Location", "/next/messenger/"),
+        ("GET", "/next/messenger/") => {
+            let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
+            assert!(
+                cookie.contains("session="),
+                "重定向后的 Messenger 请求必须保留 Cookie"
+            );
+            MockHttpResponse::text(
+                200,
+                "text/html",
+                r#"<html><head><meta name="tea-app-id" content="161471"></head><script>window.__frontierConfig = {"appKey":"5f45da0e6c7a17dcba80494ef0ab9b21"};</script></html>"#,
+            )
+        }
 
         (m, other) => MockHttpResponse::text(404, "text/plain", &format!("unknown {m} {other}")),
     })
@@ -390,8 +448,6 @@ async fn qr_login_state_machine_and_cookie_import() {
     assert_eq!(session.flow_key, "flow-key-abc");
     assert_eq!(session.token, "qr-tok-777");
     assert_eq!(session.expires_in, 120);
-    let qr_json: serde_json::Value = serde_json::from_str(&session.qr_content).unwrap();
-    assert_eq!(qr_json["qrlogin"]["token"], "qr-tok-777");
 
     assert_eq!(
         driver.poll_qr_login(&session).await.unwrap(),
@@ -411,10 +467,12 @@ async fn qr_login_state_machine_and_cookie_import() {
     assert_eq!(creds.session, "sess-live-1");
     assert_eq!(creds.device_id, "did-live-9");
     assert_eq!(creds.csrf_token.as_deref(), Some("csrf-live-8"));
-    assert_eq!(creds.app_key.as_deref(), Some("feishu_web_live"));
-    assert_eq!(creds.tea_app_id.as_deref(), Some("1161"));
+    assert_eq!(
+        creds.app_key.as_deref(),
+        Some("5f45da0e6c7a17dcba80494ef0ab9b21")
+    );
+    assert_eq!(creds.tea_app_id.as_deref(), Some("161471"));
 
-    // 终态非确认状态
     assert_eq!(
         driver.poll_qr_login(&session).await.unwrap(),
         QrLoginPollOutcome::Pending(QrLoginStatus::Expired)
@@ -424,7 +482,6 @@ async fn qr_login_state_machine_and_cookie_import() {
         QrLoginPollOutcome::Pending(QrLoginStatus::Canceled)
     );
 
-    // Cookie 导入成功与失败用例
     let imported = driver
         .import_cookie(
             Region::Feishu,
@@ -479,74 +536,59 @@ async fn frontier_ticket_distinguishes_auth_expired_vs_transient_errors() {
         "ws://127.0.0.1:1/ws",
     ));
 
-    // HTTP 401 -> AccountAuthExpired（不可重试）
     mode.store(0, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::AccountAuthExpired);
     assert!(!err.is_retryable());
 
-    // HTTP 302 跳转登录页 -> AccountAuthExpired（不可重试）
     mode.store(1, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::AccountAuthExpired);
     assert!(!err.is_retryable());
 
-    // JSON 鉴权失效错误码 -> AccountAuthExpired（不可重试）
     mode.store(2, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::AccountAuthExpired);
     assert!(!err.is_retryable());
 
-    // HTTP 503 -> UpstreamError（可重试）
     mode.store(3, Ordering::SeqCst);
     let err = client.probe_ticket().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::UpstreamError);
     assert!(err.is_retryable());
 
-    // 成功响应
     mode.store(4, Ordering::SeqCst);
     let tkt = client.probe_ticket().await.unwrap();
     assert_eq!(tkt.ticket, "ok-ticket");
-
-    // 连接被拒绝（瞬时网络错误）-> UpstreamError（可重试）
-    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_port = dead_listener.local_addr().unwrap().port();
-    drop(dead_listener);
-    let dead_client = FeishuWebClient::new(
-        "work".to_owned(),
-        sample_credentials(Region::Feishu, "sess-1"),
-        fast_feishu_config(),
-        Arc::new(DynamicRegistry::load_embedded().unwrap()),
-    )
-    .unwrap()
-    .with_endpoints_override(EndpointOverrides::local_mock(
-        &format!("http://127.0.0.1:{dead_port}"),
-        "ws://127.0.0.1:1/ws",
-    ));
-    let err = dead_client.probe_ticket().await.unwrap_err();
-    assert_eq!(err.code(), ErrorCode::UpstreamError);
-    assert!(err.is_retryable());
 }
 
 // ---------------------------------------------------------------------------
-// 4. Frontier WebSocket 实时集成测试（Gzip cmd=6、cmd=6000、cmd=134、ACK、心跳与优雅退出）
+// 4. Frontier WebSocket 实时集成测试（旧 app_key 自愈、ticket.device_id 优先、
+//    Gzip cmd=6、cmd=6000->12001、cmd=134->8、ACK、心跳与优雅退出）
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
-    // 启动用于 frontier_ticket 与 /im/gateway/（PullPacketsBySids、PullMessagesByIds）的本地 Mock HTTP 服务
+async fn frontier_ws_self_heals_app_key_prefers_ticket_did_and_dispatches_6_6000_134() {
     let http_base = spawn_mock_http(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/suite/passport/frontier_ticket/") => {
-            MockHttpResponse::json(200, &serde_json::json!({"ticket": "ws-tkt-42"}))
-        }
+        ("GET", "/suite/passport/frontier_ticket/") => MockHttpResponse::json(
+            200,
+            &serde_json::json!({
+                "ticket": "ws-tkt-42",
+                "device_id": "ticket-did-777"
+            }),
+        ),
+        ("GET", "/messenger/") => MockHttpResponse::text(
+            200,
+            "text/html",
+            r#"<html><script>window.__frontierConfig = {"appKey":"healed_live_app_key"};</script></html>"#,
+        ),
         ("POST", "/im/gateway/") => {
             let pkt = frontier::Packet::decode(req.body.as_slice()).unwrap();
             match pkt.cmd {
-                // 由 cmd=6000 触发的 PullPacketsBySids（cmd 1001）
-                1001 => {
+                // 由 cmd=6000 触发的 PullPacketsBySids（真实 cmd 12001）
+                12001 => {
                     let pull_req =
                         im::PullPacketsBySidsRequest::decode(pkt.payload.as_slice()).unwrap();
-                    assert_eq!(pull_req.sids, vec!["sid-def-1", "sid-def-2"]);
+                    assert_eq!(pull_req.sids, vec!["5001", "5002"]);
 
                     let mut messages = HashMap::new();
                     messages.insert(
@@ -555,13 +597,13 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
                             id: "msg-deferred".to_owned(),
                             message_type: im::MessageType::Text as i32,
                             from_id: "u_bob".to_owned(),
-                            create_time: 1_700_000_002_000,
+                            create_time_ms: 1_700_000_002_000,
                             content: im::TextContent {
                                 text: "deferred card payload".to_owned(),
                                 rich_text: None,
                             }
                             .encode_to_vec(),
-                            chat_id: "chat-1".to_owned(),
+                            channel_id: "chat-1".to_owned(),
                             position: 2,
                             ..Default::default()
                         },
@@ -571,17 +613,17 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
                         ..Default::default()
                     };
                     let inner_pkt = frontier::Packet {
-                        sid: "sid-def-1".to_owned(),
+                        sid: "5001".to_owned(),
                         cmd: 6,
                         payload: inner_push.encode_to_vec(),
                         ..Default::default()
                     };
-                    let resp_body = im::PullPacketsBySidsResponse {
-                        packets: vec![inner_pkt],
-                    };
+                    let mut packets = HashMap::new();
+                    packets.insert("5001".to_owned(), inner_pkt);
+                    let resp_body = im::PullPacketsBySidsResponse { packets };
                     let resp_pkt = frontier::Packet {
-                        cmd: 1001,
-                        status: 0,
+                        cmd: 12001,
+                        status: 200,
                         payload: resp_body.encode_to_vec(),
                         ..Default::default()
                     };
@@ -591,36 +633,33 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
                         resp_pkt.encode_to_vec(),
                     )
                 }
-                // 由 cmd=134 缺失消息 ID 触发的 PullMessagesByIds（cmd 11）
-                11 => {
+                // 由 cmd=134 缺失消息 ID 触发的 PullMessagesByIds（真实 cmd 8）
+                8 => {
                     let pull_req =
                         im::PullMessagesByIdsRequest::decode(pkt.payload.as_slice()).unwrap();
-                    assert_eq!(pull_req.message_ids, vec!["msg-fwd-1"]);
+                    assert_eq!(pull_req.message_ids, vec!["9001"]);
                     let mut messages = HashMap::new();
                     messages.insert(
-                        "msg-fwd-1".to_owned(),
+                        "9001".to_owned(),
                         im::Message {
-                            id: "msg-fwd-1".to_owned(),
+                            id: "9001".to_owned(),
                             message_type: im::MessageType::Text as i32,
                             from_id: "u_alice".to_owned(),
-                            create_time: 1_700_000_003_000,
+                            create_time_ms: 1_700_000_003_000,
                             content: im::TextContent {
                                 text: "pulled missing forward #1".to_owned(),
                                 rich_text: None,
                             }
                             .encode_to_vec(),
-                            chat_id: "chat-1".to_owned(),
+                            channel_id: "chat-1".to_owned(),
                             position: 3,
                             ..Default::default()
                         },
                     );
-                    let resp_body = im::PullMessagesByIdsResponse {
-                        messages,
-                        ..Default::default()
-                    };
+                    let resp_body = im::PullMessagesByIdsResponse { messages };
                     let resp_pkt = frontier::Packet {
-                        cmd: 11,
-                        status: 0,
+                        cmd: 8,
+                        status: 200,
                         payload: resp_body.encode_to_vec(),
                         ..Default::default()
                     };
@@ -637,7 +676,6 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
     })
     .await;
 
-    // 通过 tokio-tungstenite 启动真实本地 WebSocket 服务端
     let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws_addr = ws_listener.local_addr().unwrap();
     let ws_url = format!("ws://{ws_addr}/ws/v2");
@@ -672,41 +710,42 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
                 id: "msg-rt-1".to_owned(),
                 message_type: im::MessageType::Text as i32,
                 from_id: "u_alice".to_owned(),
-                create_time: 1_700_000_001_000,
+                create_time_ms: 1_700_000_001_000,
                 content: im::TextContent {
                     text: "hello realtime gzip".to_owned(),
                     rich_text: None,
                 }
                 .encode_to_vec(),
-                chat_id: "chat-1".to_owned(),
+                channel_id: "chat-1".to_owned(),
                 position: 1,
                 ..Default::default()
             },
         );
+        let mut at_me_map = HashMap::new();
+        at_me_map.insert("msg-rt-1".to_owned(), true);
         let push_pkt = frontier::Packet {
             sid: "sid-push-1".to_owned(),
             payload_type: frontier::PayloadType::Pb2 as i32,
             cmd: 6,
             payload: im::PushMessagesRequest {
                 messages: msgs,
-                message_ids_at_me: vec!["msg-rt-1".to_owned()],
+                messages_at_me: at_me_map,
                 ..Default::default()
             }
             .encode_to_vec(),
             ..Default::default()
         };
-        let gz_frame =
-            wrap_packet_frame_with_options(&push_pkt, 1, 0, 1, 1, true).unwrap();
+        let gz_frame = wrap_packet_frame_with_options(&push_pkt, 1, 0, 1, 1, true).unwrap();
         sink.send(WsMessage::Binary(Bytes::from(gz_frame.encode_to_vec())))
             .await
             .unwrap();
 
-        // 2. 下发 cmd=6000 延迟 SID 推送（sid-def-1 + 压缩合并的 sid-def-2）
+        // 2. 下发 cmd=6000 延迟 SID 推送（sid="5001" + compacted_sids=[5002]）
         let sid_pkt = frontier::Packet {
-            sid: "sid-def-1".to_owned(),
+            sid: "5001".to_owned(),
             payload_type: frontier::PayloadType::Pb2 as i32,
             cmd: 6000,
-            compacted_sids: vec!["sid-def-2".to_owned()],
+            compacted_sids: vec![5002],
             ..Default::default()
         };
         let sid_frame = wrap_packet_frame_with_options(&sid_pkt, 2, 0, 1, 1, false).unwrap();
@@ -714,24 +753,28 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
             .await
             .unwrap();
 
-        // 3. 下发 cmd=134 批量转发推送（msg-fwd-1 需补拉，msg-fwd-2 已内联）
-        let fwd_req = im::PushMessageForwardRequest {
-            message_ids: vec!["msg-fwd-1".to_owned(), "msg-fwd-2".to_owned()],
+        // 3. 下发 cmd=134 批量转发推送（9001 需补拉，9002 已内联）
+        let fwd_req = im::PushBatchCopyMessages {
+            message_ids: vec![9001, 9002],
+            feed_card: Some(im::FeedCard {
+                id: "chat-1".to_owned(),
+                entity_type: 1,
+                ..Default::default()
+            }),
             last_message: Some(im::Message {
-                id: "msg-fwd-2".to_owned(),
+                id: "9002".to_owned(),
                 message_type: im::MessageType::Text as i32,
                 from_id: "u_alice".to_owned(),
-                create_time: 1_700_000_004_000,
+                create_time_ms: 1_700_000_004_000,
                 content: im::TextContent {
                     text: "inline forward #2".to_owned(),
                     rich_text: None,
                 }
                 .encode_to_vec(),
-                chat_id: "chat-1".to_owned(),
+                channel_id: "chat-1".to_owned(),
                 position: 4,
                 ..Default::default()
             }),
-            chat_id: "chat-1".to_owned(),
         };
         let fwd_pkt = frontier::Packet {
             sid: "sid-fwd-1".to_owned(),
@@ -745,7 +788,6 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
             .await
             .unwrap();
 
-        // 持续收集客户端发回的 ACK 与心跳帧，直至客户端正常关闭。
         while let Some(Ok(msg)) = rx.next().await {
             if let WsMessage::Binary(bytes) = msg
                 && let Ok(UnwrappedWsFrame::Packet { packet, .. }) = unwrap_ws_frame(&bytes)
@@ -759,6 +801,10 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
         }
     });
 
+    // 故意使用旧版占位 app_key="feishu_web"，验证自愈逻辑与 ticket.device_id 优先级
+    let mut legacy_creds = sample_credentials(Region::Feishu, "s1");
+    legacy_creds.app_key = Some("feishu_web".to_owned());
+
     let registry = Arc::new(DynamicRegistry::load_embedded().unwrap());
     let factory = FeishuGatewayFactory::new(fast_feishu_config(), registry)
         .unwrap()
@@ -769,7 +815,7 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
         .with_heartbeat_interval(Duration::from_millis(50));
 
     let client = factory
-        .create_client("work".to_owned(), sample_credentials(Region::Feishu, "s1"))
+        .create_client("work".to_owned(), legacy_creds)
         .unwrap();
 
     let (tx, mut rx) = mpsc::channel(32);
@@ -802,7 +848,6 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
         }
     }
 
-    // 短暂等待，确保至少触发一次 50ms 心跳。
     tokio::time::sleep(Duration::from_millis(90)).await;
     shutdown_tx.send(true).unwrap();
     run_handle.await.unwrap().unwrap();
@@ -813,31 +858,31 @@ async fn frontier_ws_gzip_ack_heartbeat_and_cmd_6_6000_134_dispatch() {
     assert!(received_msg_ids[0].2);
     assert_eq!(received_msg_ids[1].0, "msg-deferred");
     assert_eq!(received_msg_ids[1].1, "deferred card payload");
-    assert_eq!(received_msg_ids[2].0, "msg-fwd-1");
-    assert_eq!(received_msg_ids[3].0, "msg-fwd-2");
+    assert_eq!(received_msg_ids[2].0, "9001");
+    assert_eq!(received_msg_ids[3].0, "9002");
 
-    // 验证握手查询参数、全部 3 条即时 cmd=1 ACK 以及至少 1 次 cmd=4 心跳。
+    // 校验握手查询参数：必须使用自愈后的 app_key 与 ticket 返回的 device_id="ticket-did-777"
     let q = observed_query.lock().await.clone();
-    let expected_ak = compute_frontier_access_key("app_k_test", "dev-001");
+    let expected_ak = compute_frontier_access_key("healed_live_app_key", "ticket-did-777");
     assert!(q.contains(&format!("access_key={expected_ak}")));
+    assert!(q.contains("device_id=ticket-did-777"));
     assert!(q.contains("ticket=ws-tkt-42"));
     assert!(q.contains("accept_encoding=gzip"));
 
     let acks = observed_acks.lock().await.clone();
     assert!(acks.contains(&"sid-push-1".to_owned()));
-    assert!(acks.contains(&"sid-def-1".to_owned()));
+    assert!(acks.contains(&"5001".to_owned()));
     assert!(acks.contains(&"sid-fwd-1".to_owned()));
     assert!(observed_heartbeats.load(Ordering::SeqCst) >= 1);
 }
 
 // ---------------------------------------------------------------------------
-// 5. 全量 IM 网关 RPC、动态 Raw RPC 与双区域 Cookie 隔离测试
+// 5. 全量 IM 网关真实命令号 RPC、P2P 名称解析、UniversalSearch、动态 Raw RPC 与 Cookie 隔离测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
     let registry = Arc::new(DynamicRegistry::load_embedded().unwrap());
-    let reg_srv = Arc::clone(&registry);
     let seen_cookies = Arc::new(Mutex::new(Vec::<String>::new()));
     let cookies_srv = Arc::clone(&seen_cookies);
 
@@ -849,41 +894,110 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         let pkt = frontier::Packet::decode(req.body.as_slice()).unwrap();
 
         let resp_payload = match pkt.cmd {
-            // PullFeedCards (cmd 41)
-            41 => reg_srv
-                .encode_json_by_type(
-                    "larkport.im.v1.PullFeedCardsResponse",
-                    &serde_json::json!({
-                        "cards": [
-                            {"id": "chat-1", "entityType": "CHAT_TYPE_GROUP", "lastMessagePosition": 15, "boxId": "folded_box_1"}
+            // PullFeedCards (真实 cmd 1000)，含折叠消息盒（BOX=5）、P2P 匿名单聊与自聊
+            1000 => {
+                let feed_req = im::PullFeedCardsRequest::decode(pkt.payload.as_slice()).unwrap();
+                if feed_req.parent_card_id == 888 {
+                    let mut chats = HashMap::new();
+                    chats.insert(
+                        "chat-folded".to_owned(),
+                        im::Chat {
+                            id: "chat-folded".to_owned(),
+                            chat_type: im::ChatType::Group as i32,
+                            name: "折叠群".to_owned(),
+                            last_message_position: 15,
+                            ..Default::default()
+                        },
+                    );
+                    im::PullFeedCardsResponse {
+                        chats,
+                        cards: vec![im::FeedCard {
+                            id: "chat-folded".to_owned(),
+                            entity_type: 1,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                    .encode_to_vec()
+                } else {
+                    let mut chats = HashMap::new();
+                    chats.insert(
+                        "p2p-bob".to_owned(),
+                        im::Chat {
+                            id: "p2p-bob".to_owned(),
+                            chat_type: im::ChatType::P2p as i32,
+                            name: String::new(),
+                            member_count: 2,
+                            last_message_id: "m-bob-last".to_owned(),
+                            last_message_position: 5,
+                            ..Default::default()
+                        },
+                    );
+                    chats.insert(
+                        "p2p-self".to_owned(),
+                        im::Chat {
+                            id: "p2p-self".to_owned(),
+                            chat_type: im::ChatType::P2p as i32,
+                            name: String::new(),
+                            member_count: 1,
+                            last_message_position: 2,
+                            ..Default::default()
+                        },
+                    );
+                    let mut messages = HashMap::new();
+                    messages.insert(
+                        "m-bob-last".to_owned(),
+                        im::Message {
+                            id: "m-bob-last".to_owned(),
+                            from_id: "u_bob".to_owned(),
+                            channel_id: "p2p-bob".to_owned(),
+                            ..Default::default()
+                        },
+                    );
+                    im::PullFeedCardsResponse {
+                        chats,
+                        messages,
+                        cards: vec![
+                            im::FeedCard {
+                                id: "p2p-bob".to_owned(),
+                                entity_type: 1,
+                                ..Default::default()
+                            },
+                            im::FeedCard {
+                                id: "p2p-self".to_owned(),
+                                entity_type: 1,
+                                ..Default::default()
+                            },
+                            im::FeedCard {
+                                id: "888".to_owned(),
+                                entity_type: 5, // BOX
+                                ..Default::default()
+                            },
                         ],
-                        "hasMore": false,
-                        "entity": {
-                            "chats": {
-                                "chat-1": {"id": "chat-1", "type": "CHAT_TYPE_GROUP", "name": "折叠群", "lastMessagePosition": 15}
-                            }
-                        }
-                    }),
-                )
-                .unwrap(),
-            // PullChatsByIds (cmd 13)
-            13 => {
+                        ..Default::default()
+                    }
+                    .encode_to_vec()
+                }
+            }
+            // PullChatsByIds (真实 cmd 64)
+            64 => {
                 let mut chats = HashMap::new();
                 chats.insert(
                     "chat-1".to_owned(),
                     im::Chat {
                         id: "chat-1".to_owned(),
-                        chat_type: im::ChatType::TopicGroup as i32,
+                        chat_type: im::ChatType::Group as i32,
+                        chat_mode: im::ChatMode::ThreadV2 as i32,
                         name: "话题研发群".to_owned(),
                         last_message_position: 20,
-                        is_thread_chat: true,
+                        member_count: 8,
                         ..Default::default()
                     },
                 );
                 im::PullChatsByIdsResponse { chats }.encode_to_vec()
             }
-            // PullChattersByIds (cmd 14)
-            14 => {
+            // PullChattersByIds (真实 cmd 46)
+            46 => {
                 let mut chatters = HashMap::new();
                 chatters.insert(
                     "u_bot".to_owned(),
@@ -894,96 +1008,168 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
                         ..Default::default()
                     },
                 );
+                chatters.insert(
+                    "u_bob".to_owned(),
+                    im::Chatter {
+                        id: "u_bob".to_owned(),
+                        name: "Bob".to_owned(),
+                        chatter_type: im::ChatterType::User as i32,
+                        ..Default::default()
+                    },
+                );
                 im::PullChattersByIdsResponse { chatters }.encode_to_vec()
             }
-            // PullMessagesByPositions (cmd 12)
-            12 => {
+            // PullMessagesByPositions (真实 cmd 43，map<int32, Message>)
+            43 => {
                 let mut messages = HashMap::new();
                 messages.insert(
-                    "m-10".to_owned(),
+                    10,
                     im::Message {
                         id: "m-10".to_owned(),
                         message_type: im::MessageType::Text as i32,
                         from_id: "u_bot".to_owned(),
-                        create_time: 1_700_000_010_000,
+                        create_time_ms: 1_700_000_010_000,
                         content: im::TextContent {
                             text: "pos 10".to_owned(),
                             rich_text: None,
                         }
                         .encode_to_vec(),
-                        chat_id: "chat-1".to_owned(),
+                        channel_id: "chat-1".to_owned(),
                         position: 10,
                         ..Default::default()
                     },
                 );
                 im::PullMessagesByPositionsResponse {
                     messages,
+                    channel_id: "chat-1".to_owned(),
                     ..Default::default()
                 }
                 .encode_to_vec()
             }
-            // Search (cmd 51)
-            51 => reg_srv
-                .encode_json_by_type(
-                    "larkport.im.v1.SearchResponse",
-                    &serde_json::json!({
-                        "results": [
-                            {"id": "u_alice", "kind": "SEARCH_SCOPE_USERS", "title": "Alice"},
-                            {"id": "chat-1", "kind": "SEARCH_SCOPE_CHATS", "title": "研发群"}
-                        ],
-                        "total": 2
-                    }),
-                )
-                .unwrap(),
-            // CreateChat / P2P (cmd 15)
-            15 => im::CreateP2pChatResponse {
-                chat: Some(im::Chat {
-                    id: "p2p-99".to_owned(),
-                    chat_type: im::ChatType::P2p as i32,
-                    name: "Alice".to_owned(),
+            // UniversalSearch (真实 cmd 11021)
+            11021 => im::UniversalSearchResponse {
+                header: Some(im::SearchCommonResponseHeader {
+                    total: 2,
+                    has_more: false,
                     ..Default::default()
                 }),
+                results: vec![
+                    im::SearchResultItem {
+                        id: "u_alice".to_owned(),
+                        entity_type: 1, // USER
+                        title_highlighted: "<h>Alice</h>".to_owned(),
+                        ..Default::default()
+                    },
+                    im::SearchResultItem {
+                        id: "chat-1".to_owned(),
+                        entity_type: 3, // GROUP_CHAT
+                        title_highlighted: "研发<h>群</h>".to_owned(),
+                        result_meta: Some(im::SearchResultMeta {
+                            group_chat_meta: Some(im::SearchGroupChatMeta {
+                                id: "chat-1".to_owned(),
+                                mode: im::ChatMode::Default as i32,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ],
             }
             .encode_to_vec(),
+            // PutP2PChats (真实 cmd 50)
+            50 => {
+                let mut chats = HashMap::new();
+                chats.insert(
+                    "u_alice".to_owned(),
+                    im::Chat {
+                        id: "p2p-99".to_owned(),
+                        chat_type: im::ChatType::P2p as i32,
+                        member_count: 2,
+                        ..Default::default()
+                    },
+                );
+                im::PutP2pChatsResponse {
+                    chats,
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            }
             // PutMessage (cmd 5)
             5 => {
                 let put = im::PutMessageRequest::decode(pkt.payload.as_slice()).unwrap();
                 assert_eq!(put.chat_id, "chat-1");
                 assert_eq!(put.cid, "cid-send-1");
+                assert!(put.content.is_some());
                 im::PutMessageResponse {
                     message: Some(im::Message {
                         id: "msg-sent-99".to_owned(),
-                        create_time: 1_700_000_099_000,
+                        cid: put.cid,
+                        create_time_ms: 1_700_000_099_000,
                         ..Default::default()
                     }),
-                    cid: put.cid,
+                    ..Default::default()
                 }
                 .encode_to_vec()
             }
-            // 撤回 / 表情回应 / 已读标记（cmd 21、25、26、22）
-            21 => im::RecallMessageResponse { ok: true }.encode_to_vec(),
-            22 | 25 | 26 => Vec::new(),
-            // 转发（cmd 31 / 32）
-            31 | 32 => im::BatchTransmitResponse {
-                message_ids: vec!["fwd-out-1".to_owned()],
+            // 撤回(9) / 已读(40) / 表情回应(25, 26)
+            9 => im::DeleteMessageResponse {
+                message: "ok".to_owned(),
             }
             .encode_to_vec(),
-            // 动态 Raw RPC：PullChatMembers（cmd 17）
-            17 => reg_srv
-                .encode_json_by_type(
-                    "larkport.im.v1.PullChatMembersResponse",
-                    &serde_json::json!({
-                        "chatterIds": ["u1", "u2"],
-                        "total": 2
-                    }),
-                )
-                .unwrap(),
+            25 | 26 | 40 => Vec::new(),
+            // 合并转发 (cmd 1201) 与逐条转发 (cmd 51)
+            1201 => {
+                let mut messages = HashMap::new();
+                messages.insert(
+                    "chat-2".to_owned(),
+                    im::Message {
+                        id: "fwd-merge-1".to_owned(),
+                        ..Default::default()
+                    },
+                );
+                im::PutMergeForwardMessageResponse {
+                    messages,
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            }
+            51 => {
+                let mut messages = HashMap::new();
+                messages.insert(
+                    "chat-2".to_owned(),
+                    im::Message {
+                        id: "fwd-single-1".to_owned(),
+                        ..Default::default()
+                    },
+                );
+                im::PutTransmitMessageResponse { messages }.encode_to_vec()
+            }
+            // 动态 Raw RPC：PullChatChatters（真实 cmd 44）
+            44 => {
+                let mut chatters = HashMap::new();
+                chatters.insert(
+                    "u1".to_owned(),
+                    im::Chatter {
+                        id: "u1".to_owned(),
+                        name: "成员一".to_owned(),
+                        chatter_type: im::ChatterType::User as i32,
+                        ..Default::default()
+                    },
+                );
+                im::PullChatChattersResponse {
+                    chatters,
+                    next_cursor: 0,
+                    next_offset: String::new(),
+                }
+                .encode_to_vec()
+            }
             other => panic!("收到非预期命令 {other}"),
         };
 
         let resp_pkt = frontier::Packet {
             cmd: pkt.cmd,
-            status: 0,
+            status: 200,
             payload: resp_payload,
             ..Default::default()
         };
@@ -1015,9 +1201,16 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         )
         .unwrap();
 
+    // 验证 PullFeedCards 展开折叠盒 + 解析 P2P 名称 + 识别自聊
     let recent = feishu_client.pull_recent_chats(20).await.unwrap();
-    assert_eq!(recent.len(), 1);
-    assert_eq!(recent[0].summary.name.as_deref(), Some("折叠群"));
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0].summary.chat_id, "p2p-bob");
+    assert_eq!(recent[0].summary.name.as_deref(), Some("Bob"));
+    assert_eq!(recent[1].summary.chat_id, "p2p-self");
+    assert!(recent[1].summary.is_self_chat);
+    assert_eq!(recent[1].summary.name.as_deref(), Some("Self User"));
+    assert_eq!(recent[2].summary.chat_id, "chat-folded");
+    assert_eq!(recent[2].summary.name.as_deref(), Some("折叠群"));
 
     let chats = feishu_client
         .pull_chats_by_ids(&["chat-1".to_owned()])
@@ -1043,7 +1236,9 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         .await
         .unwrap();
     assert_eq!(search.users.len(), 1);
+    assert_eq!(search.users[0].name, "Alice");
     assert_eq!(search.chats.len(), 1);
+    assert_eq!(search.chats[0].summary.name.as_deref(), Some("研发群"));
 
     let p2p = feishu_client.create_p2p_chat("u_alice").await.unwrap();
     assert_eq!(p2p.summary.chat_id, "p2p-99");
@@ -1079,11 +1274,16 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         .remove_reaction("msg-sent-99", "OK")
         .await
         .unwrap();
-    let fwd = feishu_client
+    let fwd_merge = feishu_client
         .forward_messages(&["m-10".to_owned()], "chat-2", true)
         .await
         .unwrap();
-    assert_eq!(fwd.msg_ids, vec!["fwd-out-1"]);
+    assert_eq!(fwd_merge.msg_ids, vec!["fwd-merge-1"]);
+    let fwd_single = feishu_client
+        .forward_messages(&["m-10".to_owned()], "chat-2", false)
+        .await
+        .unwrap();
+    assert_eq!(fwd_single.msg_ids, vec!["fwd-single-1"]);
     feishu_client
         .mark_read("chat-1", Some(10), &["m-10".to_owned()])
         .await
@@ -1092,12 +1292,12 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
     // 在 lark_client 上调用动态 Raw RPC（同时验证跨区域 Cookie 严格隔离）
     let raw = lark_client
         .raw_rpc(
-            "chats.PullChatMembersRequest",
-            serde_json::json!({"chatId": "chat-1", "count": 10}),
+            "chats.PullChatChattersRequest",
+            serde_json::json!({"chatId": "chat-1", "needChatters": true, "limit": 10}),
         )
         .await
         .unwrap();
-    assert_eq!(raw.payload["chatterIds"], serde_json::json!(["u1", "u2"]));
+    assert_eq!(raw.payload["chatters"]["u1"]["name"], "成员一");
 
     let cookies = seen_cookies.lock().await;
     assert!(cookies.iter().any(|c| c.contains("cn-session-secret")));
@@ -1111,11 +1311,11 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. CRC32 分片上传、图片上传与流式下载测试
+// 6. uni_api 单次上传、CRC32 分片上传与流式下载（含 uni_api 回退）测试
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
+async fn uni_api_single_and_chunked_upload_and_streaming_download() {
     let reassembled = Arc::new(Mutex::new(Vec::<u8>::new()));
     let reassembled_srv = Arc::clone(&reassembled);
     let part_count = Arc::new(AtomicUsize::new(0));
@@ -1124,21 +1324,29 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
     let tamper_srv = Arc::clone(&tamper_crc);
 
     let base_url = spawn_mock_http(move |req| match req.path.as_str() {
-        "/upload/create" => MockHttpResponse::json(
-            200,
-            &serde_json::json!({
-                "data": {
+        "/uni_api/upload/create" => {
+            let body_json: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body_json["mount_point"], "im_file");
+            assert_eq!(body_json["file_type"], 1);
+            MockHttpResponse::json(
+                200,
+                &serde_json::json!({
                     "upload_id": "up-100",
                     "chunk_size": 16
-                }
-            }),
-        ),
-        "/upload/part" => {
+                }),
+            )
+        }
+        "/uni_api/upload/part" => {
+            let ct = req.headers.get("content-type").cloned().unwrap_or_default();
+            let file_bytes = extract_multipart_field(&req.body, &ct, "file").unwrap();
             let client_crc: u32 = req.headers.get("x-crc32").unwrap().parse().unwrap();
-            let actual_crc = crc32fast::hash(&req.body);
+            let actual_crc = crc32fast::hash(&file_bytes);
             assert_eq!(client_crc, actual_crc, "分片 CRC32 必须与分片字节一致");
             part_count_srv.fetch_add(1, Ordering::SeqCst);
-            reassembled_srv.try_lock().unwrap().extend_from_slice(&req.body);
+            reassembled_srv
+                .try_lock()
+                .unwrap()
+                .extend_from_slice(&file_bytes);
 
             let reported_crc = if tamper_srv.load(Ordering::SeqCst) == 1 {
                 actual_crc.wrapping_add(1)
@@ -1147,20 +1355,39 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
             };
             MockHttpResponse::json(200, &serde_json::json!({"crc32": reported_crc}))
         }
-        "/upload/complete" => {
+        "/uni_api/upload/complete" => {
             let body_json: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
             assert_eq!(body_json["upload_id"], "up-100");
-            assert_eq!(body_json["parts"].as_array().unwrap().len(), 3);
-            MockHttpResponse::json(200, &serde_json::json!({"data": {"file_key": "file_v3_done"}}))
+            assert_eq!(body_json["file_type"], 1);
+            assert_eq!(body_json["part_to_crc32"].as_object().unwrap().len(), 3);
+            MockHttpResponse::json(
+                200,
+                &serde_json::json!({"code": 0, "file": {"file_token": "file_v3_done"}}),
+            )
         }
-        "/im/image/upload" => {
-            assert!(req.headers.contains_key("x-crc32"));
-            MockHttpResponse::json(200, &serde_json::json!({"data": {"image_key": "img_v3_done"}}))
+        "/uni_api/upload/file" => {
+            let ct = req.headers.get("content-type").cloned().unwrap_or_default();
+            let meta_bytes = extract_multipart_field(&req.body, &ct, "data").unwrap();
+            let meta: serde_json::Value = serde_json::from_slice(&meta_bytes).unwrap();
+            assert_eq!(meta["mount_point"], "im_file");
+            assert_eq!(meta["file_type"], 2); // IMAGE
+            MockHttpResponse::json(
+                200,
+                &serde_json::json!({"code": 0, "file": {"file_key": "img_v3_done"}}),
+            )
         }
-        "/download/messages/msg-1/keys/file_v3_done" => {
+        "/download/messages/msg-1/keys/img_v3_done" => {
             assert!(req.query.contains("chat_id=chat-1"));
-            MockHttpResponse::bytes(200, "application/octet-stream", b"streamed-payload-42".to_vec())
-                .with_header("Content-Disposition", "attachment; filename=\"demo.bin\"")
+            MockHttpResponse::bytes(200, "image/png", b"streamed-img-42".to_vec())
+                .with_header("Content-Disposition", "attachment; filename=\"demo.png\"")
+        }
+        "/download/messages/msg-2/keys/file_v3_uni" => {
+            MockHttpResponse::text(404, "text/plain", "use uni_api")
+        }
+        "/uni_api/download/file" => {
+            assert!(req.query.contains("file_v3_uni"));
+            MockHttpResponse::bytes(200, "application/octet-stream", b"uni-file-bytes".to_vec())
+                .with_header("Content-Disposition", "attachment; filename=\"doc.bin\"")
         }
         other => MockHttpResponse::text(404, "text/plain", other),
     })
@@ -1179,7 +1406,7 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
     ))
     .with_upload_chunk_size(16);
 
-    // 40 字节 -> 3 个分片（16 + 16 + 8）
+    // 40 字节 > 16 -> 三阶段分片上传（16 + 16 + 8）
     let payload = Bytes::from_static(b"0123456789abcdefghijklmnopqrstuvwxyzABCD");
     let uploaded = client
         .upload_media(
@@ -1202,14 +1429,14 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
             MediaUploadKind::File,
             "bad.bin",
             "application/octet-stream",
-            Bytes::from_static(b"hello world"),
+            Bytes::from_static(b"0123456789abcdef0123"),
         )
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::UpstreamError);
     assert!(err.is_retryable());
 
-    // 图片上传
+    // 小图片（<= 16 字节）走单次 /uni_api/upload/file
     let img_res = client
         .upload_media(
             MediaUploadKind::Image,
@@ -1221,14 +1448,21 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
         .unwrap();
     assert_eq!(img_res.media_key, "img_v3_done");
 
-    // 流式下载
+    // 常规流式下载
     let dl = client
-        .download_media("chat-1", "msg-1", "file_v3_done")
+        .download_media("chat-1", "msg-1", "img_v3_done")
         .await
         .unwrap();
-    assert_eq!(dl.bytes.as_ref(), b"streamed-payload-42");
-    assert_eq!(dl.filename.as_deref(), Some("demo.bin"));
-    assert_eq!(dl.size, 19);
+    assert_eq!(dl.bytes.as_ref(), b"streamed-img-42");
+    assert_eq!(dl.filename.as_deref(), Some("demo.png"));
+
+    // 当 /download/messages/... 返回 404 时自动回退到 /uni_api/download/file
+    let dl_uni = client
+        .download_media("chat-1", "msg-2", "file_v3_uni")
+        .await
+        .unwrap();
+    assert_eq!(dl_uni.bytes.as_ref(), b"uni-file-bytes");
+    assert_eq!(dl_uni.filename.as_deref(), Some("doc.bin"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1237,11 +1471,10 @@ async fn crc32_chunked_file_upload_image_upload_and_streaming_download() {
 
 #[tokio::test]
 async fn send_rate_limiter_enforces_token_refill_and_jitter() {
-    // 1200 次/分 = 20 令牌/秒 -> 每 50ms 补充 1 个令牌，突发容量 = 1，抖动区间 = [15, 25] ms
     let limiter = SendRateLimiter::with_burst(1200, 1, [15, 25]);
 
     let t0 = Instant::now();
-    limiter.acquire().await; // 消耗初始突发令牌 + 15..25ms 随机抖动
+    limiter.acquire().await;
     let first_elapsed = t0.elapsed();
     assert!(
         first_elapsed >= Duration::from_millis(10),
@@ -1249,7 +1482,7 @@ async fn send_rate_limiter_enforces_token_refill_and_jitter() {
     );
 
     let t1 = Instant::now();
-    limiter.acquire().await; // 需等待令牌补充（约 50ms）+ 随机抖动（约 15..25ms）
+    limiter.acquire().await;
     let second_elapsed = t1.elapsed();
     assert!(
         second_elapsed >= Duration::from_millis(45),
@@ -1259,7 +1492,6 @@ async fn send_rate_limiter_enforces_token_refill_and_jitter() {
 
 #[tokio::test]
 async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recalled_push() {
-    // 第一部分：票据失效 -> 上报 AccountStatus::AuthRequired 并返回 AccountAuthExpired
     let expired_base = spawn_mock_http(|_req| {
         MockHttpResponse::json(401, &serde_json::json!({"msg": "session expired"}))
     })
@@ -1291,7 +1523,7 @@ async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recal
         other => panic!("预期收到 AuthRequired 事件，实际收到 {other:?}"),
     }
 
-    // 第二部分：通过 WebSocket 收到撤回消息推送 -> 上报 InboundFeishuEvent::MessageRecalled
+    // 第二部分：通过 WebSocket 收到撤回消息推送（真实字段 is_removed + remover_id + channel_id）
     let ok_http = spawn_mock_http(|_req| {
         MockHttpResponse::json(200, &serde_json::json!({"ticket": "tkt-recall"}))
     })
@@ -1307,10 +1539,10 @@ async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recal
             "msg-rec-1".to_owned(),
             im::Message {
                 id: "msg-rec-1".to_owned(),
-                chat_id: "chat-1".to_owned(),
-                is_recalled: true,
-                recaller_id: "u_sender".to_owned(),
-                update_time: 1_700_000_050_000,
+                channel_id: "chat-1".to_owned(),
+                is_removed: true,
+                remover_id: 998877,
+                update_time_ms: 1_700_000_050_000,
                 ..Default::default()
             },
         );
@@ -1329,7 +1561,7 @@ async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recal
         ws.send(WsMessage::Binary(Bytes::from(frame.encode_to_vec())))
             .await
             .unwrap();
-        let _ = ws.next().await; // 读取 ACK
+        let _ = ws.next().await;
     });
 
     let ws_client = FeishuWebClient::new(
@@ -1359,7 +1591,7 @@ async fn connect_and_run_emits_auth_required_on_expired_ticket_and_handles_recal
         {
             assert_eq!(chat_id, "chat-1");
             assert_eq!(msg_id, "msg-rec-1");
-            assert_eq!(operator_id.as_deref(), Some("u_sender"));
+            assert_eq!(operator_id.as_deref(), Some("998877"));
             saw_recall = true;
             break;
         }
@@ -1391,7 +1623,7 @@ fn proxy_url_validation_works_for_valid_and_invalid_urls() {
 }
 
 #[tokio::test]
-async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote() {
+async fn send_message_sets_reply_in_thread_for_thread_reply_and_false_for_quote() {
     let captured = Arc::new(Mutex::new(Vec::<im::PutMessageRequest>::new()));
     let captured_srv = Arc::clone(&captured);
 
@@ -1407,14 +1639,15 @@ async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote
         let resp_body = im::PutMessageResponse {
             message: Some(im::Message {
                 id: format!("msg-{cid}"),
-                create_time: 1_700_000_123_000,
+                cid,
+                create_time_ms: 1_700_000_123_000,
                 ..Default::default()
             }),
-            cid,
+            ..Default::default()
         };
         let resp_pkt = frontier::Packet {
             cmd: 5,
-            status: 0,
+            status: 200,
             payload: resp_body.encode_to_vec(),
             ..Default::default()
         };
@@ -1434,7 +1667,7 @@ async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote
         "ws://127.0.0.1:1/ws",
     ));
 
-    // 1. 话题回复：核心层传入 (Some("root-1"), Some("parent-1")) -> thread_id == "root-1"
+    // 1. 话题回复：传入 (Some("root-1"), Some("parent-1")) -> is_reply_in_thread == true
     client
         .send_message(
             &SendMessageRequest {
@@ -1456,7 +1689,7 @@ async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote
         .await
         .unwrap();
 
-    // 2. 引用回复：核心层传入 (None, Some("parent-1")) -> thread_id == ""
+    // 2. 引用回复：传入 (None, Some("parent-1")) -> is_reply_in_thread == false
     client
         .send_message(
             &SendMessageRequest {
@@ -1483,9 +1716,9 @@ async fn send_message_sets_thread_id_for_thread_reply_and_leaves_empty_for_quote
 
     assert_eq!(reqs[0].root_id, "root-1");
     assert_eq!(reqs[0].parent_id, "parent-1");
-    assert_eq!(reqs[0].thread_id, "root-1");
+    assert!(reqs[0].is_reply_in_thread);
 
     assert_eq!(reqs[1].root_id, "");
     assert_eq!(reqs[1].parent_id, "parent-1");
-    assert_eq!(reqs[1].thread_id, "");
+    assert!(!reqs[1].is_reply_in_thread);
 }

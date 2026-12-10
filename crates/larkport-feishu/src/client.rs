@@ -1,12 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use larkport_proto::{
-    DynamicRegistry, encode_send_message_request, im, normalize_chat, normalize_chatter,
-    normalize_message_with_entities,
+    DynamicRegistry, encode_send_message_request, im, map_message_type, normalize_chat,
+    normalize_chatter, normalize_message_with_entities, raw_message_created_ts,
 };
 use larkport_types::{
     AccountCredentials, ChatDetail, ChatSummary, ChatType, ChatterInfo, ChatterType,
@@ -17,14 +17,16 @@ use larkport_types::{
 };
 use prost::Message as _;
 use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
 
 use crate::FeishuConfig;
 use crate::endpoints::{EndpointOverrides, build_isolated_http_client};
 use crate::gateway::{
-    CMD_CREATE_CHAT, CMD_DELETE_MESSAGE, CMD_DELETE_REACTION, CMD_PULL_CHATS_BY_IDS,
-    CMD_PULL_CHATTERS_BY_IDS, CMD_PULL_MESSAGES_BY_IDS, CMD_PULL_MESSAGES_BY_POSITIONS,
-    CMD_PUT_MERGE_FORWARD_MESSAGE, CMD_PUT_MESSAGE, CMD_PUT_REACTION, CMD_PUT_READ_MESSAGES,
-    CMD_PUT_TRANSMIT_MESSAGE, call_gateway_packet,
+    CMD_DELETE_MESSAGE, CMD_DELETE_REACTION, CMD_PULL_CHAT_CHATTERS, CMD_PULL_CHATS_BY_IDS,
+    CMD_PULL_CHATTERS_BY_IDS, CMD_PULL_FEED_CARDS, CMD_PULL_MESSAGES_BY_IDS,
+    CMD_PULL_MESSAGES_BY_POSITIONS, CMD_PUT_MERGE_FORWARD_MESSAGE, CMD_PUT_MESSAGE,
+    CMD_PUT_P2P_CHATS, CMD_PUT_REACTION, CMD_PUT_READ_MESSAGES, CMD_PUT_TRANSMIT_MESSAGE,
+    CMD_UNIVERSAL_SEARCH, call_gateway_packet,
 };
 use crate::media::{DEFAULT_UPLOAD_CHUNK_SIZE, MediaContext, download_media, upload_media};
 use crate::rate_limit::SendRateLimiter;
@@ -33,6 +35,20 @@ use crate::ws::{DEFAULT_HEARTBEAT_INTERVAL, FrontierSessionContext, run_frontier
 const GATEWAY_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const POSITIONS_BATCH_SIZE: usize = 100;
+const MAX_FOLDED_BOX_EXPANSIONS: usize = 5;
+const MAX_P2P_CHATTERS_LOOKUPS: usize = 15;
+
+// 线上 `entities.FeedCard.Type` 枚举常量
+const FEED_CARD_TYPE_CHAT: i32 = 1;
+const FEED_CARD_TYPE_THREAD: i32 = 4;
+const FEED_CARD_TYPE_BOX: i32 = 5;
+const FEED_CARD_TYPE_TOPIC: i32 = 7;
+
+// 线上 `usearch.SearchEntityType` 枚举常量
+const SEARCH_ENTITY_USER: i32 = 1;
+const SEARCH_ENTITY_BOT: i32 = 2;
+const SEARCH_ENTITY_GROUP_CHAT: i32 = 3;
+const SEARCH_ENTITY_MESSAGE: i32 = 5;
 
 /// 为受管账号创建区域隔离 [`FeishuWebClient`] 实例的工厂。
 pub struct FeishuGatewayFactory {
@@ -68,14 +84,14 @@ impl FeishuGatewayFactory {
         self
     }
 
-    /// 覆写 Frontier WebSocket 心跳间隔（默认 30 秒，便于测试）。
+    /// 覆写 Frontier WebSocket 心跳间隔（默认 25 秒，便于测试）。
     #[must_use]
     pub const fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
         self.heartbeat_interval = interval;
         self
     }
 
-    /// 覆写三阶段 CRC32 文件上传的分片大小（默认 4 MiB）。
+    /// 覆写分片文件上传的默认分片大小（默认 4 MiB）。
     #[must_use]
     pub const fn with_upload_chunk_size(mut self, chunk_size: usize) -> Self {
         self.upload_chunk_size = chunk_size;
@@ -195,6 +211,117 @@ impl FeishuWebClient {
         )
         .await
     }
+
+    /// 为名称为空的 P2P 单聊解析对端联系人昵称（优先利用 feed 内联末条消息发送者，剩余少量走 `PullChatChatters`）。
+    async fn resolve_p2p_chat_names(
+        &self,
+        chats: &mut [ChatDetail],
+        embedded_messages: &HashMap<String, im::Message>,
+        last_msg_by_chat: &HashMap<String, String>,
+    ) {
+        let self_uid = self.credentials.user_id.as_str();
+        let mut partner_uid_by_chat: HashMap<String, String> = HashMap::new();
+        let mut need_member_lookup: Vec<String> = Vec::new();
+
+        for chat in chats.iter_mut() {
+            if chat.summary.chat_type != ChatType::P2p {
+                continue;
+            }
+            if chat.summary.is_self_chat {
+                if chat.summary.name.is_none() {
+                    chat.summary.name = self
+                        .credentials
+                        .user_name
+                        .clone()
+                        .or_else(|| Some("文件传输助手（自聊）".to_owned()));
+                }
+                continue;
+            }
+            if chat.summary.name.is_some() {
+                continue;
+            }
+            let cid = &chat.summary.chat_id;
+            if let Some(msg_id) = last_msg_by_chat.get(cid)
+                && let Some(msg) = embedded_messages.get(msg_id)
+                && !msg.from_id.trim().is_empty()
+                && msg.from_id != self_uid
+            {
+                partner_uid_by_chat.insert(cid.clone(), msg.from_id.clone());
+                continue;
+            }
+            if need_member_lookup.len() < MAX_P2P_CHATTERS_LOOKUPS {
+                need_member_lookup.push(cid.clone());
+            }
+        }
+
+        let mut resolved_names: HashMap<String, String> = HashMap::new();
+
+        // 1. 批量按已知对端 user_id 查询昵称（cmd=46）
+        if !partner_uid_by_chat.is_empty() {
+            let unique_uids: Vec<String> = partner_uid_by_chat
+                .values()
+                .cloned()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            if let Ok(chatters) = self.pull_chatters_by_ids(&unique_uids).await {
+                let by_uid: HashMap<String, String> = chatters
+                    .into_iter()
+                    .filter_map(|c| c.name.map(|n| (c.chatter_id, n)))
+                    .collect();
+                for (cid, uid) in &partner_uid_by_chat {
+                    if let Some(name) = by_uid.get(uid) {
+                        resolved_names.insert(cid.clone(), name.clone());
+                    }
+                }
+            }
+        }
+
+        // 2. 对末条消息为本人发出、无法从消息直接推断对端的 P2P 会话，调用 cmd=44 补查成员
+        for cid in need_member_lookup {
+            let req = im::PullChatChattersRequest {
+                chat_id: cid.clone(),
+                need_chatters: true,
+                cursor: 0,
+                offset: String::new(),
+                limit: 5,
+            };
+            let Ok(resp_pkt) = call_gateway_packet(
+                &self.http_gateway,
+                &self.endpoints,
+                &self.credentials,
+                &self.account_id,
+                CMD_PULL_CHAT_CHATTERS,
+                req.encode_to_vec(),
+                None,
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok(resp) = im::PullChatChattersResponse::decode(resp_pkt.payload.as_slice()) else {
+                continue;
+            };
+            let partner = resp
+                .chatters
+                .values()
+                .find(|c| c.id != self_uid)
+                .or_else(|| resp.chatters.values().next());
+            if let Some(chatter) = partner
+                && let Some(name) = normalize_chatter(chatter).name
+            {
+                resolved_names.insert(cid, name);
+            }
+        }
+
+        for chat in chats.iter_mut() {
+            if chat.summary.name.is_none()
+                && let Some(name) = resolved_names.get(&chat.summary.chat_id)
+            {
+                chat.summary.name = Some(name.clone());
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -233,115 +360,106 @@ impl FeishuAccountClient for FeishuWebClient {
         let mut chats_by_id: HashMap<String, ChatDetail> = HashMap::new();
         let mut ordered_ids: Vec<String> = Vec::new();
         let mut missing_metadata_ids: Vec<String> = Vec::new();
+        let mut folded_box_ids: Vec<i64> = Vec::new();
+        let mut embedded_messages: HashMap<String, im::Message> = HashMap::new();
+        let mut last_msg_by_chat: HashMap<String, String> = HashMap::new();
 
-        // 分页调用 `PullFeedCards`（cmd=41）并启用 `includeFolded: true`，确保包含折叠消息盒中的会话。
-        for _page in 0..10 {
+        // 步骤 1：分页调用 `feed.PullFeedCardsRequest`（cmd=1000）拉取收件箱会话卡片。
+        for page in 0..10 {
             let remaining = max_items.saturating_sub(ordered_ids.len());
             if remaining == 0 {
                 break;
             }
-            let req_json = serde_json::json!({
-                "cursor": cursor,
-                "count": remaining.min(100),
-                "includeFolded": true,
-            });
-            let (cmd, payload) = self
-                .registry
-                .encode_json_request("PullFeedCards", &req_json)?;
+            let req = im::PullFeedCardsRequest {
+                feed_type: 1, // INBOX
+                pull_type: if page == 0 { 1 } else { 2 },
+                cursor,
+                count: i32::try_from(remaining.min(100)).unwrap_or(50),
+                parent_card_id: 0,
+                use_ms_cursor: true,
+                pull_feed_type: 1, // ALL
+                business_type: 1,  // LARK
+                with_message_entity: true,
+            };
             let resp_pkt = call_gateway_packet(
                 &self.http_gateway,
                 &self.endpoints,
                 &self.credentials,
                 &self.account_id,
-                cmd,
-                payload,
+                CMD_PULL_FEED_CARDS,
+                req.encode_to_vec(),
                 None,
             )
             .await?;
-            let resp_json = self
-                .registry
-                .decode_json_response("PullFeedCards", &resp_pkt.payload)?;
+            let resp = im::PullFeedCardsResponse::decode(resp_pkt.payload.as_slice()).map_err(
+                |err| LarkPortError::Upstream {
+                    message: format!("解码 PullFeedCardsResponse 失败：{err}"),
+                    retryable: false,
+                },
+            )?;
 
-            // 优先解析响应附带的会话实体映射。
-            let entity_chats = resp_json
-                .pointer("/entity/chats")
-                .and_then(serde_json::Value::as_object);
+            absorb_feed_cards_response(
+                &resp,
+                max_items,
+                &mut chats_by_id,
+                &mut ordered_ids,
+                &mut missing_metadata_ids,
+                &mut folded_box_ids,
+                &mut embedded_messages,
+                &mut last_msg_by_chat,
+            );
 
-            if let Some(cards) = resp_json.get("cards").and_then(serde_json::Value::as_array) {
-                for card in cards {
-                    let Some(chat_id) = card
-                        .get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let card_pos = card
-                        .get("lastMessagePosition")
-                        .or_else(|| card.get("last_message_position"))
-                        .and_then(serde_json::Value::as_i64)
-                        .unwrap_or(0);
-                    let display_ts = card
-                        .get("displayTime")
-                        .or_else(|| card.get("display_time"))
-                        .and_then(serde_json::Value::as_i64)
-                        .unwrap_or(0);
-
-                    let detail = if let Some(chat_obj) =
-                        entity_chats.and_then(|map| map.get(chat_id))
-                    {
-                        let mut d = chat_detail_from_dynamic_json(chat_id, chat_obj);
-                        if card_pos > d.last_position {
-                            d.last_position = card_pos;
-                        }
-                        d
-                    } else {
-                        missing_metadata_ids.push(chat_id.to_owned());
-                        let chat_type = parse_dynamic_chat_type(
-                            card.get("entityType")
-                                .or_else(|| card.get("entity_type")),
-                        );
-                        ChatDetail {
-                            summary: ChatSummary {
-                                chat_id: chat_id.to_owned(),
-                                chat_type,
-                                is_thread_chat: matches!(chat_type, ChatType::TopicGroup),
-                                is_self_chat: false,
-                                name: None,
-                            },
-                            last_position: card_pos,
-                            updated_at: ts_to_utc(display_ts),
-                        }
-                    };
-
-                    if !chats_by_id.contains_key(chat_id) {
-                        ordered_ids.push(chat_id.to_owned());
-                    }
-                    chats_by_id.insert(chat_id.to_owned(), detail);
-                    if ordered_ids.len() >= max_items {
-                        break;
-                    }
-                }
-            }
-
-            let has_more = resp_json
-                .get("hasMore")
-                .or_else(|| resp_json.get("has_more"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let next_cursor = resp_json
-                .get("nextCursor")
-                .or_else(|| resp_json.get("next_cursor"))
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0);
-
-            if !has_more || next_cursor == cursor || next_cursor == 0 {
+            let next_cursor = resp.next_cursor;
+            if resp.cards.is_empty() || next_cursor <= 0 || next_cursor == cursor {
                 break;
             }
             cursor = next_cursor;
         }
 
-        // 对未内联携带会话实体的卡片，通过 PullChatsByIds 补充拉取元数据。
+        // 步骤 2：展开折叠消息盒（BOX, entity_type=5）中的会话卡片。
+        for box_id in folded_box_ids.into_iter().take(MAX_FOLDED_BOX_EXPANSIONS) {
+            if ordered_ids.len() >= max_items {
+                break;
+            }
+            let req = im::PullFeedCardsRequest {
+                feed_type: 1,
+                pull_type: 1,
+                cursor: 0,
+                count: i32::try_from(max_items.saturating_sub(ordered_ids.len()).min(50))
+                    .unwrap_or(20),
+                parent_card_id: box_id,
+                use_ms_cursor: true,
+                pull_feed_type: 1,
+                business_type: 1,
+                with_message_entity: true,
+            };
+            if let Ok(resp_pkt) = call_gateway_packet(
+                &self.http_gateway,
+                &self.endpoints,
+                &self.credentials,
+                &self.account_id,
+                CMD_PULL_FEED_CARDS,
+                req.encode_to_vec(),
+                None,
+            )
+            .await
+                && let Ok(resp) = im::PullFeedCardsResponse::decode(resp_pkt.payload.as_slice())
+            {
+                let mut ignored_nested_boxes = Vec::new();
+                absorb_feed_cards_response(
+                    &resp,
+                    max_items,
+                    &mut chats_by_id,
+                    &mut ordered_ids,
+                    &mut missing_metadata_ids,
+                    &mut ignored_nested_boxes,
+                    &mut embedded_messages,
+                    &mut last_msg_by_chat,
+                );
+            }
+        }
+
+        // 步骤 3：对未内联携带会话实体的卡片，通过 PullChatsByIds（cmd=64）补全元数据。
         if !missing_metadata_ids.is_empty()
             && let Ok(enriched) = self.pull_chats_by_ids(&missing_metadata_ids).await
         {
@@ -363,6 +481,11 @@ impl FeishuAccountClient for FeishuWebClient {
                 out.push(chat);
             }
         }
+
+        // 步骤 4：为线上默认返回空 name 的 P2P 单聊与自聊补齐可读展示名。
+        self.resolve_p2p_chat_names(&mut out, &embedded_messages, &last_msg_by_chat)
+            .await;
+
         Ok(out)
     }
 
@@ -468,6 +591,7 @@ impl FeishuAccountClient for FeishuWebClient {
             let req = im::PullMessagesByPositionsRequest {
                 chat_id: chat_id.to_owned(),
                 positions: chunk.to_vec(),
+                pull_type: 1, // CHAT
             };
             let resp_pkt = call_gateway_packet(
                 &self.http_gateway,
@@ -486,16 +610,21 @@ impl FeishuAccountClient for FeishuWebClient {
                 })?;
 
             for raw in resp.messages.values() {
-                let chat = resp.chats.get(&raw.chat_id);
-                let sender = resp.chatters.get(&raw.from_id);
-                let norm = normalize_message_with_entities(
+                let mut norm = normalize_message_with_entities(
                     raw,
                     false,
                     false,
-                    chat,
-                    sender,
+                    None,
+                    None,
                     &self.credentials.user_id,
                 );
+                if norm.chat.chat_id.is_empty() {
+                    norm.chat.chat_id = if !resp.channel_id.trim().is_empty() {
+                        resp.channel_id.clone()
+                    } else {
+                        chat_id.to_owned()
+                    };
+                }
                 by_id.insert(norm.msg_id.clone(), norm);
             }
         }
@@ -533,14 +662,12 @@ impl FeishuAccountClient for FeishuWebClient {
             .messages
             .values()
             .map(|raw| {
-                let chat = resp.chats.get(&raw.chat_id);
-                let sender = resp.chatters.get(&raw.from_id);
                 normalize_message_with_entities(
                     raw,
                     false,
                     false,
-                    chat,
-                    sender,
+                    None,
+                    None,
                     &self.credentials.user_id,
                 )
             })
@@ -555,66 +682,121 @@ impl FeishuAccountClient for FeishuWebClient {
         scope: SearchScope,
         limit: usize,
     ) -> Result<SearchResponse> {
-        let scope_enum = match scope {
-            SearchScope::All => "SEARCH_SCOPE_ALL",
-            SearchScope::Users => "SEARCH_SCOPE_USERS",
-            SearchScope::Chats => "SEARCH_SCOPE_CHATS",
-            SearchScope::Messages => "SEARCH_SCOPE_MESSAGES",
+        let (tag_name, entity_types): (&str, &[i32]) = match scope {
+            SearchScope::Users => ("SPOTLIGHT_CHATTER", &[SEARCH_ENTITY_USER, SEARCH_ENTITY_BOT]),
+            SearchScope::Chats => ("SPOTLIGHT_CHAT", &[SEARCH_ENTITY_GROUP_CHAT]),
+            SearchScope::Messages => ("SEARCH_MESSAGES", &[SEARCH_ENTITY_MESSAGE]),
+            SearchScope::All => (
+                "SPOTLIGHT",
+                &[
+                    SEARCH_ENTITY_USER,
+                    SEARCH_ENTITY_BOT,
+                    SEARCH_ENTITY_GROUP_CHAT,
+                    SEARCH_ENTITY_MESSAGE,
+                ],
+            ),
         };
-        let req_json = serde_json::json!({
-            "query": query,
-            "scope": scope_enum,
-            "begin": 0,
-            "end": i32::try_from(limit.max(1)).unwrap_or(50),
-        });
-        let (cmd, payload) = self.registry.encode_json_request("Search", &req_json)?;
+
+        let req = im::UniversalSearchRequest {
+            header: Some(im::SearchCommonRequestHeader {
+                search_session: Uuid::new_v4().to_string(),
+                session_seq_id: 1,
+                query: query.to_owned(),
+                pagination_token: String::new(),
+                search_context: Some(im::SearchContext {
+                    tag_name: tag_name.to_owned(),
+                    entity_items: entity_types
+                        .iter()
+                        .map(|&t| im::SearchEntityItem { entity_type: t })
+                        .collect(),
+                }),
+                locale: self.credentials.region.default_locale().to_owned(),
+                page_size: i32::try_from(limit.clamp(1, 50)).unwrap_or(20),
+                clustering_type: 1,
+            }),
+        };
+
         let resp_pkt = call_gateway_packet(
             &self.http_gateway,
             &self.endpoints,
             &self.credentials,
             &self.account_id,
-            cmd,
-            payload,
-            None,
-        )
-        .await?;
-        let resp_json = self
-            .registry
-            .decode_json_response("Search", &resp_pkt.payload)?;
-
-        Ok(parse_search_response(&resp_json, &self.credentials.user_id))
-    }
-
-    async fn create_p2p_chat(&self, user_id: &str) -> Result<ChatDetail> {
-        if user_id.trim().is_empty() {
-            return Err(LarkPortError::InvalidArgument(
-                "user_id 不能为空".to_owned(),
-            ));
-        }
-        let req = im::CreateP2pChatRequest {
-            chatter_id: user_id.trim().to_owned(),
-        };
-        let resp_pkt = call_gateway_packet(
-            &self.http_gateway,
-            &self.endpoints,
-            &self.credentials,
-            &self.account_id,
-            CMD_CREATE_CHAT,
+            CMD_UNIVERSAL_SEARCH,
             req.encode_to_vec(),
             None,
         )
         .await?;
-        let resp = im::CreateP2pChatResponse::decode(resp_pkt.payload.as_slice()).map_err(
+
+        let resp = im::UniversalSearchResponse::decode(resp_pkt.payload.as_slice()).map_err(
             |err| LarkPortError::Upstream {
-                message: format!("解码 CreateP2pChatResponse 失败：{err}"),
+                message: format!("解码 UniversalSearchResponse 失败：{err}"),
                 retryable: false,
             },
         )?;
-        let chat = resp.chat.ok_or_else(|| LarkPortError::Upstream {
-            message: "CreateP2pChatResponse 缺少 chat 实体".to_owned(),
-            retryable: false,
+
+        Ok(parse_universal_search_response(
+            &resp,
+            &self.credentials.user_id,
+        ))
+    }
+
+    async fn create_p2p_chat(&self, user_id: &str) -> Result<ChatDetail> {
+        let uid = user_id.trim();
+        if uid.is_empty() {
+            return Err(LarkPortError::InvalidArgument(
+                "user_id 不能为空".to_owned(),
+            ));
+        }
+        let req = im::PutP2pChatsRequest {
+            chatter_ids: vec![uid.to_owned()],
+        };
+        let resp_pkt = call_gateway_packet(
+            &self.http_gateway,
+            &self.endpoints,
+            &self.credentials,
+            &self.account_id,
+            CMD_PUT_P2P_CHATS,
+            req.encode_to_vec(),
+            None,
+        )
+        .await?;
+        let resp = im::PutP2pChatsResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+            LarkPortError::Upstream {
+                message: format!("解码 PutP2PChatsResponse 失败：{err}"),
+                retryable: false,
+            }
         })?;
-        Ok(normalize_chat(&chat))
+        let chat = resp
+            .chats
+            .get(uid)
+            .or_else(|| resp.chats.values().next())
+            .ok_or_else(|| LarkPortError::Upstream {
+                message: "PutP2PChatsResponse 缺少 chat 实体".to_owned(),
+                retryable: false,
+            })?;
+        let mut detail = normalize_chat(chat);
+        if uid == self.credentials.user_id {
+            detail.summary.is_self_chat = true;
+            if detail.summary.name.is_none()
+                && let Some(name) = self
+                    .credentials
+                    .user_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                detail.summary.name = Some(name.to_owned());
+            }
+        } else if detail.summary.name.is_none()
+            && let Ok(chatters) = self.pull_chatters_by_ids(&[uid.to_owned()]).await
+            && let Some(name) = chatters
+                .into_iter()
+                .find_map(|c| c.name)
+                .filter(|s| !s.trim().is_empty())
+        {
+            detail.summary.name = Some(name);
+        }
+        Ok(detail)
     }
 
     async fn send_message(
@@ -658,9 +840,17 @@ impl FeishuAccountClient for FeishuWebClient {
             }
         })?;
 
-        let (msg_id, sent_at) = match resp.message {
-            Some(m) => (m.id, ts_to_utc(m.create_time)),
-            None => (String::new(), Utc::now()),
+        let (msg_id, resp_cid, sent_at) = match resp.message {
+            Some(m) => {
+                let ts = raw_message_created_ts(&m);
+                let c = if m.cid.trim().is_empty() {
+                    cid.to_owned()
+                } else {
+                    m.cid
+                };
+                (m.id, c, ts_to_utc(ts))
+            }
+            None => (String::new(), cid.to_owned(), Utc::now()),
         };
 
         if msg_id.is_empty() {
@@ -669,12 +859,6 @@ impl FeishuAccountClient for FeishuWebClient {
                 retryable: false,
             });
         }
-
-        let resp_cid = if resp.cid.trim().is_empty() {
-            cid.to_owned()
-        } else {
-            resp.cid
-        };
 
         Ok(SendMessageResponse {
             msg_id,
@@ -689,8 +873,8 @@ impl FeishuAccountClient for FeishuWebClient {
                 "msg_id 不能为空".to_owned(),
             ));
         }
-        let req = im::RecallMessageRequest {
-            message_id: msg_id.trim().to_owned(),
+        let req = im::DeleteMessageRequest {
+            id: msg_id.trim().to_owned(),
         };
         let _ = call_gateway_packet(
             &self.http_gateway,
@@ -757,41 +941,78 @@ impl FeishuAccountClient for FeishuWebClient {
         to_chat_id: &str,
         merge: bool,
     ) -> Result<ForwardResponse> {
-        if msg_ids.is_empty() || to_chat_id.trim().is_empty() {
+        let target_chat = to_chat_id.trim();
+        if msg_ids.is_empty() || target_chat.is_empty() {
             return Err(LarkPortError::InvalidArgument(
                 "msg_ids 与 to_chat_id 均不能为空".to_owned(),
             ));
         }
-        self.rate_limiter.acquire().await;
 
-        let req = im::BatchTransmitRequest {
-            message_ids: msg_ids.to_vec(),
-            chat_ids: vec![to_chat_id.trim().to_owned()],
-            is_merge_forward: merge,
-        };
-        let cmd = if merge {
-            CMD_PUT_MERGE_FORWARD_MESSAGE
-        } else {
-            CMD_PUT_TRANSMIT_MESSAGE
-        };
-        let resp_pkt = call_gateway_packet(
-            &self.http_gateway,
-            &self.endpoints,
-            &self.credentials,
-            &self.account_id,
-            cmd,
-            req.encode_to_vec(),
-            None,
-        )
-        .await?;
-        let resp = im::BatchTransmitResponse::decode(resp_pkt.payload.as_slice()).map_err(
-            |err| LarkPortError::Upstream {
-                message: format!("解码 BatchTransmitResponse 失败：{err}"),
-                retryable: false,
-            },
-        )?;
+        if merge {
+            self.rate_limiter.acquire().await;
+            let mut cids = HashMap::new();
+            cids.insert(target_chat.to_owned(), Uuid::new_v4().to_string());
+            let req = im::PutMergeForwardMessageRequest {
+                message_ids: msg_ids.to_vec(),
+                to_chat_ids: vec![target_chat.to_owned()],
+                cids,
+                locale: self.credentials.region.default_locale().to_owned(),
+                forward_type: 1, // MESSAGE
+            };
+            let resp_pkt = call_gateway_packet(
+                &self.http_gateway,
+                &self.endpoints,
+                &self.credentials,
+                &self.account_id,
+                CMD_PUT_MERGE_FORWARD_MESSAGE,
+                req.encode_to_vec(),
+                None,
+            )
+            .await?;
+            let resp = im::PutMergeForwardMessageResponse::decode(resp_pkt.payload.as_slice())
+                .map_err(|err| LarkPortError::Upstream {
+                    message: format!("解码 PutMergeForwardMessageResponse 失败：{err}"),
+                    retryable: false,
+                })?;
+            let out_ids = extract_forwarded_ids(&resp.messages);
+            return Ok(ForwardResponse {
+                msg_ids: out_ids,
+                sent_at: Utc::now(),
+            });
+        }
+
+        // 逐条转发（cmd=51 PutTransmitMessageRequest 每次接收单条 message_id）
+        let mut all_out_ids = Vec::with_capacity(msg_ids.len());
+        for mid in msg_ids {
+            self.rate_limiter.acquire().await;
+            let mut cids = HashMap::new();
+            cids.insert(target_chat.to_owned(), Uuid::new_v4().to_string());
+            let req = im::PutTransmitMessageRequest {
+                chat_ids: vec![target_chat.to_owned()],
+                message_id: mid.clone(),
+                cids,
+                version: 1,
+            };
+            let resp_pkt = call_gateway_packet(
+                &self.http_gateway,
+                &self.endpoints,
+                &self.credentials,
+                &self.account_id,
+                CMD_PUT_TRANSMIT_MESSAGE,
+                req.encode_to_vec(),
+                None,
+            )
+            .await?;
+            let resp = im::PutTransmitMessageResponse::decode(resp_pkt.payload.as_slice())
+                .map_err(|err| LarkPortError::Upstream {
+                    message: format!("解码 PutTransmitMessageResponse 失败：{err}"),
+                    retryable: false,
+                })?;
+            all_out_ids.extend(extract_forwarded_ids(&resp.messages));
+        }
+
         Ok(ForwardResponse {
-            msg_ids: resp.message_ids,
+            msg_ids: all_out_ids,
             sent_at: Utc::now(),
         })
     }
@@ -812,7 +1033,9 @@ impl FeishuAccountClient for FeishuWebClient {
             message_ids: msg_ids.to_vec(),
             max_position: max_position
                 .and_then(|p| i32::try_from(p).ok())
-                .unwrap_or(0),
+                .unwrap_or(-1),
+            thread_id: String::new(),
+            thread_max_position: 0,
         };
         let _ = call_gateway_packet(
             &self.http_gateway,
@@ -883,166 +1106,216 @@ impl FeishuAccountClient for FeishuWebClient {
     }
 }
 
-fn chat_detail_from_dynamic_json(chat_id: &str, obj: &serde_json::Value) -> ChatDetail {
-    let chat_type = parse_dynamic_chat_type(obj.get("type"));
-    let chat_mode_thread = obj
-        .get("chatMode")
-        .or_else(|| obj.get("chat_mode"))
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|s| s.contains("THREAD"));
-    let is_thread_chat = matches!(chat_type, ChatType::TopicGroup) || chat_mode_thread;
-    let is_self_chat = obj
-        .get("isSelfChat")
-        .or_else(|| obj.get("is_self_chat"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let name = obj
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let last_position = obj
-        .get("lastMessagePosition")
-        .or_else(|| obj.get("last_message_position"))
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
-    let update_time = obj
-        .get("updateTime")
-        .or_else(|| obj.get("update_time"))
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
+#[allow(clippy::too_many_arguments)]
+fn absorb_feed_cards_response(
+    resp: &im::PullFeedCardsResponse,
+    max_items: usize,
+    chats_by_id: &mut HashMap<String, ChatDetail>,
+    ordered_ids: &mut Vec<String>,
+    missing_metadata_ids: &mut Vec<String>,
+    folded_box_ids: &mut Vec<i64>,
+    embedded_messages: &mut HashMap<String, im::Message>,
+    last_msg_by_chat: &mut HashMap<String, String>,
+) {
+    for (mid, msg) in &resp.messages {
+        embedded_messages.insert(mid.clone(), msg.clone());
+    }
 
-    ChatDetail {
-        summary: ChatSummary {
-            chat_id: obj
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(chat_id)
-                .to_owned(),
-            chat_type,
-            is_thread_chat,
-            is_self_chat,
-            name,
-        },
-        last_position,
-        updated_at: ts_to_utc(update_time),
+    for card in &resp.cards {
+        let card_id = card.id.trim();
+        if card_id.is_empty() {
+            continue;
+        }
+        if card.entity_type == FEED_CARD_TYPE_BOX {
+            if let Ok(bid) = card_id.parse::<i64>()
+                && bid > 0
+                && !folded_box_ids.contains(&bid)
+            {
+                folded_box_ids.push(bid);
+            }
+            continue;
+        }
+
+        let is_chat_card = matches!(
+            card.entity_type,
+            0 | FEED_CARD_TYPE_CHAT | FEED_CARD_TYPE_THREAD | FEED_CARD_TYPE_TOPIC
+        ) || resp.chats.contains_key(card_id);
+        if !is_chat_card {
+            continue;
+        }
+
+        let card_ts = if card.update_time_ms > 0 {
+            card.update_time_ms
+        } else if card.update_time > 0 {
+            card.update_time
+        } else if card.rank_time_ms > 0 {
+            card.rank_time_ms
+        } else {
+            card.rank_time
+        };
+
+        let detail = if let Some(raw_chat) = resp.chats.get(card_id) {
+            if !raw_chat.last_message_id.trim().is_empty() {
+                last_msg_by_chat.insert(card_id.to_owned(), raw_chat.last_message_id.clone());
+            }
+            normalize_chat(raw_chat)
+        } else {
+            missing_metadata_ids.push(card_id.to_owned());
+            let is_thread = matches!(
+                card.entity_type,
+                FEED_CARD_TYPE_THREAD | FEED_CARD_TYPE_TOPIC
+            );
+            ChatDetail {
+                summary: ChatSummary {
+                    chat_id: card_id.to_owned(),
+                    chat_type: if is_thread {
+                        ChatType::TopicGroup
+                    } else {
+                        ChatType::Unknown
+                    },
+                    is_thread_chat: is_thread,
+                    is_self_chat: false,
+                    name: None,
+                },
+                last_position: 0,
+                updated_at: ts_to_utc(card_ts),
+            }
+        };
+
+        if !chats_by_id.contains_key(card_id) {
+            ordered_ids.push(card_id.to_owned());
+        }
+        chats_by_id.insert(card_id.to_owned(), detail);
+        if ordered_ids.len() >= max_items {
+            break;
+        }
+    }
+
+    // 兜底：若响应仅返回 chats 映射而 cards 为空，也吸收其中的会话实体。
+    if resp.cards.is_empty() {
+        let mut keys: Vec<&String> = resp.chats.keys().collect();
+        keys.sort();
+        for cid in keys {
+            if ordered_ids.len() >= max_items {
+                break;
+            }
+            if let Some(raw_chat) = resp.chats.get(cid) {
+                if !raw_chat.last_message_id.trim().is_empty() {
+                    last_msg_by_chat.insert(cid.clone(), raw_chat.last_message_id.clone());
+                }
+                if !chats_by_id.contains_key(cid) {
+                    ordered_ids.push(cid.clone());
+                }
+                chats_by_id.insert(cid.clone(), normalize_chat(raw_chat));
+            }
+        }
     }
 }
 
-fn parse_search_response(json: &serde_json::Value, self_user_id: &str) -> SearchResponse {
+fn parse_universal_search_response(
+    resp: &im::UniversalSearchResponse,
+    self_user_id: &str,
+) -> SearchResponse {
     let mut users = Vec::new();
     let mut chats = Vec::new();
     let mut messages = Vec::new();
 
-    let entity_chatters = json
-        .pointer("/entity/chatters")
-        .and_then(serde_json::Value::as_object);
-    let entity_chats = json
-        .pointer("/entity/chats")
-        .and_then(serde_json::Value::as_object);
+    for item in &resp.results {
+        let id = item.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let title = strip_search_highlights(&item.title_highlighted);
+        let summary = strip_search_highlights(&item.summary_highlighted);
 
-    if let Some(results) = json.get("results").and_then(serde_json::Value::as_array) {
-        for item in results {
-            let id = item
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default();
-            if id.is_empty() {
-                continue;
+        match item.entity_type {
+            SEARCH_ENTITY_USER | SEARCH_ENTITY_BOT => {
+                let chatter_type = if item.entity_type == SEARCH_ENTITY_BOT {
+                    ChatterType::Bot
+                } else {
+                    ChatterType::User
+                };
+                users.push(SearchUserHit {
+                    user_id: id.to_owned(),
+                    name: title,
+                    chatter_type,
+                });
             }
-            let kind = item
-                .get("kind")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let title = item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let summary = item
-                .get("summary")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let chat_id = item
-                .get("chatId")
-                .or_else(|| item.get("chat_id"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let ts = item
-                .get("timestamp")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0);
-
-            match kind {
-                "SEARCH_SCOPE_USERS" => {
-                    let chatter_type = entity_chatters
-                        .and_then(|m| m.get(id))
-                        .and_then(|c| c.get("type"))
-                        .map(parse_dynamic_chatter_type)
-                        .unwrap_or(ChatterType::User);
-                    users.push(SearchUserHit {
-                        user_id: id.to_owned(),
-                        name: title,
-                        chatter_type,
-                    });
-                }
-                "SEARCH_SCOPE_CHATS" => {
-                    let detail = if let Some(chat_obj) = entity_chats.and_then(|m| m.get(id)) {
-                        chat_detail_from_dynamic_json(id, chat_obj)
+            SEARCH_ENTITY_GROUP_CHAT => {
+                let gm = item
+                    .result_meta
+                    .as_ref()
+                    .and_then(|m| m.group_chat_meta.as_ref());
+                let is_thread_chat = gm.is_some_and(|g| {
+                    matches!(
+                        im::ChatMode::try_from(g.mode).ok(),
+                        Some(im::ChatMode::Thread | im::ChatMode::ThreadV2)
+                    )
+                });
+                let ts = gm.map_or(0, |g| g.last_message_time);
+                chats.push(ChatDetail {
+                    summary: ChatSummary {
+                        chat_id: id.to_owned(),
+                        chat_type: if is_thread_chat {
+                            ChatType::TopicGroup
+                        } else {
+                            ChatType::Group
+                        },
+                        is_thread_chat,
+                        is_self_chat: false,
+                        name: (!title.is_empty()).then_some(title),
+                    },
+                    last_position: 0,
+                    updated_at: ts_to_utc(ts),
+                });
+            }
+            SEARCH_ENTITY_MESSAGE => {
+                let mm = item
+                    .result_meta
+                    .as_ref()
+                    .and_then(|m| m.message_meta.as_ref());
+                let chat_id = mm.map(|m| m.chat_id.clone()).unwrap_or_default();
+                let from_id = mm.map(|m| m.from_id.clone()).unwrap_or_default();
+                let pos = mm.and_then(|m| (m.position > 0).then(|| i64::from(m.position)));
+                let ts = mm.map_or(0, |m| {
+                    if m.create_time > 0 {
+                        m.create_time
                     } else {
-                        ChatDetail {
-                            summary: ChatSummary {
-                                chat_id: id.to_owned(),
-                                chat_type: ChatType::Group,
-                                is_thread_chat: false,
-                                is_self_chat: false,
-                                name: (!title.is_empty()).then_some(title),
-                            },
-                            last_position: 0,
-                            updated_at: ts_to_utc(ts),
-                        }
-                    };
-                    chats.push(detail);
-                }
-                "SEARCH_SCOPE_MESSAGES" => {
-                    let chat_summary = entity_chats
-                        .and_then(|m| m.get(&chat_id))
-                        .map(|obj| chat_detail_from_dynamic_json(&chat_id, obj).summary)
-                        .unwrap_or(ChatSummary {
-                            chat_id: chat_id.clone(),
-                            chat_type: ChatType::Unknown,
-                            is_thread_chat: false,
-                            is_self_chat: false,
-                            name: None,
-                        });
-                    messages.push(NormalizedMessage {
-                        msg_id: id.to_owned(),
-                        position: None,
-                        created_at: ts_to_utc(ts),
-                        msg_type: MessageType::Text,
-                        chat: chat_summary,
-                        sender: SenderSummary {
-                            user_id: String::new(),
-                            name: (!title.is_empty()).then_some(title),
-                            chatter_type: ChatterType::Unknown,
-                            is_self: false,
-                        },
-                        flags: MessageFlags::default(),
-                        thread: ThreadInfo::default(),
-                        content: MessageContent {
-                            text: summary,
-                            ..Default::default()
-                        },
-                    });
-                }
-                _ => {
-                    let _ = self_user_id;
-                }
+                        m.update_time
+                    }
+                });
+                let msg_type = mm
+                    .map(|m| map_message_type(m.message_type))
+                    .unwrap_or(MessageType::Text);
+                let is_self = !self_user_id.is_empty() && from_id == self_user_id;
+
+                messages.push(NormalizedMessage {
+                    msg_id: id.to_owned(),
+                    position: pos,
+                    created_at: ts_to_utc(ts),
+                    msg_type,
+                    chat: ChatSummary {
+                        chat_id,
+                        chat_type: ChatType::Unknown,
+                        is_thread_chat: false,
+                        is_self_chat: false,
+                        name: (!title.is_empty()).then_some(title),
+                    },
+                    sender: SenderSummary {
+                        user_id: from_id,
+                        name: None,
+                        chatter_type: ChatterType::Unknown,
+                        is_self,
+                    },
+                    flags: MessageFlags::default(),
+                    thread: ThreadInfo::default(),
+                    content: MessageContent {
+                        text: summary,
+                        ..Default::default()
+                    },
+                });
             }
+            _ => {}
         }
     }
 
@@ -1053,27 +1326,25 @@ fn parse_search_response(json: &serde_json::Value, self_user_id: &str) -> Search
     }
 }
 
-fn parse_dynamic_chat_type(val: Option<&serde_json::Value>) -> ChatType {
-    match val.and_then(serde_json::Value::as_str) {
-        Some("CHAT_TYPE_P2P") => ChatType::P2p,
-        Some("CHAT_TYPE_GROUP") => ChatType::Group,
-        Some("CHAT_TYPE_TOPIC_GROUP") => ChatType::TopicGroup,
-        _ => match val.and_then(serde_json::Value::as_i64) {
-            Some(1) => ChatType::P2p,
-            Some(2) => ChatType::Group,
-            Some(3) => ChatType::TopicGroup,
-            _ => ChatType::Unknown,
-        },
-    }
+/// 去除飞书搜索高亮标签 `<h>` / `</h>`。
+pub(crate) fn strip_search_highlights(raw: &str) -> String {
+    raw.replace("<h>", "").replace("</h>", "").trim().to_owned()
 }
 
-fn parse_dynamic_chatter_type(val: &serde_json::Value) -> ChatterType {
-    match val.as_str() {
-        Some("CHATTER_TYPE_USER") => ChatterType::User,
-        Some("CHATTER_TYPE_BOT") => ChatterType::Bot,
-        Some("CHATTER_TYPE_AI") => ChatterType::Ai,
-        _ => ChatterType::Unknown,
-    }
+fn extract_forwarded_ids(map: &HashMap<String, im::Message>) -> Vec<String> {
+    let mut ids: Vec<String> = map
+        .iter()
+        .map(|(k, msg)| {
+            if !msg.id.trim().is_empty() {
+                msg.id.clone()
+            } else {
+                k.clone()
+            }
+        })
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    ids.sort();
+    ids
 }
 
 fn ts_to_utc(raw_ts: i64) -> DateTime<Utc> {

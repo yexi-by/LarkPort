@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures::{SinkExt as _, StreamExt as _};
 use larkport_proto::{
     UnwrappedWsFrame, build_ack_frame, build_heartbeat_frame, decode_batch_copy_messages,
-    decode_push_messages, extract_packet_sids, frontier, im, normalize_message_with_entities,
-    unwrap_ws_frame,
+    decode_push_messages, extract_packet_sids, frontier, im, is_raw_message_recalled,
+    normalize_message_with_entities, packet_effective_cmd, raw_message_chat_id,
+    raw_message_updated_ts, unwrap_ws_frame,
 };
 use larkport_types::{
     AccountCredentials, AccountStatus, DeliveryMode, InboundFeishuEvent, LarkPortError,
@@ -19,11 +20,15 @@ use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tracing::{debug, warn};
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tracing::{debug, info, warn};
 use url::Url;
 
-use crate::auth::{default_app_key_for_region, default_tea_app_id_for_region};
-use crate::endpoints::{DEFAULT_USER_AGENT, EndpointOverrides};
+use crate::auth::{
+    default_app_key_for_region, default_tea_app_id_for_region,
+    fetch_messenger_metadata_with_client, is_legacy_placeholder_app_key,
+};
+use crate::endpoints::{DEFAULT_USER_AGENT, DEFAULT_WEB_VERSION, EndpointOverrides};
 use crate::gateway::{
     CMD_ACK, CMD_HEARTBEAT, CMD_PULL_MESSAGES_BY_IDS, CMD_PULL_PACKETS_BY_SIDS,
     CMD_PUSH_BATCH_COPY_MESSAGES, CMD_PUSH_MESSAGES, CMD_PUSH_SID, call_gateway_packet,
@@ -32,8 +37,8 @@ use crate::ticket::fetch_frontier_ticket;
 
 /// 飞书 Web 协议中定义的 Frontier 握手 `access_key` 盐值。
 pub const FRONTIER_ACCESS_KEY_SALT: &str = "f8a69f1719916z";
-/// Frontier WebSocket 默认保活心跳间隔（30 秒）。
-pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// Frontier WebSocket 默认保活心跳间隔（25 秒，与飞书服务端 `Handshake-Options: ping-interval=25` 对齐）。
+pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 
 /// 计算 Frontier WebSocket `access_key`，结果为小写十六进制
 /// `MD5("2" + app_key + device_id + "f8a69f1719916z")`。
@@ -47,8 +52,7 @@ pub fn compute_frontier_access_key(app_key: &str, device_id: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// 构造包含 `access_key`、`ticket`、`device_id`、`aid=1`、`fpid=2` 与 `accept_encoding=gzip`
-/// 的完整 Frontier WebSocket 连接 URL。
+/// 构造与飞书线上 `BaseSocket` 严格对齐的 Frontier WebSocket 连接 URL。
 pub fn build_frontier_ws_url(
     base_ws_url: &str,
     ticket: &str,
@@ -62,23 +66,30 @@ pub fn build_frontier_ws_url(
     let access_key = compute_frontier_access_key(app_key, device_id);
     let request_id = &uuid::Uuid::new_v4().simple().to_string()[..10];
     url.query_pairs_mut()
-        .append_pair("accept_encoding", "gzip")
-        .append_pair("sdk_version", "7.72.8")
-        .append_pair("version_code", "7.72.8")
-        .append_pair("type", "sdk_main")
-        .append_pair("platform", "")
-        .append_pair("terminal_type", "2")
-        .append_pair("device_model", "")
-        .append_pair("lark_version", "7.72.0")
-        .append_pair("net_status", "5")
-        .append_pair("lark_env", "online")
-        .append_pair("request_id", request_id)
-        .append_pair("aid", "1")
-        .append_pair("fpid", "2")
-        .append_pair("device_id", device_id)
         .append_pair("access_key", &access_key)
-        .append_pair("ticket", ticket);
+        .append_pair("aid", "1")
+        .append_pair("ticket", ticket)
+        .append_pair("device_id", device_id)
+        .append_pair("fpid", "2")
+        .append_pair("accept_encoding", "gzip")
+        .append_pair("request_id", request_id)
+        .append_pair("sdk_version", DEFAULT_WEB_VERSION);
     Ok(url)
+}
+
+/// 从 Frontier WebSocket 101 响应头 `Handshake-Options` 解析服务端推荐的心跳间隔（例如 `ping-interval=25;`）。
+pub(crate) fn parse_handshake_ping_interval(header_val: &str) -> Option<Duration> {
+    for part in header_val.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("ping-interval")
+            && let Ok(secs) = v.trim().parse::<u64>()
+            && (5..=300).contains(&secs)
+        {
+            return Some(Duration::from_secs(secs));
+        }
+    }
+    None
 }
 
 /// Frontier WebSocket 会话共享的配置与传输上下文。
@@ -93,10 +104,10 @@ pub(crate) struct FrontierSessionContext<'a> {
 
 /// 运行单次 Frontier WebSocket 会话生命周期：
 /// 1. 探测 `frontier_ticket`（若命中 `AccountAuthExpired` 则立即上报并返回）。
-/// 2. 携带 `access_key` 与账号隔离 Cookie 建立 Frontier WebSocket 连接。
-/// 3. 定时发送 `cmd=4` 心跳，对含 `sid` 的下行帧立即回复 `cmd=1` ACK，
+/// 2. 自愈旧版占位 `app_key`，并优先采用 `ticket_info.device_id` 计算 `access_key` 建立 Frontier WebSocket 连接。
+/// 3. 按服务端 `Handshake-Options` 或默认间隔发送 `cmd=4` 心跳，对含 `sid` 的下行帧立即回复 `cmd=1` ACK，
 ///    并分发 `cmd=6`、`cmd=6000`（按 SID 补拉数据包）与 `cmd=134`（按消息 ID 补拉缺失消息）。
-/// 4. 当 `shutdown` 变为 `true` 时平滑退出。
+/// 4. 检测无活动超时及 4301/4302 踢下线关闭帧，当 `shutdown` 变为 `true` 时平滑退出。
 pub(crate) async fn run_frontier_session(
     ctx: &FrontierSessionContext<'_>,
     inbound_tx: mpsc::Sender<InboundFeishuEvent>,
@@ -130,30 +141,68 @@ pub(crate) async fn run_frontier_session(
         Err(err) => return Err(err),
     };
 
-    let app_key = ctx
+    // 步骤 2：解析真实 `app_key`；若持久化凭证仍为旧版占位符（如 `feishu_web`），自动刷新或回退到真实线上值，无需重新扫码。
+    let stored_app_key = ctx
         .credentials
         .app_key
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| default_app_key_for_region(ctx.credentials.region));
-    let tea_app_id = ctx
-        .credentials
-        .tea_app_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| default_tea_app_id_for_region(ctx.credentials.region));
-    let device_id = if !ctx.credentials.device_id.trim().is_empty() {
-        ctx.credentials.device_id.as_str()
+        .map(str::trim)
+        .filter(|s| !is_legacy_placeholder_app_key(s));
+
+    let (resolved_app_key, resolved_tea_id) = if let Some(valid_key) = stored_app_key {
+        let tea = ctx
+            .credentials
+            .tea_app_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_tea_app_id_for_region(ctx.credentials.region))
+            .to_owned();
+        (valid_key.to_owned(), tea)
     } else {
-        ticket_info.device_id.as_deref().unwrap_or("larkport-web")
+        let mut cookies = ctx.credentials.cookies.clone();
+        if !ctx.credentials.session.is_empty() {
+            cookies
+                .entry("session".to_owned())
+                .or_insert_with(|| ctx.credentials.session.clone());
+        }
+        let (fetched_key, fetched_tea) = fetch_messenger_metadata_with_client(
+            ctx.http_no_redirect,
+            ctx.endpoints,
+            ctx.credentials.region,
+            &mut cookies,
+        )
+        .await;
+        let final_key = if is_legacy_placeholder_app_key(&fetched_key) {
+            default_app_key_for_region(ctx.credentials.region).to_owned()
+        } else {
+            fetched_key
+        };
+        info!(
+            account_id = %ctx.account_id,
+            app_key = %final_key,
+            "检测到历史占位 app_key，已自动刷新为有效 Frontier appKey"
+        );
+        (final_key, fetched_tea)
     };
+
+    // 关键：飞书 BaseSocket 会先用 `frontier_ticket` 返回的 `device_id` 覆写本地设备 ID，再计算 `access_key`。
+    let device_id = ticket_info
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let stored = ctx.credentials.device_id.trim();
+            (!stored.is_empty()).then_some(stored)
+        })
+        .unwrap_or("larkport-web");
 
     let ws_url = build_frontier_ws_url(
         &ctx.endpoints.frontier_ws_url,
         &ticket_info.ticket,
-        app_key,
+        &resolved_app_key,
         device_id,
-        tea_app_id,
+        &resolved_tea_id,
     )?;
 
     let mut ws_req = ws_url.as_str().into_client_request().map_err(|err| {
@@ -169,13 +218,31 @@ pub(crate) async fn run_frontier_session(
         .headers_mut()
         .insert("user-agent", HeaderValue::from_static(DEFAULT_USER_AGENT));
 
-    let (ws_stream, _response) =
+    let (ws_stream, response) =
         tokio_tungstenite::connect_async(ws_req)
             .await
             .map_err(|err| LarkPortError::Upstream {
                 message: format!("Frontier WebSocket 连接失败：{err}"),
                 retryable: true,
             })?;
+
+    // 读取服务端推荐的 `Handshake-Options: ping-interval=N;`，仅在使用默认心跳间隔时覆盖（保留测试自定义短间隔）。
+    let effective_heartbeat = if ctx.heartbeat_interval == DEFAULT_HEARTBEAT_INTERVAL {
+        response
+            .headers()
+            .get("handshake-options")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_handshake_ping_interval)
+            .unwrap_or(ctx.heartbeat_interval)
+    } else {
+        ctx.heartbeat_interval
+    };
+
+    debug!(
+        account_id = %ctx.account_id,
+        heartbeat_sec = effective_heartbeat.as_secs(),
+        "Frontier WebSocket 握手成功"
+    );
 
     let _ = inbound_tx
         .send(InboundFeishuEvent::StatusChanged {
@@ -185,10 +252,17 @@ pub(crate) async fn run_frontier_session(
         .await;
 
     let (mut ws_sink, mut ws_rx) = ws_stream.split();
-    let mut hb_ticker = tokio::time::interval(ctx.heartbeat_interval);
+    let mut hb_ticker = tokio::time::interval(effective_heartbeat);
     hb_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // 先消费立即触发的首个 tick，使首次心跳在经过 `heartbeat_interval` 后再发送。
+    // 先消费立即触发的首个 tick，使首次心跳在经过 `effective_heartbeat` 后再发送。
     hb_ticker.tick().await;
+
+    let inactivity_limit = if effective_heartbeat >= Duration::from_secs(5) {
+        Some(effective_heartbeat.saturating_mul(4).max(Duration::from_secs(90)))
+    } else {
+        None
+    };
+    let mut last_inbound_at = Instant::now();
 
     loop {
         tokio::select! {
@@ -203,6 +277,17 @@ pub(crate) async fn run_frontier_session(
                 }
             }
             _ = hb_ticker.tick() => {
+                if let Some(limit) = inactivity_limit
+                    && last_inbound_at.elapsed() > limit
+                {
+                    return Err(LarkPortError::Upstream {
+                        message: format!(
+                            "Frontier WebSocket 连续 {} 秒未收到服务端响应，触发主动重连",
+                            last_inbound_at.elapsed().as_secs()
+                        ),
+                        retryable: true,
+                    });
+                }
                 let hb = build_heartbeat_frame().encode_to_vec();
                 ws_sink
                     .send(WsMessage::Binary(Bytes::from(hb)))
@@ -228,6 +313,8 @@ pub(crate) async fn run_frontier_session(
                     retryable: true,
                 })?;
 
+                last_inbound_at = Instant::now();
+
                 match ws_msg {
                     WsMessage::Ping(data) => {
                         ws_sink.send(WsMessage::Pong(data)).await.map_err(|err| {
@@ -238,14 +325,11 @@ pub(crate) async fn run_frontier_session(
                         })?;
                     }
                     WsMessage::Pong(_) | WsMessage::Frame(_) => {}
-                    WsMessage::Close(_) => {
+                    WsMessage::Close(close_frame) => {
                         if *shutdown.borrow() {
                             return Ok(());
                         }
-                        return Err(LarkPortError::Upstream {
-                            message: "Frontier WebSocket 收到关闭帧".to_owned(),
-                            retryable: true,
-                        });
+                        return handle_ws_close_frame(ctx, close_frame, &inbound_tx).await;
                     }
                     WsMessage::Binary(bytes) => {
                         handle_ws_payload(
@@ -275,6 +359,53 @@ pub(crate) async fn run_frontier_session(
     }
 }
 
+async fn handle_ws_close_frame(
+    ctx: &FrontierSessionContext<'_>,
+    close_frame: Option<CloseFrame>,
+    inbound_tx: &mpsc::Sender<InboundFeishuEvent>,
+) -> Result<()> {
+    let (code_num, reason_str) = match &close_frame {
+        Some(cf) => (u16::from(cf.code), cf.reason.to_string()),
+        None => (0, String::new()),
+    };
+
+    // 遇到 4301/4302 等疑似踢下线或凭证失效关闭码时，主动复核 `frontier_ticket` 区分真实过期与瞬断。
+    let maybe_auth_kick = matches!(code_num, 4301 | 4302 | 4401 | 4403)
+        || reason_str.to_ascii_lowercase().contains("auth")
+        || reason_str.to_ascii_lowercase().contains("expired")
+        || reason_str.to_ascii_lowercase().contains("kick");
+
+    if maybe_auth_kick
+        && let Err(err @ LarkPortError::AccountAuthExpired { .. }) = fetch_frontier_ticket(
+            ctx.http_no_redirect,
+            &ctx.endpoints.frontier_ticket_url,
+            &ctx.endpoints.web_origin,
+            &ctx.credentials.cookie_header(),
+            Some(ctx.credentials.device_id.as_str()),
+            ctx.account_id,
+        )
+        .await
+    {
+        let _ = inbound_tx
+            .send(InboundFeishuEvent::StatusChanged {
+                status: AccountStatus::AuthRequired,
+                reason: Some(err.to_string()),
+            })
+            .await;
+        return Err(err);
+    }
+
+    let detail = if code_num > 0 || !reason_str.is_empty() {
+        format!("Frontier WebSocket 收到关闭帧（code={code_num}, reason={reason_str}）")
+    } else {
+        "Frontier WebSocket 收到关闭帧".to_owned()
+    };
+    Err(LarkPortError::Upstream {
+        message: detail,
+        retryable: true,
+    })
+}
+
 async fn handle_ws_payload<S>(
     raw: &[u8],
     ws_sink: &mut S,
@@ -302,11 +433,9 @@ where
             Ok(())
         }
         UnwrappedWsFrame::Packet { packet, .. } => {
+            let eff_cmd = packet_effective_cmd(&packet);
             // 对每条携带非空 `sid` 的下行数据帧立即回复 `cmd=1` ACK。
-            if !packet.sid.trim().is_empty()
-                && packet.cmd != CMD_ACK
-                && packet.cmd != CMD_HEARTBEAT
-            {
+            if !packet.sid.trim().is_empty() && eff_cmd != CMD_ACK && eff_cmd != CMD_HEARTBEAT {
                 let ack = build_ack_frame(&packet.sid).encode_to_vec();
                 ws_sink
                     .send(WsMessage::Binary(Bytes::from(ack)))
@@ -345,7 +474,7 @@ fn dispatch_packet<'a>(
             return Ok(());
         }
 
-        match packet.cmd {
+        match packet_effective_cmd(packet) {
             CMD_ACK | CMD_HEARTBEAT => Ok(()),
             CMD_PUSH_MESSAGES => {
                 let push = match decode_push_messages(&packet.payload) {
@@ -379,7 +508,10 @@ fn dispatch_packet<'a>(
                         message: format!("解码 PullPacketsBySidsResponse 失败：{err}"),
                         retryable: false,
                     })?;
-                for inner in &pulled.packets {
+                let mut entries: Vec<(&String, &frontier::Packet)> =
+                    pulled.packets.iter().collect();
+                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+                for (_, inner) in entries {
                     dispatch_packet(
                         inner,
                         http_gateway,
@@ -400,7 +532,7 @@ fn dispatch_packet<'a>(
                         warn!(
                             account_id,
                             error = %err,
-                            "解码 cmd=134 PushMessageForwardRequest 失败"
+                            "解码 cmd=134 PushBatchCopyMessages 失败"
                         );
                         return Ok(());
                     }
@@ -425,8 +557,9 @@ fn dispatch_packet<'a>(
                 let missing_ids: Vec<String> = fwd
                     .message_ids
                     .iter()
-                    .filter(|id| !id.trim().is_empty() && !present_ids.contains(id.as_str()))
-                    .cloned()
+                    .filter(|&&id| id > 0)
+                    .map(|id| id.to_string())
+                    .filter(|id| !present_ids.contains(id.as_str()))
                     .collect();
 
                 if !missing_ids.is_empty() {
@@ -449,14 +582,12 @@ fn dispatch_packet<'a>(
                             retryable: false,
                         })?;
                     for raw_msg in resp.messages.values() {
-                        let chat = resp.chats.get(&raw_msg.chat_id);
-                        let sender = resp.chatters.get(&raw_msg.from_id);
                         let norm = normalize_message_with_entities(
                             raw_msg,
                             false,
                             false,
-                            chat,
-                            sender,
+                            None,
+                            None,
                             &credentials.user_id,
                         );
                         collected.insert(norm.msg_id.clone(), norm);
@@ -488,39 +619,37 @@ async fn emit_push_messages(
     self_user_id: &str,
     inbound_tx: &mpsc::Sender<InboundFeishuEvent>,
 ) {
-    let at_me_set: HashSet<&str> = push.message_ids_at_me.iter().map(String::as_str).collect();
     let mut regular = Vec::new();
     let mut recalled = Vec::new();
 
     for raw in push.messages.values() {
-        if raw.is_recalled {
-            let recalled_at = if raw.update_time > 0 {
-                if raw.update_time >= 100_000_000_000 {
-                    DateTime::from_timestamp_millis(raw.update_time).unwrap_or_else(Utc::now)
+        if is_raw_message_recalled(raw) {
+            let ts = raw_message_updated_ts(raw);
+            let recalled_at = if ts > 0 {
+                if ts >= 100_000_000_000 {
+                    DateTime::from_timestamp_millis(ts).unwrap_or_else(Utc::now)
                 } else {
-                    DateTime::from_timestamp(raw.update_time, 0).unwrap_or_else(Utc::now)
+                    DateTime::from_timestamp(ts, 0).unwrap_or_else(Utc::now)
                 }
             } else {
                 Utc::now()
             };
             recalled.push(InboundFeishuEvent::MessageRecalled {
-                chat_id: raw.chat_id.clone(),
+                chat_id: raw_message_chat_id(raw).to_owned(),
                 msg_id: raw.id.clone(),
-                operator_id: (!raw.recaller_id.trim().is_empty()).then(|| raw.recaller_id.clone()),
+                operator_id: (raw.remover_id > 0).then(|| raw.remover_id.to_string()),
                 recalled_at,
             });
             continue;
         }
 
-        let chat = push.chats.get(&raw.chat_id);
-        let sender = push.chatters.get(&raw.from_id);
-        let at_me = at_me_set.contains(raw.id.as_str());
+        let at_me = push.messages_at_me.get(&raw.id).copied().unwrap_or(false);
         regular.push(normalize_message_with_entities(
             raw,
             at_me,
             false,
-            chat,
-            sender,
+            None,
+            None,
             self_user_id,
         ));
     }

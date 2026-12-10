@@ -22,10 +22,13 @@ pub use encode::{build_plain_rich_text, encode_send_message_request, markdown_to
 pub use frame::{
     DEFAULT_FRONTIER_METHOD, DEFAULT_FRONTIER_SERVICE, UnwrappedWsFrame, build_ack_frame,
     build_heartbeat_frame, decode_batch_copy_messages, decode_push_messages, decode_push_sids,
-    extract_packet_sids, wrap_packet_frame, wrap_packet_frame_with_options, unwrap_ws_frame,
+    extract_packet_sids, packet_effective_cmd, unwrap_ws_frame, wrap_packet_frame,
+    wrap_packet_frame_with_options,
 };
 pub use normalize::{
-    normalize_chat, normalize_chatter, normalize_message, normalize_message_with_entities,
+    is_raw_message_recalled, normalize_chat, normalize_chatter, normalize_message,
+    normalize_message_with_entities, raw_message_chat_id, raw_message_created_ts,
+    raw_message_updated_ts,
 };
 pub use registry::{CmdMapFile, CommandSpec, DynamicRegistry};
 pub use richtext::{DecodedRichText, decode_rich_text, decode_rich_text_with_self};

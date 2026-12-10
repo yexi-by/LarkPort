@@ -15,7 +15,8 @@ use crate::store::Store;
 
 const CHATTER_CACHE_TTL_MS: i64 = 24 * 3600 * 1000;
 const BACKFILL_RECENT_CHATS_LIMIT: usize = 50;
-const INITIAL_BACKFILL_WINDOW: i64 = 50;
+const INITIAL_BACKFILL_WINDOW: i64 = 10;
+const INITIAL_BACKFILL_RECENCY_MINUTES: i64 = 15;
 const BACKFILL_CHUNK_SIZE: i64 = 100;
 const IN_FLIGHT_ECHO_WAIT: Duration = Duration::from_secs(2);
 
@@ -652,7 +653,18 @@ async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
                 }
                 local_chat.last_position + 1
             }
-            None => (remote_pos - INITIAL_BACKFILL_WINDOW + 1).max(1),
+            None => {
+                // 首次发现的陈旧历史会话直接记水位线，避免初装启动时刷出大量过期 backfill 事件。
+                let recency_cutoff =
+                    Utc::now() - chrono::Duration::minutes(INITIAL_BACKFILL_RECENCY_MINUTES);
+                if chat.updated_at < recency_cutoff {
+                    ctx.store
+                        .advance_chat_last_position(&ctx.account_id, &chat_id, remote_pos)
+                        .await?;
+                    continue;
+                }
+                (remote_pos - INITIAL_BACKFILL_WINDOW + 1).max(1)
+            }
         };
 
         let mut cursor = start_pos;

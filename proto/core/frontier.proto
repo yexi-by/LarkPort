@@ -20,14 +20,14 @@ message Frame {
   bytes payload = 8;
 }
 
-// IM 网关与 Frontier 数据包的内部载荷编码格式。
+// IM 网关与 Frontier 数据包的内部载荷编码格式（对应 improto.PayloadType）。
 enum PayloadType {
   PAYLOAD_TYPE_UNSPECIFIED = 0;
   PAYLOAD_TYPE_PB2 = 1;
   PAYLOAD_TYPE_JSON = 2;
 }
 
-// 常用 Frontier / IM 数据包命令 ID。
+// 常用 Frontier / IM 数据包命令 ID（与线上飞书 Web 协议一致）。
 enum PacketCommand {
   PACKET_COMMAND_UNSPECIFIED = 0;
   PACKET_COMMAND_ACK = 1;
@@ -38,7 +38,13 @@ enum PacketCommand {
   PACKET_COMMAND_PUSH_DEFERRED_SID = 6000;
 }
 
-// 承载于 Frame.payload 及 /im/gateway/ HTTP 请求/响应体中的内部 IM 数据包。
+// 对应 improto.PipeEntity。
+message PipeEntity {
+  string type = 1;
+  int64 id = 3;
+}
+
+// 承载于 Frame.payload 及 /im/gateway/ HTTP 请求/响应体中的内部 IM 数据包（对应 improto.Packet）。
 message Packet {
   string sid = 1;
   PayloadType payload_type = 2;
@@ -46,9 +52,21 @@ message Packet {
   uint32 status = 4;
   bytes payload = 5;
   string cid = 6;
-  int32 pipe_entity_type = 7;
-  string pipe_entity_id = 8;
-  int64 version = 9;
-  repeated string compacted_sids = 10;
-  map<string, string> headers = 11;
+  PipeEntity pipe_entity = 7;
+  repeated PipeEntity pipe_entities = 9;
+  uint32 wait_retry_interval = 10;
+  int32 command = 11;
+  uint64 cursor = 12;
+  repeated int64 compacted_sids = 13 [packed = false];
+}
+
+// /im/gateway/ 非 2xx 或业务异常时返回的 errors.LarkError 线协议结构。
+message LarkError {
+  string message = 1;
+  int32 code = 2;
+  int32 error_type = 3;
+  string user_err_message = 4;
+  string user_err_title = 5;
+  string request_id = 6;
+  bytes extra = 7;
 }

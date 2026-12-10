@@ -10,79 +10,7 @@ use crate::richtext::decode_rich_text_with_self;
 
 const MAX_MERGE_FORWARD_DEPTH: usize = 8;
 
-/// 兼容图片 v1（`ImageSet`）、图片 v2（`image_v2`）及加密图片的线协议辅助结构。
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawImageSet {
-    #[prost(string, tag = "1")]
-    key: String,
-    #[prost(message, optional, tag = "2")]
-    origin: Option<im::ImageMeta>,
-    #[prost(message, optional, tag = "3")]
-    thumbnail: Option<im::ImageMeta>,
-    #[prost(message, optional, tag = "4")]
-    middle: Option<im::ImageMeta>,
-    #[prost(bytes = "vec", tag = "5")]
-    crypto: Vec<u8>,
-    #[prost(bool, tag = "6")]
-    encrypted: bool,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawImageContent {
-    #[prost(message, optional, tag = "1")]
-    image: Option<RawImageSet>,
-    #[prost(message, optional, tag = "2")]
-    image_v2: Option<RawImageSet>,
-    #[prost(bool, tag = "3")]
-    encrypted: bool,
-    #[prost(bytes = "vec", tag = "4")]
-    crypto: Vec<u8>,
-    #[prost(string, tag = "5")]
-    key: String,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawSystemContent {
-    #[prost(string, tag = "1")]
-    template: String,
-    #[prost(map = "string, string", tag = "2")]
-    values: std::collections::HashMap<String, String>,
-    #[prost(string, tag = "3")]
-    text: String,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawEmailContent {
-    #[prost(string, tag = "1")]
-    subject: String,
-    #[prost(string, tag = "2")]
-    from: String,
-    #[prost(string, tag = "3")]
-    snippet: String,
-    #[prost(string, tag = "4")]
-    body: String,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawShareGroupChatContent {
-    #[prost(string, tag = "1")]
-    chat_id: String,
-    #[prost(string, tag = "2")]
-    chat_name: String,
-    #[prost(string, tag = "3")]
-    description: String,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawShareUserCardContent {
-    #[prost(string, tag = "1")]
-    user_id: String,
-    #[prost(string, tag = "2")]
-    name: String,
-    #[prost(string, tag = "3")]
-    department: String,
-}
-
+/// 日程消息的通用线协议辅助结构（支持 Protobuf 与 JSON 回退）。
 #[derive(Clone, PartialEq, prost::Message)]
 struct RawCalendarContent {
     #[prost(string, tag = "1")]
@@ -97,39 +25,7 @@ struct RawCalendarContent {
     event_id: String,
 }
 
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawHongbaoContent {
-    #[prost(string, tag = "1")]
-    subject: String,
-    #[prost(string, tag = "2")]
-    id: String,
-    #[prost(int32, tag = "3")]
-    hongbao_type: i32,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawVideoChatContent {
-    #[prost(string, tag = "1")]
-    topic: String,
-    #[prost(string, tag = "2")]
-    meeting_id: String,
-    #[prost(string, tag = "3")]
-    meeting_no: String,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-struct RawLocationContent {
-    #[prost(string, tag = "1")]
-    name: String,
-    #[prost(string, tag = "2")]
-    description: String,
-    #[prost(double, tag = "3")]
-    latitude: f64,
-    #[prost(double, tag = "4")]
-    longitude: f64,
-}
-
-/// 将飞书 / `im::MessageType` 线协议整型值映射为规范化 [`MessageType`]。
+/// 将飞书线上 `entities.Message.Type` 整型值映射为规范化 [`MessageType`]。
 #[must_use]
 pub fn map_message_type(msg_type: i32) -> MessageType {
     match msg_type {
@@ -144,18 +40,17 @@ pub fn map_message_type(msg_type: i32) -> MessageType {
         11 => MessageType::MergeForward,
         14 => MessageType::Card,
         15 => MessageType::Media,
-        19 | 20 => MessageType::Location,
-        21 | 23 => MessageType::ShareUser,
+        20 => MessageType::Location,
+        23 => MessageType::ShareUser,
         _ => MessageType::Unknown,
     }
 }
 
 /// 按 `msg_type` 将飞书原始消息内容字节解码为规范化 [`MessageContent`]。
 ///
-/// 覆盖 Text(4)、Post(2)、Image(5，含 v1/v2/加密图)、File(3)、Media(15)、Audio(7)、
-/// Sticker(10)、Card(14)、MergeForward(11，递归解析)、Location(19/20)、System(6)、
-/// ShareUserCard(21/23)、ShareGroupChat(9)、Calendar(12/16)、VideoChat(18/19)、
-/// Email(8) 与 Hongbao(17)。
+/// 覆盖 Text(4)、Post(2)、Image(5，含 ImageSet/ImageSetV2/加密图)、File(3)、Media(15)、
+/// Audio(7)、Sticker(10)、Card(14)、MergeForward(11，递归解析)、Location(20)、System(6)、
+/// ShareUserCard(23)、ShareGroupChat(9)、Calendar(12/16/18)、VideoChat(19)、Email(8) 与 Hongbao(17/22)。
 pub fn decode_message_content(msg_type: i32, content_bytes: &[u8]) -> Result<MessageContent> {
     decode_message_content_inner(msg_type, content_bytes, "", 0)
 }
@@ -166,11 +61,7 @@ pub fn decode_message_content_with_self(
     content_bytes: &[u8],
     self_user_id: &str,
 ) -> Result<(MessageType, MessageContent)> {
-    let mut normalized_type = map_message_type(msg_type);
-    // 区分线协议 ID 19 的二义性（im_core 中为位置消息，部分飞书映射中为视频会议）。
-    if msg_type == 19 && looks_like_video_chat(content_bytes) {
-        normalized_type = MessageType::Unknown;
-    }
+    let normalized_type = map_message_type(msg_type);
     let content = decode_message_content_inner(msg_type, content_bytes, self_user_id, 0)?;
     Ok((normalized_type, content))
 }
@@ -188,42 +79,34 @@ fn decode_message_content_inner(
         3 => decode_file_content(content_bytes),
         // 文本 (4)
         4 => decode_text_content(content_bytes, self_user_id),
-        // 图片 (5)：兼容 v1、v2 与加密图片
+        // 图片 (5)：兼容 ImageSet、ImageSetV2 与加密图片
         5 => decode_image_content(content_bytes),
         // 系统消息 (6)
         6 => decode_system_content(content_bytes),
         // 语音 (7)
         7 => decode_audio_content(content_bytes),
         // 邮件 (8)
-        8 => decode_email_content(content_bytes),
+        8 => decode_email_content(content_bytes, self_user_id),
         // 群名片分享 (9)
         9 => decode_share_group_chat_content(content_bytes),
         // 表情包 (10)
         10 => decode_sticker_content(content_bytes),
         // 合并转发 (11，递归解析)
         11 => decode_merge_forward_content(content_bytes, self_user_id, depth),
-        // 日程 (12) / 分享日程 (16)
-        12 | 16 => decode_calendar_content(content_bytes),
+        // 日程 (12) / 分享日程 (16) / 通用日程 (18)
+        12 | 16 | 18 => decode_calendar_content(content_bytes),
         // 交互卡片 (14)
         14 => decode_card_content(content_bytes, self_user_id),
         // 视频 / 媒体 (15)
         15 => decode_media_content(content_bytes),
-        // 红包 (17) 或通用日程 (17)
-        17 => decode_hongbao_or_calendar_content(content_bytes),
-        // 视频会议 (18)
-        18 => decode_video_chat_content(content_bytes),
-        // 位置（im_core 为 19）或视频会议（部分线协议映射为 19）
-        19 => {
-            if looks_like_video_chat(content_bytes) {
-                decode_video_chat_content(content_bytes)
-            } else {
-                decode_location_content(content_bytes)
-            }
-        }
+        // 红包 (17 / 22)
+        17 | 22 => decode_hongbao_content(content_bytes),
+        // 视频会议 (19)
+        19 => decode_video_chat_content(content_bytes),
         // 位置 (20)
         20 => decode_location_content(content_bytes),
-        // 个人名片（im_core 为 21，部分线协议映射为 23）
-        21 | 23 => decode_share_user_card_content(content_bytes),
+        // 个人名片 (23)
+        23 => decode_share_user_card_content(content_bytes),
         other => {
             let fallback = extract_fallback_text(content_bytes)
                 .unwrap_or_else(|| format!("[暂不支持的消息类型 #{other}]"));
@@ -285,15 +168,47 @@ fn decode_post_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
         LarkPortError::InvalidArgument(format!("解码 PostContent 失败：{err}"))
     })?;
     let title = non_empty(&decoded.title);
-    let parsed = decoded
+    let rt_ref = decoded
         .rich_text
         .as_ref()
+        .or(decoded.rich_text_with_md.as_ref());
+    let mut parsed = rt_ref
         .map(|rt| decode_rich_text_with_self(rt, self_user_id))
         .unwrap_or_default();
 
+    // 保留 PostContent 附带的独立文件附件（field 17）。
+    for file in &decoded.file_attachments {
+        let key = file.key.trim();
+        if !key.is_empty()
+            && !parsed
+                .attachments
+                .iter()
+                .any(|a| a.kind == AttachmentKind::File && a.media_key == key)
+        {
+            let idx = (parsed.attachments.len() as u32) + 1;
+            parsed.attachments.push(Attachment {
+                index: idx,
+                kind: AttachmentKind::File,
+                media_key: key.to_owned(),
+                mime: non_empty(&file.mime),
+                width: None,
+                height: None,
+                size: positive_u64(file.size),
+                filename: non_empty(&file.name),
+                encrypted: false,
+            });
+        }
+    }
+
+    let text = if parsed.text.is_empty() {
+        decoded.text
+    } else {
+        parsed.text
+    };
+
     Ok(MessageContent {
         title,
-        text: parsed.text,
+        text,
         mentions: parsed.mentions,
         attachments: parsed.attachments,
         ..Default::default()
@@ -349,37 +264,57 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
 
-    let raw = RawImageContent::decode(content_bytes).map_err(|err| {
+    let raw = im::ImageContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 ImageContent 失败：{err}"))
     })?;
 
-    // 优先使用 v2 图片集，缺失时回退至 v1。
-    let selected_set = raw.image_v2.as_ref().or(raw.image.as_ref());
-    let (media_key, meta, set_encrypted) = if let Some(set) = selected_set {
-        let meta = set
-            .origin
+    let v1_meta = raw.image.as_ref().and_then(|set| {
+        set.origin
             .as_ref()
+            .or(set.intact.as_ref())
             .or(set.middle.as_ref())
-            .or(set.thumbnail.as_ref());
-        let key = meta
-            .and_then(|m| non_empty(&m.key))
-            .or_else(|| non_empty(&set.key))
-            .or_else(|| non_empty(&raw.key))
-            .unwrap_or_default();
-        let enc = set.encrypted || !set.crypto.is_empty();
-        (key, meta, enc)
-    } else {
-        (raw.key.trim().to_owned(), None, false)
-    };
+            .or(set.thumbnail.as_ref())
+    });
 
-    let encrypted = raw.encrypted
-        || !raw.crypto.is_empty()
-        || set_encrypted
+    // 优先使用 image_v2.image_key，缺失时回退至 image.origin.key / image.image_key / image.key。
+    let media_key = raw
+        .image_v2
+        .as_ref()
+        .and_then(|v2| non_empty(&v2.image_key))
+        .or_else(|| v1_meta.and_then(|m| non_empty(&m.key).or_else(|| non_empty(&m.secure_key))))
+        .or_else(|| {
+            raw.image
+                .as_ref()
+                .and_then(|set| non_empty(&set.image_key).or_else(|| non_empty(&set.key)))
+        })
+        .unwrap_or_default();
+
+    let encrypted = raw
+        .image_v2
+        .as_ref()
+        .is_some_and(|v2| !v2.crypto.is_empty())
+        || v1_meta.is_some_and(|m| !m.crypto.is_empty() || !m.secure_key.trim().is_empty())
         || media_key.starts_with("enc_");
+
     let label = if encrypted {
         "[加密图片 #1]"
     } else {
         "[图片 #1]"
+    };
+
+    let (v2_width, v2_height) = raw
+        .image_v2
+        .as_ref()
+        .map(crate::richtext::image_set_v2_dimensions)
+        .unwrap_or((None, None));
+    let width = v2_width
+        .or_else(|| v1_meta.and_then(|m| positive_u32(m.width).or_else(|| positive_u32(m.secure_width))));
+    let height = v2_height
+        .or_else(|| v1_meta.and_then(|m| positive_u32(m.height).or_else(|| positive_u32(m.secure_height))));
+    let size = if raw.origin_size > 0 {
+        Some(raw.origin_size)
+    } else {
+        v1_meta.and_then(|m| positive_u64(i64::from(m.size)))
     };
 
     let mut attachments = Vec::new();
@@ -388,10 +323,10 @@ fn decode_image_content(content_bytes: &[u8]) -> Result<MessageContent> {
             index: 1,
             kind: AttachmentKind::Image,
             media_key,
-            mime: meta.and_then(|m| non_empty(&m.mime)),
-            width: meta.and_then(|m| positive_u32(m.width)),
-            height: meta.and_then(|m| positive_u32(m.height)),
-            size: meta.and_then(|m| positive_u64(m.size)),
+            mime: None,
+            width,
+            height,
+            size,
             filename: None,
             encrypted,
         });
@@ -424,7 +359,7 @@ fn decode_file_content(content_bytes: &[u8]) -> Result<MessageContent> {
             height: None,
             size: positive_u64(decoded.size),
             filename,
-            encrypted: decoded.encrypted,
+            encrypted: false,
         });
     }
     Ok(MessageContent {
@@ -458,7 +393,7 @@ fn decode_media_content(content_bytes: &[u8]) -> Result<MessageContent> {
             height: cover_meta.and_then(|m| positive_u32(m.height)),
             size: positive_u64(decoded.size),
             filename,
-            encrypted: decoded.encrypted,
+            encrypted: false,
         });
     }
     Ok(MessageContent {
@@ -472,10 +407,14 @@ fn decode_audio_content(content_bytes: &[u8]) -> Result<MessageContent> {
     let decoded = im::AudioContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 AudioContent 失败：{err}"))
     })?;
-    let text = if !decoded.recognized_text.trim().is_empty() {
-        format!("[语音 #1] {}", decoded.recognized_text.trim())
-    } else if decoded.duration_ms > 0 {
-        let secs = (decoded.duration_ms + 500) / 1000;
+    let recognized = decoded
+        .audio_recognition
+        .as_ref()
+        .and_then(|rec| non_empty(&rec.recognition_result));
+    let text = if let Some(rec_text) = recognized {
+        format!("[语音 #1] {rec_text}")
+    } else if decoded.duration > 0 {
+        let secs = (decoded.duration + 500) / 1000;
         format!("[语音 #1: {secs}s]")
     } else {
         "[语音 #1]".to_owned()
@@ -486,7 +425,7 @@ fn decode_audio_content(content_bytes: &[u8]) -> Result<MessageContent> {
             index: 1,
             kind: AttachmentKind::Audio,
             media_key: decoded.key.trim().to_owned(),
-            mime: non_empty(&decoded.mime),
+            mime: None,
             width: None,
             height: None,
             size: positive_u64(decoded.size),
@@ -506,13 +445,13 @@ fn decode_sticker_content(content_bytes: &[u8]) -> Result<MessageContent> {
         LarkPortError::InvalidArgument(format!("解码 StickerContent 失败：{err}"))
     })?;
     let key = non_empty(&decoded.key)
+        .or_else(|| decoded.image.as_ref().and_then(|img| non_empty(&img.key)))
         .or_else(|| non_empty(&decoded.sticker_id))
         .unwrap_or_default();
-    let desc = non_empty(&decoded.description);
-    let text = match &desc {
-        Some(d) => format!("[表情包 #1: {d}]"),
-        None => "[表情包 #1]".to_owned(),
-    };
+    let width = positive_u32(decoded.width)
+        .or_else(|| decoded.image.as_ref().and_then(|i| positive_u32(i.width)));
+    let height = positive_u32(decoded.height)
+        .or_else(|| decoded.image.as_ref().and_then(|i| positive_u32(i.height)));
     let mut attachments = Vec::new();
     if !key.is_empty() {
         attachments.push(Attachment {
@@ -520,15 +459,15 @@ fn decode_sticker_content(content_bytes: &[u8]) -> Result<MessageContent> {
             kind: AttachmentKind::Sticker,
             media_key: key,
             mime: None,
-            width: positive_u32(decoded.width),
-            height: positive_u32(decoded.height),
+            width,
+            height,
             size: None,
-            filename: desc,
+            filename: non_empty(&decoded.sticker_id),
             encrypted: false,
         });
     }
     Ok(MessageContent {
-        text,
+        text: "[表情包 #1]".to_owned(),
         attachments,
         ..Default::default()
     })
@@ -547,19 +486,36 @@ fn decode_card_content(content_bytes: &[u8], self_user_id: &str) -> Result<Messa
         let decoded = im::CardContent::decode(content_bytes).map_err(|err| {
             LarkPortError::InvalidArgument(format!("解码 CardContent 失败：{err}"))
         })?;
-        title = non_empty(&decoded.header_title);
-        summary = non_empty(&decoded.summary);
-        if !decoded.json_payload.trim().is_empty()
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&decoded.json_payload)
+        title = decoded.card_header.as_ref().and_then(|h| {
+            non_empty(&h.title)
+                .or_else(|| non_empty(&h.main_title))
+                .or_else(|| non_empty(&h.subtitle))
+        });
+        summary = non_empty(&decoded.card_desc);
+        if !decoded.json_card.trim().is_empty()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&decoded.json_card)
         {
             raw_json = Some(val);
         }
-        if let Some(rt) = &decoded.rich_text {
+        if let Some(rt) = &decoded.richtext {
             let parsed = decode_rich_text_with_self(rt, self_user_id);
             mentions.extend(parsed.mentions);
             attachments.extend(parsed.attachments);
             if summary.is_none() && !parsed.text.is_empty() {
                 summary = Some(parsed.text);
+            }
+        }
+        if summary.is_none()
+            && let Some(pack) = &decoded.card_pack_info
+        {
+            let lines: Vec<&str> = pack
+                .card_text
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !lines.is_empty() {
+                summary = Some(lines.join("\n"));
             }
         }
     }
@@ -613,11 +569,15 @@ fn decode_merge_forward_content(
     })?;
 
     let title = non_empty(&decoded.group_chat_name).or_else(|| {
-        decoded
-            .chats
-            .values()
-            .find_map(|c| non_empty(&c.name))
-            .map(|n| format!("{n} 的聊天记录"))
+        match (
+            non_empty(&decoded.p2p_creator_name),
+            non_empty(&decoded.p2p_partner_name),
+        ) {
+            (Some(a), Some(b)) => Some(format!("{a} 和 {b} 的聊天记录")),
+            (Some(a), None) => Some(format!("{a} 的聊天记录")),
+            (None, Some(b)) => Some(format!("{b} 的聊天记录")),
+            (None, None) => None,
+        }
     });
 
     let mut items = Vec::with_capacity(decoded.messages.len());
@@ -653,6 +613,12 @@ fn decode_merge_forward_content(
             summary_lines.push(format!("{display_sender}: {}", nested_content.text));
         }
 
+        let created_ts = if nested.create_time_ms > 0 {
+            nested.create_time_ms
+        } else {
+            nested.create_time
+        };
+
         items.push(MergeForwardItem {
             msg_id: nested.id.clone(),
             sender: SenderSummary {
@@ -661,7 +627,7 @@ fn decode_merge_forward_content(
                 chatter_type,
                 is_self: !self_user_id.is_empty() && nested.from_id == self_user_id,
             },
-            created_at: timestamp_to_utc(nested.create_time),
+            created_at: timestamp_to_utc(created_ts),
             msg_type: map_message_type(nested.message_type),
             text: nested_content.text,
             attachments: nested_content.attachments,
@@ -694,17 +660,15 @@ fn decode_system_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
 
-    let raw = RawSystemContent::decode(content_bytes).map_err(|err| {
+    let raw = im::SystemContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 SystemContent 失败：{err}"))
     })?;
-    let mut rendered = if !raw.text.trim().is_empty() {
-        raw.text
-    } else if !raw.template.trim().is_empty() {
-        raw.template
+    let mut rendered = if !raw.message_template.trim().is_empty() {
+        raw.message_template
     } else {
         "[系统消息]".to_owned()
     };
-    for (k, v) in &raw.values {
+    for (k, v) in &raw.contents {
         rendered = rendered.replace(&format!("{{{k}}}"), v);
     }
     Ok(MessageContent {
@@ -713,15 +677,17 @@ fn decode_system_content(content_bytes: &[u8]) -> Result<MessageContent> {
     })
 }
 
-fn decode_email_content(content_bytes: &[u8]) -> Result<MessageContent> {
+fn decode_email_content(content_bytes: &[u8], self_user_id: &str) -> Result<MessageContent> {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(content_bytes) {
         let subject = json
             .get("subject")
+            .or_else(|| json.get("title"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         let snippet = json
             .get("snippet")
             .or_else(|| json.get("body"))
+            .or_else(|| json.get("text"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         return Ok(MessageContent {
@@ -730,17 +696,22 @@ fn decode_email_content(content_bytes: &[u8]) -> Result<MessageContent> {
             ..Default::default()
         });
     }
-    let raw = RawEmailContent::decode(content_bytes).map_err(|err| {
+    let raw = im::EmailContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 EmailContent 失败：{err}"))
     })?;
-    let detail = if !raw.snippet.trim().is_empty() {
-        raw.snippet.as_str()
+    let rich_body = raw
+        .rich_text
+        .as_ref()
+        .map(|rt| decode_rich_text_with_self(rt, self_user_id).text)
+        .unwrap_or_default();
+    let detail = if !raw.text.trim().is_empty() {
+        raw.text.as_str()
     } else {
-        raw.body.as_str()
+        rich_body.as_str()
     };
     Ok(MessageContent {
-        title: non_empty(&raw.subject),
-        text: format_titled_tag("[邮件]", &raw.subject, detail),
+        title: non_empty(&raw.title),
+        text: format_titled_tag("[邮件]", &raw.title, detail),
         ..Default::default()
     })
 }
@@ -762,17 +733,25 @@ fn decode_share_group_chat_content(content_bytes: &[u8]) -> Result<MessageConten
             ..Default::default()
         });
     }
-    let raw = RawShareGroupChatContent::decode(content_bytes).map_err(|err| {
+    let raw = im::ShareGroupChatContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 ShareGroupChatContent 失败：{err}"))
     })?;
-    let detail = if !raw.description.trim().is_empty() {
-        raw.description.as_str()
-    } else {
+    let name = raw
+        .chat
+        .as_ref()
+        .map(|c| c.name.as_str())
+        .unwrap_or_default();
+    let chat_id = if !raw.chat_id.trim().is_empty() {
         raw.chat_id.as_str()
+    } else {
+        raw.chat
+            .as_ref()
+            .map(|c| c.id.as_str())
+            .unwrap_or_default()
     };
     Ok(MessageContent {
-        title: non_empty(&raw.chat_name),
-        text: format_titled_tag("[群名片]", &raw.chat_name, detail),
+        title: non_empty(name),
+        text: format_titled_tag("[群名片]", name, chat_id),
         ..Default::default()
     })
 }
@@ -795,17 +774,17 @@ fn decode_share_user_card_content(content_bytes: &[u8]) -> Result<MessageContent
             ..Default::default()
         });
     }
-    let raw = RawShareUserCardContent::decode(content_bytes).map_err(|err| {
+    let raw = im::ShareUserCardContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 ShareUserCardContent 失败：{err}"))
     })?;
-    let detail = if !raw.department.trim().is_empty() {
-        raw.department.as_str()
+    let name = if !raw.name.trim().is_empty() {
+        raw.name.as_str()
     } else {
-        raw.user_id.as_str()
+        raw.en_us_name.as_str()
     };
     Ok(MessageContent {
-        title: non_empty(&raw.name),
-        text: format_titled_tag("[个人名片]", &raw.name, detail),
+        title: non_empty(name),
+        text: format_titled_tag("[个人名片]", name, &raw.user_id),
         ..Default::default()
     })
 }
@@ -837,11 +816,8 @@ fn decode_calendar_content(content_bytes: &[u8]) -> Result<MessageContent> {
     })
 }
 
-fn decode_hongbao_or_calendar_content(content_bytes: &[u8]) -> Result<MessageContent> {
+fn decode_hongbao_content(content_bytes: &[u8]) -> Result<MessageContent> {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(content_bytes) {
-        if json.get("start_time").is_some() || json.get("event_id").is_some() {
-            return decode_calendar_content(content_bytes);
-        }
         let subject = json
             .get("subject")
             .or_else(|| json.get("title"))
@@ -854,21 +830,17 @@ fn decode_hongbao_or_calendar_content(content_bytes: &[u8]) -> Result<MessageCon
             ..Default::default()
         });
     }
-    if let Ok(cal) = RawCalendarContent::decode(content_bytes)
-        && (cal.start_time > 0 || !cal.event_id.is_empty())
-    {
-        return Ok(MessageContent {
-            title: non_empty(&cal.summary),
-            text: format_titled_tag("[日程]", &cal.summary, &cal.location),
-            ..Default::default()
-        });
-    }
-    let raw = RawHongbaoContent::decode(content_bytes).map_err(|err| {
+    let raw = im::HongbaoContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 HongbaoContent 失败：{err}"))
     })?;
+    let id_str = if raw.id > 0 {
+        raw.id.to_string()
+    } else {
+        String::new()
+    };
     Ok(MessageContent {
         title: non_empty(&raw.subject),
-        text: format_titled_tag("[红包]", &raw.subject, &raw.id),
+        text: format_titled_tag("[红包]", &raw.subject, &id_str),
         ..Default::default()
     })
 }
@@ -882,6 +854,7 @@ fn decode_video_chat_content(content_bytes: &[u8]) -> Result<MessageContent> {
             .unwrap_or("");
         let meeting_no = json
             .get("meeting_no")
+            .or_else(|| json.get("meet_number"))
             .or_else(|| json.get("meeting_id"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
@@ -891,17 +864,22 @@ fn decode_video_chat_content(content_bytes: &[u8]) -> Result<MessageContent> {
             ..Default::default()
         });
     }
-    let raw = RawVideoChatContent::decode(content_bytes).map_err(|err| {
+    let raw = im::VideoChatContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 VideoChatContent 失败：{err}"))
     })?;
-    let detail = if !raw.meeting_no.trim().is_empty() {
-        raw.meeting_no.as_str()
+    let (topic, detail) = if let Some(card) = &raw.meeting_card {
+        let d = if !card.meet_number.trim().is_empty() {
+            card.meet_number.as_str()
+        } else {
+            card.meeting_id.as_str()
+        };
+        (card.topic.as_str(), d)
     } else {
-        raw.meeting_id.as_str()
+        ("", "")
     };
     Ok(MessageContent {
-        title: non_empty(&raw.topic),
-        text: format_titled_tag("[视频会议]", &raw.topic, detail),
+        title: non_empty(topic),
+        text: format_titled_tag("[视频会议]", topic, detail),
         ..Default::default()
     })
 }
@@ -936,45 +914,30 @@ fn decode_location_content(content_bytes: &[u8]) -> Result<MessageContent> {
             ..Default::default()
         });
     }
-    let raw = RawLocationContent::decode(content_bytes).map_err(|err| {
+    let raw = im::LocationContent::decode(content_bytes).map_err(|err| {
         LarkPortError::InvalidArgument(format!("解码 LocationContent 失败：{err}"))
     })?;
-    let coord = if raw.latitude != 0.0 || raw.longitude != 0.0 {
-        format!("({:.6}, {:.6})", raw.latitude, raw.longitude)
-    } else {
-        String::new()
+    let (name, desc) = raw
+        .location_description
+        .as_ref()
+        .map(|d| (d.name.as_str(), d.description.trim()))
+        .unwrap_or(("", ""));
+    let coord = match (non_empty(&raw.latitude), non_empty(&raw.longitude)) {
+        (Some(la), Some(lo)) => format!("({la}, {lo})"),
+        _ => String::new(),
     };
-    let detail = if !raw.description.trim().is_empty() && !coord.is_empty() {
-        format!("{} {coord}", raw.description.trim())
-    } else if !raw.description.trim().is_empty() {
-        raw.description.trim().to_owned()
+    let detail = if !desc.is_empty() && !coord.is_empty() {
+        format!("{desc} {coord}")
+    } else if !desc.is_empty() {
+        desc.to_owned()
     } else {
         coord
     };
     Ok(MessageContent {
-        title: non_empty(&raw.name),
-        text: format_titled_tag("[位置]", &raw.name, &detail),
+        title: non_empty(name),
+        text: format_titled_tag("[位置]", name, &detail),
         ..Default::default()
     })
-}
-
-fn looks_like_video_chat(content_bytes: &[u8]) -> bool {
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(content_bytes) {
-        return json.get("meeting_id").is_some()
-            || json.get("meeting_no").is_some()
-            || json.get("topic").is_some();
-    }
-    if let Ok(loc) = RawLocationContent::decode(content_bytes)
-        && (loc.latitude != 0.0 || loc.longitude != 0.0)
-    {
-        return false;
-    }
-    if let Ok(vc) = RawVideoChatContent::decode(content_bytes)
-        && !vc.meeting_no.trim().is_empty()
-    {
-        return true;
-    }
-    false
 }
 
 fn extract_card_title(json: &serde_json::Value) -> Option<String> {
@@ -1091,7 +1054,7 @@ pub(crate) fn map_chatter_type(raw: i32) -> ChatterType {
     match im::ChatterType::try_from(raw).ok() {
         Some(im::ChatterType::User) => ChatterType::User,
         Some(im::ChatterType::Bot) => ChatterType::Bot,
-        Some(im::ChatterType::Ai) => ChatterType::Ai,
+        Some(im::ChatterType::Ai | im::ChatterType::Doubao) => ChatterType::Ai,
         _ => ChatterType::Unknown,
     }
 }

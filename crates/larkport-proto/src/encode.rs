@@ -5,10 +5,10 @@ use prost::Message as _;
 
 use crate::im;
 
-/// 将出站 [`SendContent`] 编码为 Protobuf [`im::PutMessageRequest`]。
+/// 将出站 [`SendContent`] 编码为符合飞书线上线格式的 Protobuf [`im::PutMessageRequest`]。
 ///
 /// 支持 `Text`、`Markdown`（转换为包含真实 `@` 节点的 RichText 富文本帖子）、
-/// `Image`（通过 `media_key`）与 `File`（携带文件名、大小及 MIME 元数据）。
+/// `Image`（通过 `image_key`）与 `File`（携带 `file_key`、文件名、大小及 MIME 元数据）。
 pub fn encode_send_message_request(
     chat_id: &str,
     content: &SendContent,
@@ -30,14 +30,16 @@ pub fn encode_send_message_request(
         ));
     }
 
-    let (message_type, content_bytes) = match content {
+    let (message_type, put_content, mentions_slice) = match content {
         SendContent::Text { text, mentions } => {
             let rich_text = build_plain_rich_text(text, mentions);
-            let body = im::TextContent {
-                rich_text: Some(rich_text),
+            let body = im::PutMessageContent {
                 text: text.clone(),
+                rich_text: Some(rich_text),
+                is_notified: true,
+                ..Default::default()
             };
-            (im::MessageType::Text as i32, body.encode_to_vec())
+            (im::MessageType::Text as i32, body, mentions.as_slice())
         }
         SendContent::Markdown {
             text,
@@ -45,12 +47,14 @@ pub fn encode_send_message_request(
             mentions,
         } => {
             let rich_text = markdown_to_rich_text(text, mentions);
-            let body = im::PostContent {
+            let body = im::PutMessageContent {
                 title: title.clone().unwrap_or_default(),
+                text: text.clone(),
                 rich_text: Some(rich_text),
-                is_group_announcement: false,
+                is_notified: true,
+                ..Default::default()
             };
-            (im::MessageType::Post as i32, body.encode_to_vec())
+            (im::MessageType::Post as i32, body, mentions.as_slice())
         }
         SendContent::Image { media_key } => {
             let key = media_key.trim();
@@ -59,18 +63,15 @@ pub fn encode_send_message_request(
                     "图片消息的 media_key 不能为空".to_owned(),
                 ));
             }
-            let body = im::ImageContent {
-                image: Some(im::ImageSet {
-                    key: key.to_owned(),
-                    origin: Some(im::ImageMeta {
-                        key: key.to_owned(),
-                        ..Default::default()
-                    }),
-                    thumbnail: None,
-                    middle: None,
-                }),
+            // 飞书 Web 线上发送图片消息时通过 PutMessageContent.crypto_token（tag=10）提交上传凭证，
+            // 同时填充 image_key 保持向后兼容。
+            let body = im::PutMessageContent {
+                image_key: key.to_owned(),
+                crypto_token: key.to_owned(),
+                is_origin_source: true,
+                ..Default::default()
             };
-            (im::MessageType::Image as i32, body.encode_to_vec())
+            (im::MessageType::Image as i32, body, &[][..])
         }
         SendContent::File {
             media_key,
@@ -90,40 +91,54 @@ pub fn encode_send_message_request(
                     "文件消息的 filename 不能为空".to_owned(),
                 ));
             }
-            let body = im::FileContent {
-                key: key.to_owned(),
-                name: name.to_owned(),
-                size: i64::try_from(size.unwrap_or(0)).unwrap_or(i64::MAX),
-                mime: mime
+            let body = im::PutMessageContent {
+                file_key: key.to_owned(),
+                file_name: name.to_owned(),
+                file_size: i64::try_from(size.unwrap_or(0)).unwrap_or(i64::MAX),
+                file_mime: mime
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("application/octet-stream")
                     .to_owned(),
-                source: 0,
-                encrypted: false,
+                ..Default::default()
             };
-            (im::MessageType::File as i32, body.encode_to_vec())
+            (im::MessageType::File as i32, body, &[][..])
         }
     };
 
     let resolved_root = root_id.map(str::trim).filter(|s| !s.is_empty());
     let resolved_parent = parent_id.map(str::trim).filter(|s| !s.is_empty());
-    let thread_id = if is_thread_chat {
-        resolved_root.or(resolved_parent).unwrap_or_default()
-    } else {
-        ""
-    };
+    let has_reply_anchor = resolved_root.is_some() || resolved_parent.is_some();
+    let is_reply_in_thread = is_thread_chat && has_reply_anchor;
+    let is_thread_group_topic = is_thread_chat && !has_reply_anchor;
+
+    let mut at_user_id_list = Vec::new();
+    let mut seen_uid = HashSet::new();
+    for m in mentions_slice {
+        if let Ok(uid) = m.user_id.trim().parse::<i64>()
+            && uid > 0
+            && seen_uid.insert(uid)
+        {
+            at_user_id_list.push(uid);
+        }
+    }
 
     Ok(im::PutMessageRequest {
         message_type,
-        content: content_bytes,
+        content: Some(put_content),
         chat_id: chat_id.to_owned(),
         root_id: resolved_root.unwrap_or_default().to_owned(),
         parent_id: resolved_parent.unwrap_or_default().to_owned(),
         cid: cid.to_owned(),
+        is_notified: true,
+        send_to_chat: true,
+        version: 1,
+        is_thread_group_topic,
         is_anonymous: false,
-        thread_id: thread_id.to_owned(),
+        is_reply_in_thread,
+        is_encrypted: false,
+        at_user_id_list,
     })
 }
 
@@ -318,16 +333,16 @@ impl RichTextBuilder {
     fn add_text(&mut self, text: &str) -> String {
         let id = self.alloc_id();
         let prop = im::TextProperty {
-            content: text.to_owned(),
+            content: Some(text.to_owned()),
+            i18n_key: String::new(),
         };
         let prop_bytes = prop.encode_to_vec();
         self.plain_parts.push(text.to_owned());
         self.elements.insert(
             id.clone(),
             im::RichTextElement {
-                tag: im::RichTextElementTag::RichTextTagText as i32,
-                property: prop_bytes,
-                text_property: Some(prop),
+                tag: Some(im::RichTextElementTag::RichTextTagText as i32),
+                property: Some(prop_bytes),
                 ..Default::default()
             },
         );
@@ -336,17 +351,14 @@ impl RichTextBuilder {
 
     fn add_at(&mut self, mention: &SendMention) -> String {
         let id = self.alloc_id();
-        let is_all = mention.user_id.eq_ignore_ascii_case("all");
         let at_content = if mention.name.starts_with('@') {
             mention.name.clone()
         } else {
             format!("@{}", mention.name)
         };
         let prop = im::AtProperty {
-            at_content: at_content.clone(),
-            user_id: mention.user_id.clone(),
-            is_anonymous: false,
-            is_all,
+            user_id: Some(mention.user_id.clone()),
+            content: Some(at_content.clone()),
         };
         let prop_bytes = prop.encode_to_vec();
         self.plain_parts.push(at_content);
@@ -354,9 +366,8 @@ impl RichTextBuilder {
         self.elements.insert(
             id.clone(),
             im::RichTextElement {
-                tag: im::RichTextElementTag::RichTextTagAt as i32,
-                property: prop_bytes,
-                at_property: Some(prop),
+                tag: Some(im::RichTextElementTag::RichTextTagAt as i32),
+                property: Some(prop_bytes),
                 ..Default::default()
             },
         );
@@ -366,8 +377,8 @@ impl RichTextBuilder {
     fn add_link(&mut self, label: &str, href: &str) -> String {
         let id = self.alloc_id();
         let prop = im::AnchorProperty {
-            href: href.to_owned(),
-            content: label.to_owned(),
+            href: Some(href.to_owned()),
+            content: Some(label.to_owned()),
             text_content: label.to_owned(),
         };
         let prop_bytes = prop.encode_to_vec();
@@ -376,9 +387,8 @@ impl RichTextBuilder {
         self.elements.insert(
             id.clone(),
             im::RichTextElement {
-                tag: im::RichTextElementTag::RichTextTagA as i32,
-                property: prop_bytes,
-                anchor_property: Some(prop),
+                tag: Some(im::RichTextElementTag::RichTextTagA as i32),
+                property: Some(prop_bytes),
                 ..Default::default()
             },
         );
@@ -388,16 +398,16 @@ impl RichTextBuilder {
     fn add_inline_code(&mut self, code: &str) -> String {
         let id = self.alloc_id();
         let prop = im::TextProperty {
-            content: code.to_owned(),
+            content: Some(code.to_owned()),
+            i18n_key: String::new(),
         };
         let prop_bytes = prop.encode_to_vec();
         self.plain_parts.push(code.to_owned());
         self.elements.insert(
             id.clone(),
             im::RichTextElement {
-                tag: im::RichTextElementTag::RichTextTagCode as i32,
-                property: prop_bytes,
-                text_property: Some(prop),
+                tag: Some(im::RichTextElementTag::RichTextTagCode as i32),
+                property: Some(prop_bytes),
                 ..Default::default()
             },
         );
@@ -405,14 +415,28 @@ impl RichTextBuilder {
     }
 
     fn add_styled_text(&mut self, tag: im::RichTextElementTag, text: &str) -> String {
-        let child = self.add_text(text);
-        self.add_block(tag, vec![child])
+        let id = self.alloc_id();
+        let prop = im::TextProperty {
+            content: Some(text.to_owned()),
+            i18n_key: String::new(),
+        };
+        let prop_bytes = prop.encode_to_vec();
+        self.plain_parts.push(text.to_owned());
+        self.elements.insert(
+            id.clone(),
+            im::RichTextElement {
+                tag: Some(tag as i32),
+                property: Some(prop_bytes),
+                ..Default::default()
+            },
+        );
+        id
     }
 
     fn add_code_block(&mut self, language: &str, content: &str) -> String {
         let id = self.alloc_id();
         let prop = im::CodeBlockProperty {
-            language: language.to_owned(),
+            language: map_code_block_language(language),
             content: content.to_owned(),
         };
         let prop_bytes = prop.encode_to_vec();
@@ -420,9 +444,8 @@ impl RichTextBuilder {
         self.elements.insert(
             id.clone(),
             im::RichTextElement {
-                tag: im::RichTextElementTag::RichTextTagCodeBlock as i32,
-                property: prop_bytes,
-                code_block_property: Some(prop),
+                tag: Some(im::RichTextElementTag::RichTextTagCodeBlock as i32),
+                property: Some(prop_bytes),
                 ..Default::default()
             },
         );
@@ -431,10 +454,13 @@ impl RichTextBuilder {
 
     fn add_block(&mut self, tag: im::RichTextElementTag, child_ids: Vec<String>) -> String {
         let id = self.alloc_id();
+        // 飞书 proto2 定义中 RichTextElement.property 为 required bytes，
+        // 即使段落/标题等块节点属性为空也必须显式写入 0 字节长度（0x1a 0x00）。
         self.elements.insert(
             id.clone(),
             im::RichTextElement {
-                tag: tag as i32,
+                tag: Some(tag as i32),
+                property: Some(Vec::new()),
                 child_ids,
                 ..Default::default()
             },
@@ -543,14 +569,53 @@ impl RichTextBuilder {
     fn finish(self) -> im::RichText {
         im::RichText {
             element_ids: self.root_ids,
-            inner_text: self.plain_parts.join(""),
-            elements: self.elements,
+            inner_text: Some(self.plain_parts.join("")),
+            elements: Some(im::RichTextElements {
+                dictionary: self.elements,
+            }),
             image_ids: Vec::new(),
             at_ids: self.at_ids,
             anchor_ids: self.anchor_ids,
+            i18n_ids: Vec::new(),
             media_ids: Vec::new(),
             docs_ids: Vec::new(),
+            mention_ids: Vec::new(),
+            version: 1,
+            at_user_group_ids: Vec::new(),
+            markdown_ids: Vec::new(),
         }
+    }
+}
+
+fn map_code_block_language(language: &str) -> i32 {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "js" | "javascript" | "ts" | "typescript" => 0,
+        "apache" => 1,
+        "bash" => 2,
+        "cs" | "csharp" => 3,
+        "c" | "cpp" | "c++" | "rust" | "rs" => 4,
+        "coffeescript" => 5,
+        "html" => 6,
+        "xml" => 7,
+        "http" => 8,
+        "json" => 9,
+        "java" => 10,
+        "makefile" => 11,
+        "md" | "markdown" => 12,
+        "nginx" => 13,
+        "objc" => 14,
+        "php" => 15,
+        "perl" => 16,
+        "py" | "python" => 17,
+        "rb" | "ruby" => 18,
+        "sql" => 19,
+        "sh" | "shell" | "zsh" | "pwsh" | "powershell" => 20,
+        "go" | "golang" => 21,
+        "scss" | "css" => 22,
+        "lua" => 23,
+        "django" => 24,
+        "kt" | "kotlin" => 25,
+        _ => 0,
     }
 }
 

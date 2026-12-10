@@ -13,7 +13,8 @@ use crate::{
     DynamicRegistry, UnwrappedWsFrame, build_ack_frame, build_heartbeat_frame,
     decode_batch_copy_messages, decode_message_content, decode_push_messages, decode_push_sids,
     decode_rich_text, decode_rich_text_with_self, encode_send_message_request, frontier, im,
-    normalize_message, unwrap_ws_frame, wrap_packet_frame, wrap_packet_frame_with_options,
+    is_raw_message_recalled, normalize_chat, normalize_message, packet_effective_cmd,
+    raw_message_chat_id, unwrap_ws_frame, wrap_packet_frame, wrap_packet_frame_with_options,
 };
 
 #[test]
@@ -28,6 +29,9 @@ fn core_proto_roundtrip_smoke() {
         ..Default::default()
     };
     let frame = wrap_packet_frame(&pkt);
+    assert!(frame.seqid > 0);
+    assert_eq!(frame.seqid, frame.logid);
+    assert!(frame.headers.iter().any(|h| h.key == "x-request-time"));
     let UnwrappedWsFrame::Packet {
         packet: decoded_pkt,
         ..
@@ -36,64 +40,88 @@ fn core_proto_roundtrip_smoke() {
         panic!("预期解包为 Packet 帧");
     };
     assert_eq!(decoded_pkt, pkt);
+
+    // 验证字段 11（command）作为扩展命令号的回退语义
+    let ext_pkt = frontier::Packet {
+        cmd: 0,
+        command: 11021,
+        ..Default::default()
+    };
+    assert_eq!(packet_effective_cmd(&ext_pkt), 11021);
 }
 
 #[test]
 fn dynamic_registry_embedded_and_dir_roundtrip() {
     let registry = DynamicRegistry::load_embedded().unwrap();
-    assert!(registry.commands().len() >= 20);
+    assert!(registry.commands().len() >= 24);
 
-    // 分别按数字 ID、标准名称、别名及完整类型名解析命令。
-    let by_num = registry.resolve_command("17").unwrap();
+    // 分别按真实线上数字 ID、标准名称与别名解析命令。
+    let by_num = registry.resolve_command("44").unwrap();
     let by_name = registry.resolve_command("PullChatMembers").unwrap();
     let by_alias = registry
+        .resolve_command("chats.PullChatChattersRequest")
+        .unwrap();
+    let by_compat_alias = registry
         .resolve_command("chats.PullChatMembersRequest")
         .unwrap();
-    assert_eq!(by_num.cmd, 17);
-    assert_eq!(by_name.cmd, 17);
-    assert_eq!(by_alias.cmd, 17);
+    assert_eq!(by_num.cmd, 44);
+    assert_eq!(by_name.cmd, 44);
+    assert_eq!(by_alias.cmd, 44);
+    assert_eq!(by_compat_alias.cmd, 44);
 
     // 基于真实 proto/generated/descriptor.bin 验证请求编码与响应解码往返。
     let req_json = serde_json::json!({
         "chatId": "chat-999",
-        "cursor": "cur-1",
-        "count": 50,
-        "query": "alice"
+        "needChatters": true,
+        "cursor": 0,
+        "limit": 50
     });
     let (cmd, req_bytes) = registry
-        .encode_json_request("chats.PullChatMembersRequest", &req_json)
+        .encode_json_request("chats.PullChatChattersRequest", &req_json)
         .unwrap();
-    assert_eq!(cmd, 17);
+    assert_eq!(cmd, 44);
     assert!(!req_bytes.is_empty());
 
     let decoded_req = registry
         .decode_json_by_type("larkport.im.v1.PullChatMembersRequest", &req_bytes)
         .unwrap();
     assert_eq!(decoded_req["chatId"], "chat-999");
-    assert_eq!(decoded_req["count"], 50);
+    assert_eq!(decoded_req["needChatters"], true);
+    assert_eq!(decoded_req["limit"], 50);
 
-    // 通过 PullChatMembersResponse 验证响应类型的编解码。
-    let resp_json = serde_json::json!({
-        "chatterIds": ["u1", "u2"],
-        "nextCursor": "cur-2",
-        "hasMore": true,
-        "total": 2
-    });
-    let resp_bytes = registry
-        .encode_json_by_type("larkport.im.v1.PullChatMembersResponse", &resp_json)
-        .unwrap();
+    // 验证响应类型编解码往返（与静态 im::PullChatChattersResponse 线格式互通）。
+    let mut chatters = HashMap::new();
+    chatters.insert(
+        "u1".to_owned(),
+        im::Chatter {
+            id: "u1".to_owned(),
+            name: "张三".to_owned(),
+            chatter_type: im::ChatterType::User as i32,
+            ..Default::default()
+        },
+    );
+    let resp_bytes = im::PullChatChattersResponse {
+        chatters,
+        next_cursor: 42,
+        next_offset: "off-2".to_owned(),
+    }
+    .encode_to_vec();
     let decoded_resp = registry
-        .decode_json_response("chats.PullChatMembersRequest", &resp_bytes)
+        .decode_json_response("chats.PullChatChattersRequest", &resp_bytes)
         .unwrap();
-    assert_eq!(decoded_resp["chatterIds"], serde_json::json!(["u1", "u2"]));
-    assert_eq!(decoded_resp["hasMore"], true);
-    assert_eq!(decoded_resp["total"], 2);
+    assert_eq!(decoded_resp["chatters"]["u1"]["name"], "张三");
+    assert_eq!(decoded_resp["nextOffset"], "off-2");
 
     // 同时针对实际 proto/generated 目录验证 load_from_dir。
     let generated_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/generated");
     let from_dir = DynamicRegistry::load_from_dir(&generated_dir).unwrap();
     assert_eq!(from_dir.commands().len(), registry.commands().len());
-    assert!(from_dir.resolve_command("Search").is_ok());
+    assert_eq!(from_dir.resolve_command("PullFeedCards").unwrap().cmd, 1000);
+    assert_eq!(from_dir.resolve_command("Search").unwrap().cmd, 11021);
+    assert_eq!(
+        from_dir.resolve_command("PullPacketsBySids").unwrap().cmd,
+        12001
+    );
     assert!(from_dir.resolve_command("no_such_command").is_err());
 
     // cmd_map.json 中的每一条命令都必须可解析，且描述符池内具备有效描述符。
@@ -127,8 +155,7 @@ fn frontier_frame_gzip_deflate_zlib_identity_and_json_control() {
     };
 
     // 1. Gzip 压缩帧
-    let gz_frame =
-        wrap_packet_frame_with_options(&inner_pkt, 11, 22, 1, 1, true).unwrap();
+    let gz_frame = wrap_packet_frame_with_options(&inner_pkt, 11, 22, 1, 1, true).unwrap();
     assert_eq!(gz_frame.payload_encoding, "gzip");
     let UnwrappedWsFrame::Packet { packet, .. } =
         unwrap_ws_frame(&gz_frame.encode_to_vec()).unwrap()
@@ -220,187 +247,228 @@ fn decode_push_messages_sids_and_batch_copy() {
         rich_text: None,
     };
     let msg = im::Message {
-        id: "m1".to_owned(),
+        id: "70001".to_owned(),
         message_type: im::MessageType::Text as i32,
         from_id: "u1".to_owned(),
-        create_time: 1_700_000_000_000,
+        create_time: 1_700_000_000,
+        create_time_ms: 1_700_000_000_123,
         content: text_content.encode_to_vec(),
-        chat_id: "c1".to_owned(),
+        channel_id: "c1".to_owned(),
         position: 5,
         ..Default::default()
     };
+    assert_eq!(raw_message_chat_id(&msg), "c1");
+
     let mut messages = HashMap::new();
-    messages.insert("m1".to_owned(), msg.clone());
+    messages.insert("70001".to_owned(), msg.clone());
+    let mut messages_at_me = HashMap::new();
+    messages_at_me.insert("70001".to_owned(), true);
     let push = im::PushMessagesRequest {
         messages,
-        message_ids_at_me: vec!["m1".to_owned()],
-        chats: HashMap::new(),
-        chatters: HashMap::new(),
+        messages_at_me,
+        ..Default::default()
     };
     let decoded_push = decode_push_messages(&push.encode_to_vec()).unwrap();
     assert_eq!(decoded_push.messages.len(), 1);
-    assert_eq!(decoded_push.message_ids_at_me, vec!["m1"]);
+    assert_eq!(decoded_push.messages_at_me.get("70001"), Some(&true));
 
-    // 分别从 Gzip 封装帧和原始 Packet 中提取 Push SID 列表。
+    // 分别从 Gzip 封装帧和原始 Packet 中提取 Push SID 列表（含 int64 compacted_sids）。
     let sid_pkt = frontier::Packet {
-        sid: "sid-main".to_owned(),
+        sid: "10001".to_owned(),
         cmd: frontier::PacketCommand::PushDeferredSid as i32,
-        compacted_sids: vec![
-            "sid-c1".to_owned(),
-            "sid-c2".to_owned(),
-            "sid-main".to_owned(),
-        ],
+        compacted_sids: vec![10002, 10003, 10001],
         ..Default::default()
     };
     let sid_frame = wrap_packet_frame_with_options(&sid_pkt, 1, 0, 1, 1, true).unwrap();
     let sids_from_frame = decode_push_sids(&sid_frame.encode_to_vec()).unwrap();
-    assert_eq!(sids_from_frame, vec!["sid-main", "sid-c1", "sid-c2"]);
+    assert_eq!(sids_from_frame, vec!["10001", "10002", "10003"]);
 
     let sids_from_pkt = decode_push_sids(&sid_pkt.encode_to_vec()).unwrap();
-    assert_eq!(sids_from_pkt, vec!["sid-main", "sid-c1", "sid-c2"]);
+    assert_eq!(sids_from_pkt, vec!["10001", "10002", "10003"]);
 
-    // 批量转发消息推送（cmd=134）。
-    let batch = im::PushMessageForwardRequest {
-        message_ids: vec!["m1".to_owned(), "m2".to_owned(), "m3".to_owned()],
+    // 批量转发消息推送（cmd=134，message_ids 为 repeated int64）。
+    let batch = im::PushBatchCopyMessages {
+        message_ids: vec![70001, 70002, 70003],
+        feed_card: Some(im::FeedCard {
+            id: "c1".to_owned(),
+            entity_type: 1,
+            ..Default::default()
+        }),
         last_message: Some(msg),
-        chat_id: "c1".to_owned(),
     };
     let decoded_batch = decode_batch_copy_messages(&batch.encode_to_vec()).unwrap();
-    assert_eq!(decoded_batch.message_ids.len(), 3);
-    assert_eq!(decoded_batch.last_message.unwrap().id, "m1");
+    assert_eq!(decoded_batch.message_ids, vec![70001, 70002, 70003]);
+    assert_eq!(decoded_batch.last_message.unwrap().id, "70001");
 }
 
 #[test]
 fn rich_text_extracts_all_embedded_media_and_mentions_without_drop() {
-    let mut elements = HashMap::new();
-    elements.insert(
+    let mut dictionary = HashMap::new();
+    dictionary.insert(
         "p1".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagP as i32,
+            tag: Some(im::RichTextElementTag::RichTextTagP as i32),
+            property: Some(Vec::new()),
             child_ids: vec![
                 "at1".to_owned(),
                 "t1".to_owned(),
                 "img1".to_owned(),
                 "img2".to_owned(),
+                "codev2".to_owned(),
+                "md1".to_owned(),
             ],
             ..Default::default()
         },
     );
-    elements.insert(
+    dictionary.insert(
         "at1".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagAt as i32,
-            property: im::AtProperty {
-                at_content: "@李四".to_owned(),
-                user_id: "u_me".to_owned(),
-                is_anonymous: false,
-                is_all: false,
-            }
-            .encode_to_vec(),
+            tag: Some(im::RichTextElementTag::RichTextTagAt as i32),
+            property: Some(
+                im::AtProperty {
+                    user_id: Some("u_me".to_owned()),
+                    content: Some("@李四".to_owned()),
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
-    elements.insert(
+    dictionary.insert(
         "t1".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagText as i32,
-            property: im::TextProperty {
-                content: " 请看三张截图和附件".to_owned(),
-            }
-            .encode_to_vec(),
+            tag: Some(im::RichTextElementTag::RichTextTagText as i32),
+            property: Some(
+                im::TextProperty {
+                    content: Some(" 请看三张截图和附件".to_owned()),
+                    i18n_key: String::new(),
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
-    elements.insert(
+    dictionary.insert(
         "img1".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagImg as i32,
-            image_property: Some(im::ImageProperty {
-                origin_key: "img_v3_first".to_owned(),
-                origin_width: 1920,
-                origin_height: 1080,
-                mime: "image/png".to_owned(),
-                size: 12345,
-                ..Default::default()
-            }),
+            tag: Some(im::RichTextElementTag::RichTextTagImg as i32),
+            property: Some(
+                im::ImageProperty {
+                    origin_key: "img_v3_first".to_owned(),
+                    origin_width: 1920,
+                    origin_height: 1080,
+                    origin_size: 12345,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
-    elements.insert(
+    dictionary.insert(
         "img2".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagImg as i32,
-            property: im::ImageProperty {
-                origin_key: "img_v3_second".to_owned(),
-                origin_width: 800,
-                origin_height: 600,
-                mime: "image/jpeg".to_owned(),
-                size: 5432,
-                ..Default::default()
-            }
-            .encode_to_vec(),
+            tag: Some(im::RichTextElementTag::RichTextTagImg as i32),
+            property: Some(
+                im::ImageProperty {
+                    image: Some(im::ImageSetV2 {
+                        image_key: "img_v3_second".to_owned(),
+                        ..Default::default()
+                    }),
+                    width: 800,
+                    height: 600,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
-    // 仅列在 `image_ids` 中的孤立图片、`media_ids` 中的视频，以及仅存在于 elements 映射中的文件与表情。
-    elements.insert(
+    dictionary.insert(
+        "codev2".to_owned(),
+        im::RichTextElement {
+            tag: Some(im::RichTextElementTag::RichTextTagCodeBlockV2 as i32),
+            property: Some(
+                im::CodeBlockV2Property {
+                    language: 52, // rust
+                    contents: vec![im::CodeBlockV2LineContent {
+                        contents: vec![im::CodeBlockV2Segment {
+                            content: "fn main() {}".to_owned(),
+                        }],
+                    }],
+                }
+                .encode_to_vec(),
+            ),
+            ..Default::default()
+        },
+    );
+    dictionary.insert(
+        "md1".to_owned(),
+        im::RichTextElement {
+            tag: Some(im::RichTextElementTag::RichTextTagMarkdown as i32),
+            property: Some(
+                im::MarkdownProperty {
+                    content: "**Markdown正文**".to_owned(),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            ),
+            ..Default::default()
+        },
+    );
+    // 仅列在 `image_ids` 中的孤立图片、`media_ids` 中的视频，以及仅存在于 dictionary 中的表情。
+    dictionary.insert(
         "img3_orphan".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagImg as i32,
-            image_property: Some(im::ImageProperty {
-                origin_key: "img_v3_third".to_owned(),
-                origin_width: 640,
-                origin_height: 480,
-                ..Default::default()
-            }),
+            tag: Some(im::RichTextElementTag::RichTextTagImg as i32),
+            property: Some(
+                im::ImageProperty {
+                    origin_key: "img_v3_third".to_owned(),
+                    origin_width: 640,
+                    origin_height: 480,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
-    elements.insert(
+    dictionary.insert(
         "vid1".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagMedia as i32,
-            media_property: Some(im::MediaProperty {
-                key: "media_key_1".to_owned(),
-                name: "demo.mp4".to_owned(),
-                size: 99999,
-                mime: "video/mp4".to_owned(),
-                duration_ms: 4200,
-                ..Default::default()
-            }),
+            tag: Some(im::RichTextElementTag::RichTextTagMedia as i32),
+            property: Some(
+                im::MediaProperty {
+                    key: "media_key_1".to_owned(),
+                    name: "demo.mp4".to_owned(),
+                    size: 99999,
+                    mime: "video/mp4".to_owned(),
+                    duration: 4200,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
-    elements.insert(
-        "file1".to_owned(),
-        im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagFile as i32,
-            file_property: Some(im::FileProperty {
-                key: "file_key_1".to_owned(),
-                name: "trace.log".to_owned(),
-                size: 4096,
-                mime: "text/plain".to_owned(),
-                encrypted: false,
-            }),
-            ..Default::default()
-        },
-    );
-    elements.insert(
+    dictionary.insert(
         "emo1".to_owned(),
         im::RichTextElement {
-            tag: im::RichTextElementTag::RichTextTagEmotion as i32,
-            emotion_property: Some(im::EmotionProperty {
-                key: "sticker_ok".to_owned(),
-                description: "OK".to_owned(),
-            }),
+            tag: Some(im::RichTextElementTag::RichTextTagEmotion as i32),
+            property: Some(
+                im::EmotionProperty {
+                    key: "OK".to_owned(),
+                }
+                .encode_to_vec(),
+            ),
             ..Default::default()
         },
     );
 
     let rt = im::RichText {
         element_ids: vec!["p1".to_owned()],
-        inner_text: "fallback".to_owned(),
-        elements,
+        inner_text: Some("fallback".to_owned()),
+        elements: Some(im::RichTextElements { dictionary }),
         image_ids: vec!["img3_orphan".to_owned()],
         media_ids: vec!["vid1".to_owned()],
         ..Default::default()
@@ -412,27 +480,27 @@ fn rich_text_extracts_all_embedded_media_and_mentions_without_drop() {
     assert_eq!(decoded.mentions[0].name, "李四");
     assert!(decoded.mentions[0].is_me);
 
-    // 必须完整保留全部 6 个媒体附件（3 张图片 + 1 个视频 + 1 个文件 + 1 个表情）。
-    assert_eq!(decoded.attachments.len(), 6);
+    // 必须完整保留全部 5 个媒体附件（3 张图片 + 1 个视频 + 1 个表情）。
+    assert_eq!(decoded.attachments.len(), 5);
     assert_eq!(decoded.attachments[0].kind, AttachmentKind::Image);
     assert_eq!(decoded.attachments[0].media_key, "img_v3_first");
     assert_eq!(decoded.attachments[1].media_key, "img_v3_second");
     assert_eq!(decoded.attachments[2].media_key, "img_v3_third");
     assert_eq!(decoded.attachments[3].kind, AttachmentKind::Media);
     assert_eq!(decoded.attachments[3].media_key, "media_key_1");
+    assert_eq!(decoded.attachments[4].kind, AttachmentKind::Sticker);
+    assert_eq!(decoded.attachments[4].media_key, "OK");
 
-    let kinds: Vec<AttachmentKind> = decoded.attachments.iter().map(|a| a.kind).collect();
-    assert!(kinds.contains(&AttachmentKind::File));
-    assert!(kinds.contains(&AttachmentKind::Sticker));
     assert!(decoded.text.contains("@李四"));
+    assert!(decoded.text.contains("```rust\nfn main() {}\n```"));
+    assert!(decoded.text.contains("**Markdown正文**"));
     assert!(decoded.text.contains("[图片 #1]"));
     assert!(decoded.text.contains("[图片 #2]"));
     assert!(decoded.text.contains("[图片 #3]"));
     assert!(decoded.text.contains("[视频 #4]"));
 
-    // 验证单参数公开函数 `decode_rich_text`。
     let decoded_plain = decode_rich_text(&rt);
-    assert_eq!(decoded_plain.attachments.len(), 6);
+    assert_eq!(decoded_plain.attachments.len(), 5);
     assert!(!decoded_plain.mentions[0].is_me);
 }
 
@@ -446,27 +514,53 @@ fn decode_all_message_content_types() {
                 key: "img_v1_origin".to_owned(),
                 width: 1024,
                 height: 768,
-                mime: "image/png".to_owned(),
                 size: 2048,
                 ..Default::default()
             }),
             ..Default::default()
         }),
+        ..Default::default()
     };
     let c_img1 = decode_message_content(5, &img_v1.encode_to_vec()).unwrap();
     assert_eq!(c_img1.attachments.len(), 1);
     assert_eq!(c_img1.attachments[0].media_key, "img_v1_origin");
+    assert_eq!(c_img1.attachments[0].width, Some(1024));
     assert!(!c_img1.attachments[0].encrypted);
 
-    // 加密图片（JSON / v2）
-    let c_img_enc = decode_message_content(
-        5,
-        br#"{"image_key":"enc_img_v2_abc","width":500,"height":400,"encrypted":true}"#,
-    )
-    .unwrap();
-    assert_eq!(c_img_enc.attachments.len(), 1);
-    assert!(c_img_enc.attachments[0].encrypted);
-    assert!(c_img_enc.text.contains("加密图片"));
+    // 加密图片（ImageSetV2 线格式，含 ORIGIN 原始尺寸属性）
+    let pb_img_v2 = im::ImageContent {
+        image_v2: Some(im::ImageSetV2 {
+            image_key: "img_v2_secret_key".to_owned(),
+            crypto: vec![1, 2, 3, 4],
+            images: vec![
+                im::ImageAttribute {
+                    crop_type: 5, // THUMB_WEBP
+                    attribute: Some(im::ImageBaseAttribute {
+                        width: 304,
+                        height: 500,
+                        exif_orientation: 0,
+                    }),
+                },
+                im::ImageAttribute {
+                    crop_type: 1, // ORIGIN
+                    attribute: Some(im::ImageBaseAttribute {
+                        width: 1400,
+                        height: 2300,
+                        exif_orientation: 0,
+                    }),
+                },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let c_img2 = decode_message_content(5, &pb_img_v2.encode_to_vec()).unwrap();
+    assert_eq!(c_img2.attachments.len(), 1);
+    assert_eq!(c_img2.attachments[0].media_key, "img_v2_secret_key");
+    assert_eq!(c_img2.attachments[0].width, Some(1400));
+    assert_eq!(c_img2.attachments[0].height, Some(2300));
+    assert!(c_img2.attachments[0].encrypted);
+    assert!(c_img2.text.contains("加密图片"));
 
     // 文件
     let file_pb = im::FileContent {
@@ -474,8 +568,8 @@ fn decode_all_message_content_types() {
         name: "report.pdf".to_owned(),
         size: 8192,
         mime: "application/pdf".to_owned(),
-        source: 1,
-        encrypted: false,
+        source: 2,
+        ..Default::default()
     };
     let c_file = decode_message_content(3, &file_pb.encode_to_vec()).unwrap();
     assert_eq!(c_file.attachments[0].kind, AttachmentKind::File);
@@ -487,7 +581,7 @@ fn decode_all_message_content_types() {
         name: "clip.mp4".to_owned(),
         size: 65536,
         mime: "video/mp4".to_owned(),
-        duration_ms: 12000,
+        duration: 12000,
         ..Default::default()
     };
     let c_media = decode_message_content(15, &media_pb.encode_to_vec()).unwrap();
@@ -496,10 +590,14 @@ fn decode_all_message_content_types() {
     // 语音
     let audio_pb = im::AudioContent {
         key: "aud_1".to_owned(),
-        duration_ms: 3400,
-        recognized_text: "明天开会".to_owned(),
-        mime: "audio/opus".to_owned(),
+        duration: 3400,
         size: 1200,
+        audio_recognition: Some(im::AudioRecognition {
+            recognition_result: "明天开会".to_owned(),
+            is_finish: true,
+            rich_text: None,
+        }),
+        ..Default::default()
     };
     let c_audio = decode_message_content(7, &audio_pb.encode_to_vec()).unwrap();
     assert_eq!(c_audio.attachments[0].kind, AttachmentKind::Audio);
@@ -511,16 +609,19 @@ fn decode_all_message_content_types() {
         sticker_id: "sid_1".to_owned(),
         width: 240,
         height: 240,
-        description: "加油".to_owned(),
         ..Default::default()
     };
     let c_sticker = decode_message_content(10, &sticker_pb.encode_to_vec()).unwrap();
     assert_eq!(c_sticker.attachments[0].kind, AttachmentKind::Sticker);
+    assert_eq!(c_sticker.attachments[0].media_key, "stk_1");
 
     // 含内嵌图片的卡片消息
     let card_pb = im::CardContent {
-        header_title: "发布告警".to_owned(),
-        json_payload: serde_json::json!({
+        card_header: Some(im::CardHeader {
+            title: "发布告警".to_owned(),
+            ..Default::default()
+        }),
+        json_card: serde_json::json!({
             "header": {"title": {"content": "发布告警"}},
             "elements": [
                 {"tag": "markdown", "content": "服务 `pay-api` P99 升高"},
@@ -565,11 +666,10 @@ fn decode_all_message_content_types() {
     let mut chatters = HashMap::new();
     chatters.insert(
         "u1".to_owned(),
-        im::Chatter {
+        im::MergeForwardChatterInfo {
             id: "u1".to_owned(),
             name: "张三".to_owned(),
             chatter_type: im::ChatterType::User as i32,
-            ..Default::default()
         },
     );
     let outer_mf = im::MergeForwardContent {
@@ -590,40 +690,79 @@ fn decode_all_message_content_types() {
     // 覆盖位置(20)、系统消息(6)、个人名片(23)、群名片(9)、日程(12/16)、视频会议(19)、邮件(8)、红包(17)
     let c_loc = decode_message_content(
         20,
-        r#"{"name":"字节跳动广场","address":"北京市海淀区","latitude":39.98,"longitude":116.32}"#
-            .as_bytes(),
+        &im::LocationContent {
+            location_description: Some(im::LocationDescription {
+                name: "科技广场".to_owned(),
+                description: "北京市海淀区".to_owned(),
+            }),
+            longitude: "116.32".to_owned(),
+            latitude: "39.98".to_owned(),
+        }
+        .encode_to_vec(),
     )
     .unwrap();
     assert!(c_loc.text.contains("[位置]"));
-    assert!(c_loc.text.contains("字节跳动广场"));
+    assert!(c_loc.text.contains("科技广场"));
 
+    let mut sys_vals = HashMap::new();
+    sys_vals.insert("user".to_owned(), "王五".to_owned());
     let c_sys = decode_message_content(
         6,
-        r#"{"template":"{user} 加入了群聊","values":{"user":"王五"}}"#.as_bytes(),
+        &im::SystemContent {
+            message_template: "{user} 加入了群聊".to_owned(),
+            contents: sys_vals,
+            system_type: 7,
+        }
+        .encode_to_vec(),
     )
     .unwrap();
     assert_eq!(c_sys.text, "王五 加入了群聊");
 
-    let c_user_card =
-        decode_message_content(23, r#"{"user_id":"u99","name":"赵六"}"#.as_bytes()).unwrap();
+    let c_user_card = decode_message_content(
+        23,
+        &im::ShareUserCardContent {
+            user_id: "u99".to_owned(),
+            name: "赵六".to_owned(),
+            en_us_name: String::new(),
+        }
+        .encode_to_vec(),
+    )
+    .unwrap();
     assert!(c_user_card.text.contains("赵六"));
 
-    let c_group_card =
-        decode_message_content(9, r#"{"chat_id":"c88","chat_name":"架构讨论群"}"#.as_bytes())
-            .unwrap();
+    let c_group_card = decode_message_content(
+        9,
+        &im::ShareGroupChatContent {
+            chat: Some(im::Chat {
+                id: "c88".to_owned(),
+                name: "架构讨论群".to_owned(),
+                ..Default::default()
+            }),
+            chat_id: "c88".to_owned(),
+        }
+        .encode_to_vec(),
+    )
+    .unwrap();
     assert!(c_group_card.text.contains("架构讨论群"));
 
     let c_cal12 =
         decode_message_content(12, r#"{"summary":"周例会","location":"3F-A1"}"#.as_bytes())
             .unwrap();
     assert!(c_cal12.text.contains("周例会"));
-    let c_cal16 =
-        decode_message_content(16, r#"{"summary":"架构评审"}"#.as_bytes()).unwrap();
+    let c_cal16 = decode_message_content(16, r#"{"summary":"架构评审"}"#.as_bytes()).unwrap();
     assert!(c_cal16.text.contains("架构评审"));
 
     let c_vc = decode_message_content(
         19,
-        r#"{"topic":"线上复盘","meeting_no":"123 456 789"}"#.as_bytes(),
+        &im::VideoChatContent {
+            video_type: 1,
+            meeting_card: Some(im::MeetingCard {
+                meeting_id: "m-1".to_owned(),
+                topic: "线上复盘".to_owned(),
+                meet_number: "123 456 789".to_owned(),
+            }),
+        }
+        .encode_to_vec(),
     )
     .unwrap();
     assert!(c_vc.text.contains("[视频会议]"));
@@ -631,44 +770,71 @@ fn decode_all_message_content_types() {
 
     let c_email = decode_message_content(
         8,
-        r#"{"subject":"季度报告","snippet":"请查收附件"}"#.as_bytes(),
+        &im::EmailContent {
+            title: "季度报告".to_owned(),
+            text: "请查收附件".to_owned(),
+            rich_text: None,
+        }
+        .encode_to_vec(),
     )
     .unwrap();
     assert!(c_email.text.contains("季度报告"));
 
-    let c_hongbao = decode_message_content(17, r#"{"subject":"恭喜发财"}"#.as_bytes()).unwrap();
+    let c_hongbao = decode_message_content(
+        17,
+        &im::HongbaoContent {
+            id: 9001,
+            subject: "恭喜发财".to_owned(),
+            hongbao_type: 1,
+        }
+        .encode_to_vec(),
+    )
+    .unwrap();
     assert!(c_hongbao.text.contains("[红包]"));
     assert!(c_hongbao.text.contains("恭喜发财"));
-
-    // 带加密字段的 Protobuf 线格式图片 v2
-    #[derive(Clone, PartialEq, prost::Message)]
-    struct TestImgSetV2 {
-        #[prost(string, tag = "1")]
-        key: String,
-        #[prost(bytes = "vec", tag = "5")]
-        crypto: Vec<u8>,
-    }
-    #[derive(Clone, PartialEq, prost::Message)]
-    struct TestImgContentV2 {
-        #[prost(message, optional, tag = "2")]
-        image_v2: Option<TestImgSetV2>,
-    }
-    let pb_img_v2 = TestImgContentV2 {
-        image_v2: Some(TestImgSetV2 {
-            key: "img_v2_secret_key".to_owned(),
-            crypto: vec![1, 2, 3, 4],
-        }),
-    };
-    let c_img2 = decode_message_content(5, &pb_img_v2.encode_to_vec()).unwrap();
-    assert_eq!(c_img2.attachments.len(), 1);
-    assert_eq!(c_img2.attachments[0].media_key, "img_v2_secret_key");
-    assert!(c_img2.attachments[0].encrypted);
 }
 
 #[test]
-fn normalize_message_and_encode_send_message_roundtrip() {
+fn normalize_message_chat_and_encode_send_message_roundtrip() {
+    // 验证自聊（P2P + member_count == 1）与话题群（ChatMode::ThreadV2）识别
+    let self_chat = normalize_chat(&im::Chat {
+        id: "7000000000000002002".to_owned(),
+        chat_type: im::ChatType::P2p as i32,
+        member_count: 1,
+        last_message_position: 12,
+        ..Default::default()
+    });
+    assert!(self_chat.summary.is_self_chat);
+    assert_eq!(self_chat.summary.chat_type, ChatType::P2p);
+    assert_eq!(self_chat.last_position, 12);
+
+    let thread_chat = normalize_chat(&im::Chat {
+        id: "c_thread".to_owned(),
+        chat_type: im::ChatType::Group as i32,
+        chat_mode: im::ChatMode::ThreadV2 as i32,
+        name: "话题群".to_owned(),
+        member_count: 10,
+        ..Default::default()
+    });
+    assert!(thread_chat.summary.is_thread_chat);
+    assert!(!thread_chat.summary.is_self_chat);
+
+    // 验证撤回判定（is_removed / is_no_trace_removed / status == DELETED）
+    assert!(is_raw_message_recalled(&im::Message {
+        is_removed: true,
+        ..Default::default()
+    }));
+    assert!(is_raw_message_recalled(&im::Message {
+        status: im::MessageStatus::Deleted as i32,
+        ..Default::default()
+    }));
+    assert!(!is_raw_message_recalled(&im::Message {
+        status: im::MessageStatus::Normal as i32,
+        ..Default::default()
+    }));
+
     let mentions = vec![SendMention {
-        user_id: "u_target".to_owned(),
+        user_id: "7000000000000001001".to_owned(),
         name: "张三".to_owned(),
     }];
     let req = encode_send_message_request(
@@ -691,25 +857,58 @@ fn normalize_message_and_encode_send_message_roundtrip() {
     assert_eq!(req.cid, "cid-001");
     assert_eq!(req.root_id, "root-1");
     assert_eq!(req.parent_id, "parent-1");
-    assert_eq!(req.thread_id, "root-1");
+    assert!(req.is_notified);
+    assert!(req.send_to_chat);
+    assert_eq!(req.version, 1);
+    assert!(req.is_reply_in_thread);
+    assert_eq!(req.at_user_id_list, vec![7000000000000001001]);
 
-    // 将编码后的字节送回 normalize_message 以验证完整往返。
+    let put_content = req.content.expect("PutMessageRequest 必须携带结构化 Content");
+    assert_eq!(put_content.title, "排查结论");
+    // 验证 proto2 required 字段（RichText.inner_text 与块元素空 property）在线格式中显式存在。
+    let rt_ref = put_content.rich_text.as_ref().expect("必须携带 rich_text");
+    assert!(rt_ref.inner_text.is_some());
+    for el in rt_ref
+        .elements
+        .as_ref()
+        .expect("必须携带 elements")
+        .dictionary
+        .values()
+    {
+        assert!(el.tag.is_some());
+        assert!(
+            el.property.is_some(),
+            "每个 RichTextElement（含段落/标题块）都必须显式编码 property 字段"
+        );
+    }
+    let post_wire = im::PostContent {
+        title: put_content.title,
+        text: put_content.text,
+        rich_text: put_content.rich_text,
+        ..Default::default()
+    }
+    .encode_to_vec();
+
+    // 将 PostContent 线字节送回 normalize_message，验证完整往返与 channel_id 回退。
     let raw_msg = im::Message {
         id: "msg-500".to_owned(),
         message_type: req.message_type,
         from_id: "u_sender".to_owned(),
-        create_time: 1_700_000_000_123,
-        content: req.content,
-        chat_id: req.chat_id,
+        create_time: 1_700_000_000,
+        create_time_ms: 1_700_000_000_123,
+        content: post_wire,
+        channel_id: req.chat_id,
         position: 42,
         root_id: req.root_id,
         parent_id: req.parent_id,
         cid: req.cid,
+        at_user_id_list: req.at_user_id_list,
         ..Default::default()
     };
 
-    let normalized = normalize_message(&raw_msg, false, true, "u_target");
+    let normalized = normalize_message(&raw_msg, false, true, "7000000000000001001");
     assert_eq!(normalized.msg_type, MessageType::Post);
+    assert_eq!(normalized.chat.chat_id, "chat-100");
     assert_eq!(normalized.position, Some(42));
     assert_eq!(normalized.chat.chat_type, ChatType::TopicGroup);
     assert!(normalized.chat.is_thread_chat);
@@ -718,13 +917,13 @@ fn normalize_message_and_encode_send_message_roundtrip() {
     assert!(normalized.flags.at_me);
     assert_eq!(normalized.content.title.as_deref(), Some("排查结论"));
     assert_eq!(normalized.content.mentions.len(), 1);
-    assert_eq!(normalized.content.mentions[0].user_id, "u_target");
+    assert_eq!(normalized.content.mentions[0].user_id, "7000000000000001001");
     assert!(normalized.content.mentions[0].is_me);
     assert!(normalized.content.text.contains("@张三"));
     assert!(normalized.content.text.contains("https://example.com"));
     assert!(normalized.content.text.contains("let x = 1;"));
 
-    // 同时验证图片与文件消息的编码。
+    // 同时验证图片与文件消息的结构化 PutMessageContent 编码。
     let img_req = encode_send_message_request(
         "chat-100",
         &SendContent::Image {
@@ -737,8 +936,10 @@ fn normalize_message_and_encode_send_message_roundtrip() {
     )
     .unwrap();
     assert_eq!(img_req.message_type, im::MessageType::Image as i32);
-    let img_decoded = decode_message_content(5, &img_req.content).unwrap();
-    assert_eq!(img_decoded.attachments[0].media_key, "img_v3_xyz");
+    let img_content = img_req.content.unwrap();
+    assert_eq!(img_content.image_key, "img_v3_xyz");
+    assert_eq!(img_content.crypto_token, "img_v3_xyz");
+    assert!(img_content.is_origin_source);
 
     let file_req = encode_send_message_request(
         "chat-100",
@@ -755,11 +956,9 @@ fn normalize_message_and_encode_send_message_roundtrip() {
     )
     .unwrap();
     assert_eq!(file_req.message_type, im::MessageType::File as i32);
-    let file_decoded = decode_message_content(3, &file_req.content).unwrap();
-    assert_eq!(file_decoded.attachments[0].media_key, "file_v3_abc");
-    assert_eq!(
-        file_decoded.attachments[0].filename.as_deref(),
-        Some("bundle.tar.gz")
-    );
-    assert_eq!(file_decoded.attachments[0].size, Some(4096));
+    let file_content = file_req.content.unwrap();
+    assert_eq!(file_content.file_key, "file_v3_abc");
+    assert_eq!(file_content.file_name, "bundle.tar.gz");
+    assert_eq!(file_content.file_size, 4096);
+    assert_eq!(file_content.file_mime, "application/gzip");
 }

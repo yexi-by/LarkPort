@@ -7,6 +7,10 @@ node_modules/
 dist/
 .pnpm-store/
 
+# Python 字节码缓存
+__pycache__/
+*.py[cod]
+
 # 本地运行时数据、密钥与日常维护文档（不追踪）
 /data/
 docs/ops-local.md

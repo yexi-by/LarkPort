@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt as _;
 use larkport_types::{
@@ -7,10 +9,13 @@ use larkport_types::{
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, ORIGIN, REFERER};
 
-use crate::endpoints::EndpointOverrides;
+use crate::endpoints::{DEFAULT_WEB_VERSION, EndpointOverrides};
 
-/// 三阶段 CRC32 文件上传的默认分片大小（4 MiB）。
+/// 分片上传默认块大小（4 MiB，与飞书 Web `uni_api/upload` 阈值一致）。
 pub const DEFAULT_UPLOAD_CHUNK_SIZE: usize = 4 * 1024 * 1024;
+
+const UNI_FILE_TYPE_FILE: u32 = 1;
+const UNI_FILE_TYPE_IMAGE: u32 = 2;
 
 /// 媒体上传与下载共用的账号传输上下文。
 pub(crate) struct MediaContext<'a> {
@@ -21,11 +26,11 @@ pub(crate) struct MediaContext<'a> {
     pub default_chunk_size: usize,
 }
 
-/// 向飞书 / Lark 文件服务上传图片或文件。
+/// 向飞书 / Lark 文件服务上传图片或文件（对齐线上 `/uni_api/upload/*` 协议）。
 ///
-/// - [`MediaUploadKind::Image`]：携带 CRC32 请求头以 multipart 方式上传至 `/im/image/upload`。
-/// - [`MediaUploadKind::File`]：三阶段 CRC32 分片上传
-///   （`/upload/create` -> `/upload/part`（`crc32fast` 校验）-> `/upload/complete`）。
+/// - 小于等于单分片阈值（默认 4 MiB）：单次 `POST /uni_api/upload/file`（multipart `data` + `file`）。
+/// - 大于单分片阈值：三阶段 CRC32 分片上传
+///   （`/uni_api/upload/create` -> `/uni_api/upload/part` -> `/uni_api/upload/complete` 附 `part_to_crc32`）。
 pub(crate) async fn upload_media(
     ctx: &MediaContext<'_>,
     kind: MediaUploadKind,
@@ -48,14 +53,54 @@ pub(crate) async fn upload_media(
         mime.trim()
     };
 
-    match kind {
-        MediaUploadKind::Image => upload_image(ctx, filename, effective_mime, data).await,
-        MediaUploadKind::File => upload_file_chunked(ctx, filename, effective_mime, data).await,
+    let file_type = match kind {
+        MediaUploadKind::File => UNI_FILE_TYPE_FILE,
+        MediaUploadKind::Image => UNI_FILE_TYPE_IMAGE,
+    };
+
+    let chunk_limit = ctx.default_chunk_size.max(1);
+    if data.len() <= chunk_limit {
+        upload_single_shot(ctx, file_type, filename, effective_mime, data).await
+    } else {
+        upload_chunked(ctx, file_type, filename, effective_mime, data).await
     }
 }
 
-async fn upload_image(
+fn apply_web_file_headers(
+    mut req: reqwest::RequestBuilder,
     ctx: &MediaContext<'_>,
+) -> reqwest::RequestBuilder {
+    let app_id = ctx
+        .credentials
+        .tea_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("161471");
+
+    req = req
+        .header(COOKIE, ctx.credentials.cookie_header())
+        .header(ORIGIN, &ctx.endpoints.web_origin)
+        .header(
+            REFERER,
+            format!("{}/", ctx.endpoints.web_origin.trim_end_matches('/')),
+        )
+        .header("x-source", "web")
+        .header("x-web-version", DEFAULT_WEB_VERSION)
+        .header("x-appid", app_id)
+        .header("locale", ctx.credentials.region.default_locale());
+
+    if let Some(csrf) = &ctx.credentials.csrf_token
+        && !csrf.is_empty()
+    {
+        req = req.header("x-csrf-token", csrf);
+    }
+    req
+}
+
+async fn upload_single_shot(
+    ctx: &MediaContext<'_>,
+    file_type: u32,
     filename: &str,
     mime: &str,
     data: Bytes,
@@ -63,60 +108,42 @@ async fn upload_image(
     let size = data.len() as u64;
     let total_crc32 = crc32fast::hash(&data);
 
-    let part = reqwest::multipart::Part::bytes(data.to_vec())
+    let meta_json = serde_json::json!({
+        "mime": mime,
+        "name": filename,
+        "size": size,
+        "mount_point": "im_file",
+        "file_type": file_type,
+    })
+    .to_string();
+
+    let file_part = reqwest::multipart::Part::bytes(data.to_vec())
         .file_name(filename.to_owned())
         .mime_str(mime)
-        .map_err(|err| LarkPortError::InvalidArgument(format!("图片 MIME 类型 '{mime}' 无效：{err}")))?;
+        .map_err(|err| {
+            LarkPortError::InvalidArgument(format!("媒体 MIME 类型 '{mime}' 无效：{err}"))
+        })?;
 
     let form = reqwest::multipart::Form::new()
-        .text("file_name", filename.to_owned())
-        .text("crc32", total_crc32.to_string())
-        .part("image", part);
+        .text("data", meta_json)
+        .part("file", file_part);
 
-    let mut req = ctx
-        .client
-        .post(ctx.endpoints.image_upload_url())
-        .header(COOKIE, ctx.credentials.cookie_header())
-        .header(ORIGIN, &ctx.endpoints.web_origin)
-        .header(
-            REFERER,
-            format!("{}/", ctx.endpoints.web_origin.trim_end_matches('/')),
-        )
+    let req = apply_web_file_headers(ctx.client.post(ctx.endpoints.upload_file_url()), ctx)
         .header("x-crc32", total_crc32.to_string())
         .multipart(form);
 
-    if let Some(csrf) = &ctx.credentials.csrf_token
-        && !csrf.is_empty()
-    {
-        req = req.header("x-csrf-token", csrf);
-    }
-
     let resp = req.send().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("图片上传网络传输错误：{err}"),
+        message: format!("uni_api/upload/file 网络传输错误：{err}"),
         retryable: true,
     })?;
-    check_media_http_status(resp.status(), ctx.account_id, "图片上传")?;
+    check_media_http_status(resp.status(), ctx.account_id, "uni_api/upload/file")?;
 
     let json: serde_json::Value = resp.json().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("图片上传返回的 JSON 无效：{err}"),
+        message: format!("uni_api/upload/file 返回的 JSON 无效：{err}"),
         retryable: false,
     })?;
 
-    let media_key = extract_key(
-        &json,
-        &[
-            "/data/image_key",
-            "/data/media_key",
-            "/data/key",
-            "/image_key",
-            "/media_key",
-            "/key",
-        ],
-    )
-    .ok_or_else(|| LarkPortError::Upstream {
-        message: "图片上传响应缺少 image_key".to_owned(),
-        retryable: false,
-    })?;
+    let media_key = extract_upload_media_key(&json, "uni_api/upload/file")?;
 
     Ok(MediaUploadResponse {
         media_key,
@@ -126,105 +153,95 @@ async fn upload_image(
     })
 }
 
-async fn upload_file_chunked(
+async fn upload_chunked(
     ctx: &MediaContext<'_>,
+    file_type: u32,
     filename: &str,
     mime: &str,
     data: Bytes,
 ) -> Result<MediaUploadResponse> {
     let default_chunk_size = ctx.default_chunk_size.max(1);
     let total_size = data.len();
-    let total_crc32 = crc32fast::hash(&data);
-    let cookie_header = ctx.credentials.cookie_header();
-    let referer = format!("{}/", ctx.endpoints.web_origin.trim_end_matches('/'));
 
-    // 步骤 1：POST /upload/create
-    let mut create_req = ctx
-        .client
-        .post(ctx.endpoints.upload_create_url())
-        .header(COOKIE, &cookie_header)
-        .header(ORIGIN, &ctx.endpoints.web_origin)
-        .header(REFERER, &referer)
+    // 步骤 1：POST /uni_api/upload/create
+    let create_req = apply_web_file_headers(ctx.client.post(ctx.endpoints.upload_create_url()), ctx)
         .json(&serde_json::json!({
-            "file_name": filename,
-            "file_size": total_size,
             "mime": mime,
-            "crc32": total_crc32,
-            "chunk_size": default_chunk_size,
+            "name": filename,
+            "size": total_size,
+            "mount_point": "im_file",
+            "file_type": file_type,
         }));
-    if let Some(csrf) = &ctx.credentials.csrf_token
-        && !csrf.is_empty()
-    {
-        create_req = create_req.header("x-csrf-token", csrf);
-    }
 
     let create_resp = create_req.send().await.map_err(|err| LarkPortError::Upstream {
-        message: format!("upload/create 网络传输错误：{err}"),
+        message: format!("uni_api/upload/create 网络传输错误：{err}"),
         retryable: true,
     })?;
-    check_media_http_status(create_resp.status(), ctx.account_id, "upload/create")?;
+    check_media_http_status(create_resp.status(), ctx.account_id, "uni_api/upload/create")?;
 
     let create_json: serde_json::Value =
         create_resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/create 返回的 JSON 无效：{err}"),
+            message: format!("uni_api/upload/create 返回的 JSON 无效：{err}"),
             retryable: false,
         })?;
 
     let upload_id = extract_key(
         &create_json,
-        &["/data/upload_id", "/upload_id", "/data/id", "/id"],
+        &["/upload_id", "/data/upload_id", "/data/id", "/id"],
     )
     .ok_or_else(|| LarkPortError::Upstream {
-        message: "upload/create 响应缺少 upload_id".to_owned(),
+        message: "uni_api/upload/create 响应缺少 upload_id".to_owned(),
         retryable: false,
     })?;
 
     let chunk_size = create_json
-        .pointer("/data/chunk_size")
-        .or_else(|| create_json.get("chunk_size"))
+        .pointer("/chunk_size")
+        .or_else(|| create_json.pointer("/data/chunk_size"))
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())
         .filter(|&n| n > 0)
         .unwrap_or(default_chunk_size);
 
-    // 步骤 2：逐片 POST /upload/part 并进行 CRC32 校验
-    let mut parts_manifest = Vec::new();
+    // 步骤 2：逐片 POST /uni_api/upload/part（multipart data + file），同时计算每片 CRC32
+    let mut part_to_crc32: BTreeMap<String, u32> = BTreeMap::new();
     let mut offset = 0usize;
-    let mut part_number = 1usize;
+    let mut part_id = 1usize;
 
     loop {
         let end = (offset + chunk_size).min(total_size);
         let chunk = data.slice(offset..end);
         let part_crc32 = crc32fast::hash(&chunk);
 
-        let mut part_req = ctx
-            .client
-            .post(ctx.endpoints.upload_part_url())
-            .query(&[
-                ("upload_id", upload_id.as_str()),
-                ("part_number", &part_number.to_string()),
-                ("crc32", &part_crc32.to_string()),
-            ])
-            .header(CONTENT_TYPE, "application/octet-stream")
-            .header(COOKIE, &cookie_header)
-            .header(ORIGIN, &ctx.endpoints.web_origin)
-            .header(REFERER, &referer)
-            .header("x-upload-id", &upload_id)
-            .header("x-part-number", part_number.to_string())
-            .header("x-crc32", part_crc32.to_string())
-            .body(chunk);
+        let part_meta = serde_json::json!({
+            "upload_id": upload_id,
+            "part": {
+                "part_id": part_id,
+                "offset": end,
+                "size": chunk.len(),
+            },
+        })
+        .to_string();
 
-        if let Some(csrf) = &ctx.credentials.csrf_token
-            && !csrf.is_empty()
-        {
-            part_req = part_req.header("x-csrf-token", csrf);
-        }
+        let file_part = reqwest::multipart::Part::bytes(chunk.to_vec())
+            .file_name(filename.to_owned())
+            .mime_str("application/octet-stream")
+            .map_err(|err| LarkPortError::Internal(format!("构造分片 multipart 失败：{err}")))?;
+
+        let form = reqwest::multipart::Form::new()
+            .text("data", part_meta)
+            .part("file", file_part);
+
+        let part_req = apply_web_file_headers(ctx.client.post(ctx.endpoints.upload_part_url()), ctx)
+            .header("x-upload-id", &upload_id)
+            .header("x-part-number", part_id.to_string())
+            .header("x-crc32", part_crc32.to_string())
+            .multipart(form);
 
         let part_resp = part_req.send().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/part 分片 #{part_number} 网络传输错误：{err}"),
+            message: format!("uni_api/upload/part 分片 #{part_id} 网络传输错误：{err}"),
             retryable: true,
         })?;
-        check_media_http_status(part_resp.status(), ctx.account_id, "upload/part")?;
+        check_media_http_status(part_resp.status(), ctx.account_id, "uni_api/upload/part")?;
 
         let part_body = part_resp.text().await.unwrap_or_default();
         if !part_body.trim().is_empty()
@@ -237,76 +254,53 @@ async fn upload_file_chunked(
         {
             return Err(LarkPortError::Upstream {
                 message: format!(
-                    "upload/part 分片 #{part_number} CRC32 校验不一致：本地={part_crc32}，服务端={server_crc}"
+                    "uni_api/upload/part 分片 #{part_id} CRC32 校验不一致：本地={part_crc32}，服务端={server_crc}"
                 ),
                 retryable: true,
             });
         }
 
-        parts_manifest.push(serde_json::json!({
-            "part_number": part_number,
-            "size": end - offset,
-            "crc32": part_crc32,
-        }));
+        part_to_crc32.insert(part_id.to_string(), part_crc32);
 
         offset = end;
-        part_number += 1;
+        part_id += 1;
         if offset >= total_size {
             break;
         }
     }
 
-    // 步骤 3：POST /upload/complete
-    let mut complete_req = ctx
-        .client
-        .post(ctx.endpoints.upload_complete_url())
-        .header(COOKIE, &cookie_header)
-        .header(ORIGIN, &ctx.endpoints.web_origin)
-        .header(REFERER, &referer)
-        .json(&serde_json::json!({
-            "upload_id": upload_id,
-            "file_name": filename,
-            "file_size": total_size,
-            "mime": mime,
-            "crc32": total_crc32,
-            "parts": parts_manifest,
-        }));
-    if let Some(csrf) = &ctx.credentials.csrf_token
-        && !csrf.is_empty()
-    {
-        complete_req = complete_req.header("x-csrf-token", csrf);
-    }
+    // 步骤 3：POST /uni_api/upload/complete（提交 part_to_crc32 校验映射）
+    let complete_req =
+        apply_web_file_headers(ctx.client.post(ctx.endpoints.upload_complete_url()), ctx).json(
+            &serde_json::json!({
+                "mime": mime,
+                "name": filename,
+                "upload_id": upload_id,
+                "file_type": file_type,
+                "part_to_crc32": part_to_crc32,
+            }),
+        );
 
     let complete_resp = complete_req
         .send()
         .await
         .map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/complete 网络传输错误：{err}"),
+            message: format!("uni_api/upload/complete 网络传输错误：{err}"),
             retryable: true,
         })?;
-    check_media_http_status(complete_resp.status(), ctx.account_id, "upload/complete")?;
+    check_media_http_status(
+        complete_resp.status(),
+        ctx.account_id,
+        "uni_api/upload/complete",
+    )?;
 
     let complete_json: serde_json::Value =
         complete_resp.json().await.map_err(|err| LarkPortError::Upstream {
-            message: format!("upload/complete 返回的 JSON 无效：{err}"),
+            message: format!("uni_api/upload/complete 返回的 JSON 无效：{err}"),
             retryable: false,
         })?;
 
-    let media_key = extract_key(
-        &complete_json,
-        &[
-            "/data/file_key",
-            "/data/media_key",
-            "/data/key",
-            "/file_key",
-            "/media_key",
-            "/key",
-        ],
-    )
-    .ok_or_else(|| LarkPortError::Upstream {
-        message: "upload/complete 响应缺少 file_key".to_owned(),
-        retryable: false,
-    })?;
+    let media_key = extract_upload_media_key(&complete_json, "uni_api/upload/complete")?;
 
     Ok(MediaUploadResponse {
         media_key,
@@ -316,35 +310,107 @@ async fn upload_file_chunked(
     })
 }
 
+fn extract_upload_media_key(json: &serde_json::Value, op: &str) -> Result<String> {
+    if let Some(code) = json.get("code").and_then(serde_json::Value::as_i64)
+        && code != 0
+    {
+        let msg = json
+            .get("message")
+            .or_else(|| json.get("msg"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("上传被服务端拒绝");
+        return Err(LarkPortError::Upstream {
+            message: format!("{op} 返回错误 code={code}：{msg}"),
+            retryable: matches!(code, 1 | 2), // 1=MISSING_PART, 2=CRC32_FAIL
+        });
+    }
+
+    extract_key(
+        json,
+        &[
+            "/file/file_token",
+            "/file/file_key",
+            "/data/file_key",
+            "/data/image_key",
+            "/data/media_key",
+            "/data/key",
+            "/file_token",
+            "/file_key",
+            "/image_key",
+            "/media_key",
+            "/key",
+        ],
+    )
+    .ok_or_else(|| LarkPortError::Upstream {
+        message: format!("{op} 响应缺少 file_token / file_key"),
+        retryable: false,
+    })
+}
+
 /// 从飞书 / Lark 文件服务流式下载媒体内容（图片/文件/视频/语音）。
+///
+/// 优先请求 `/download/messages/{msg_id}/keys/{media_key}?chat_id={chat_id}&scene=chat`；
+/// 若上游返回 400/404（例如部分普通文件与语音仅允许走 `uni_api`），自动回退至 `/uni_api/download/file`。
 pub(crate) async fn download_media(
     ctx: &MediaContext<'_>,
     chat_id: &str,
     msg_id: &str,
     media_key: &str,
 ) -> Result<MediaDownloadData> {
-    if media_key.trim().is_empty() {
+    let key = media_key.trim();
+    if key.is_empty() {
         return Err(LarkPortError::InvalidArgument(
             "media_key 不能为空".to_owned(),
         ));
     }
 
-    let resp = ctx
-        .client
-        .get(ctx.endpoints.media_download_url(msg_id, media_key))
-        .query(&[("chat_id", chat_id)])
-        .header(COOKIE, ctx.credentials.cookie_header())
-        .header(ORIGIN, &ctx.endpoints.web_origin)
-        .header(
-            REFERER,
-            format!("{}/", ctx.endpoints.web_origin.trim_end_matches('/')),
+    let primary_resp = apply_web_file_headers(
+        ctx.client.get(ctx.endpoints.media_download_url(msg_id, key)),
+        ctx,
+    )
+    .query(&[("chat_id", chat_id), ("scene", "chat")])
+    .send()
+    .await
+    .map_err(|err| LarkPortError::Upstream {
+        message: format!("媒体下载网络传输错误：{err}"),
+        retryable: true,
+    })?;
+
+    let resp = if matches!(
+        primary_resp.status(),
+        StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+    ) {
+        let data_param = serde_json::json!({
+            "file_key": key,
+            "src": {
+                "scene_type": 1,
+                "entity_id": if msg_id.trim().is_empty() { "0" } else { msg_id.trim() },
+                "im_ext": {
+                    "chat_id": chat_id,
+                }
+            }
+        })
+        .to_string();
+
+        let fallback_resp = apply_web_file_headers(
+            ctx.client.get(ctx.endpoints.media_download_uni_url()),
+            ctx,
         )
+        .query(&[("data", data_param.as_str())])
         .send()
         .await
         .map_err(|err| LarkPortError::Upstream {
-            message: format!("媒体下载网络传输错误：{err}"),
+            message: format!("媒体 uni_api 下载网络传输错误：{err}"),
             retryable: true,
         })?;
+        if fallback_resp.status().is_success() {
+            fallback_resp
+        } else {
+            primary_resp
+        }
+    } else {
+        primary_resp
+    };
 
     check_media_http_status(resp.status(), ctx.account_id, "媒体下载")?;
 

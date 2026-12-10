@@ -472,9 +472,16 @@ fn format_account_line(acc: &AccountSummary) -> String {
 
 fn format_chat_line(chat: &ChatDetail) -> String {
     let name = chat.summary.name.as_deref().unwrap_or("（未命名）");
+    let mut tags = String::new();
+    if chat.summary.is_self_chat {
+        tags.push_str(" [自聊]");
+    }
+    if chat.summary.is_thread_chat {
+        tags.push_str(" [话题]");
+    }
     format!(
-        "{} | {:?} | 位置={} | {}",
-        chat.summary.chat_id, chat.summary.chat_type, chat.last_position, name
+        "{} | {:?} | 位置={} | {}{}",
+        chat.summary.chat_id, chat.summary.chat_type, chat.last_position, name, tags
     )
 }
 

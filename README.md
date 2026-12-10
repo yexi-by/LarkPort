@@ -135,8 +135,9 @@ larkport accounts list --json
 面向 Agent 或脚本调用时统一附加 `--json`（`stdout` 仅输出合法 JSON/NDJSON，日志均在 `stderr`）：
 
 ```bash
-# 查询会话与历史消息
-larkport chats --query "研发" --json
+# 查询会话、打开单聊与拉取历史消息
+larkport chats --refresh --query "研发" --json
+larkport p2p <user_id> --json
 larkport history <chat_id> --limit 20 --json
 larkport search "报错" --scope messages --json
 
@@ -146,12 +147,13 @@ larkport send --chat <chat_id> --markdown "**根因**：连接池耗尽" --at "<
 larkport send --chat <chat_id> --image ./error.png --json
 larkport send --chat <chat_id> --file ./trace.log --json
 
-# 快捷回复（quote 引用 / thread 话题）、表情、撤回、转发与下载附件
+# 快捷回复（quote 引用 / thread 话题）、表情、撤回、转发、下载附件与动态 RPC
 larkport reply <msg_id> --text "收到，正在排查" --mode quote --json
 larkport react <msg_id> OK --json
 larkport recall <msg_id> --json
 larkport forward --to <target_chat_id> --merge <msg_id_1> <msg_id_2> --json
 larkport download --chat <chat_id> --msg <msg_id> --key <media_key> -o ./file.bin --json
+larkport raw-rpc chats.PullChatChattersRequest --payload '{"chatId":"<chat_id>","needChatters":true,"limit":20}' --json
 ```
 
 退出码约定：`0` 成功、`2` 参数/配置错误、`3` 单密钥鉴权失败、`4` 飞书登录态失效（需重扫 `larkport login`）、`5` 网络/远端不可达、`1` 其他业务或上游错误。
@@ -168,8 +170,9 @@ larkport download --chat <chat_id> --msg <msg_id> --key <media_key> -o ./file.bi
 
 ### 2. 用 `replay --dry-run` 先验证再上线
 
-仓库提供了两份可直接运行和二次定制的 Python 3.14+ 纯标准库参考模板：
+仓库提供了一套可复用、纯标准库（Python 3.14+）的监听脚本模块与模板：
 
+- [`skills/larkport/examples/watcher_core.py`](skills/larkport/examples/watcher_core.py)：公共内核（零 Token 过滤引擎、同会话防抖、跨会话并发/同会话串行后台派发、`--no-backfill` 透传、Prompt 注入边界隔离与跨平台命令拆分）。
 - [`skills/larkport/examples/antigravity_watcher.py`](skills/larkport/examples/antigravity_watcher.py)：支持 Antigravity **桌面可见会话**（`ConversationService/CreateConversation`，实时可见且可人工接管）与 **无头 CLI** 双唤醒模式。
 - [`skills/larkport/examples/generic_watcher.py`](skills/larkport/examples/generic_watcher.py)：适配 Claude Code（`claude -p`）、Codex（`codex exec`）及任意自定义命令模板，内置可选的零 Token 本地 JSONL 归档。
 
@@ -183,7 +186,7 @@ larkport replay --last 100 --json | python skills/larkport/examples/antigravity_
   --mode desktop \
   --dry-run
 
-# 2. 确认命中与合并批次符合预期后，启动正式常驻监听
+# 2. 确认命中与合并批次符合预期后，启动正式常驻监听（也可用 --self-chat-only 只监听自聊）
 python skills/larkport/examples/antigravity_watcher.py \
   --chat <chat_id> \
   --cursor-file ~/.larkport/work.seq \
@@ -196,12 +199,13 @@ python skills/larkport/examples/generic_watcher.py \
   --agent claude
 ```
 
-所有参考监听脚本默认内置五项守卫：
+所有参考监听脚本默认内置六项守卫：
 1. **强制防回环**：丢弃 `data.flags.sent_by_larkport == true` 的事件。
-2. **补拉可控**：显式处理 `delivery_mode == "backfill"`（默认仅放行近期补拉或按需全丢）。
-3. **会话白名单**：未传 `--chat`（或 `LARKPORT_WATCH_CHATS`）时拒绝启动，防止全群误唤醒。
-4. **同会话防抖**：合并短时间连发消息，收到 `message.recalled` 时自动移除待发缓冲。
-5. **自主回复决策**：唤醒 Prompt 明确由 Agent 自行决定静默结束还是调用 `larkport reply` / `larkport send`。
+2. **补拉可控**：显式处理 `delivery_mode == "backfill"`（默认仅放行近期补拉；配置 `drop` 时自动向 `larkport watch` 透传 `--no-backfill`）。
+3. **显式白名单与角色过滤**：未传 `--chat`（或 `LARKPORT_WATCH_CHATS`）或 `--self-chat-only` 时拒绝启动，支持 `--sender` / `--ignore-bots` / `--at-me-only` 精细过滤，防止全群误唤醒。
+4. **同会话防抖 + 并发隔离**：合并短时间连发消息，收到 `message.recalled` 自动撤出缓冲；后台派发采用跨会话并发、同会话串行队列，避免单个长任务阻塞其他会话监听。
+5. **提示词注入隔离**：唤醒 Prompt 将飞书消息正文与标题显式包裹在不可信数据边界内，防止群内恶意文本诱导越权操作。
+6. **自主回复决策**：唤醒 Prompt 明确由 Agent 自行决定静默结束还是调用 `larkport reply` / `larkport send`。
 
 运行监听脚本单元测试：
 

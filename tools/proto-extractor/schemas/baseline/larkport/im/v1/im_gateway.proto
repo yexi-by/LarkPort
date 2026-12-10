@@ -1,4 +1,4 @@
-// LarkPort 基线 IM 网关 RPC 与 Frontier WebSocket 推送协议定义。
+// LarkPort 基线 IM 网关 RPC 与 Frontier WebSocket 推送协议定义（与飞书线上 Web 协议对齐）。
 syntax = "proto3";
 
 package larkport.im.v1;
@@ -24,7 +24,7 @@ message PingResponse {
 
 message PutMessageRequest {
   MessageType type = 1;
-  MessageContent content = 2;
+  PutMessageContent content = 2;
   string chat_id = 3;
   string root_id = 4;
   string parent_id = 5;
@@ -32,241 +32,346 @@ message PutMessageRequest {
   bool is_notified = 7;
   bool send_to_chat = 8;
   int32 version = 9;
-  bytes raw_content = 10;
+  bool is_thread_group_topic = 10;
+  bool is_anonymous = 11;
+  bool is_reply_in_thread = 12;
+  bool is_encrypted = 13;
+  repeated int64 at_user_id_list = 14;
 }
 
 message PutMessageResponse {
-  string message_id = 1;
-  string cid = 2;
-  int32 position = 3;
-  int64 create_time = 4;
-  Message message = 5;
+  Message message = 1;
+  map<string, int32> positions = 2;
+  FeedCard feed_card = 4;
 }
 
 // --- Frontier 下行推送（cmd 6、134、6000） ---
 
 message PushMessagesRequest {
   map<string, Message> messages = 1;
-  repeated string messages_at_me = 2;
-  EntitySet entity = 3;
-  int64 server_time_ms = 4;
+  map<string, FeedCard> feed_cards = 5;
+  map<string, FeedCard> feed_cards_v2 = 7;
+  map<string, bool> messages_at_me = 9;
 }
 
 message PushBatchCopyMessagesRequest {
-  string chat_id = 1;
-  repeated string message_ids = 2;
+  repeated int64 message_ids = 1;
+  FeedCard feed_card = 2;
   Message last_message = 3;
-  EntitySet entity = 4;
 }
 
 message PushSidRequest {
   string sid = 1;
-  repeated string compacted_sids = 2;
-  PayloadType payload_type = 3;
+  repeated int64 compacted_sids = 13;
 }
 
 // --- 数据包、消息与实体拉取 RPC ---
 
+// cmd 12001: improto.PullPacketsBySidsRequest
 message PullPacketsBySidsRequest {
   repeated string sids = 1;
 }
 
 message PullPacketsBySidsResponse {
-  repeated Packet packets = 1;
-  EntitySet entity = 2;
+  map<string, Packet> packets = 1;
 }
 
+// cmd 7: messages.PullChatMessagesRequest
+message PullChatMessagesRequest {
+  string chat_id = 1;
+  int32 position = 2;
+  int32 count = 3;
+  int32 type = 4;
+}
+
+message PullChatMessagesResponse {
+  map<string, Message> messages = 1;
+}
+
+// cmd 8: messages.PullMessagesByIdsRequest
 message PullMessagesByIdsRequest {
   repeated string message_ids = 1;
-  string chat_id = 2;
 }
 
 message PullMessagesByIdsResponse {
-  repeated Message messages = 1;
-  EntitySet entity = 2;
+  map<string, Message> messages = 1;
 }
 
+// cmd 43: messages.PullMessagesByPositionsRequest
 message PullMessagesByPositionsRequest {
   string chat_id = 1;
   repeated int32 positions = 2;
-  int32 begin_position = 3;
-  int32 end_position = 4;
-  int32 count = 5;
+  int32 type = 3;
 }
 
 message PullMessagesByPositionsResponse {
-  repeated Message messages = 1;
-  repeated int32 missed_positions = 2;
-  EntitySet entity = 3;
+  map<int32, Message> messages = 1;
+  string channel_id = 6;
+  bool has_more = 11;
+  int32 next_position = 12;
 }
 
+// cmd 64: chats.PullChatsByIdsRequest
 message PullChatsByIdsRequest {
   repeated string chat_ids = 1;
-  bool is_from_server = 2;
 }
 
 message PullChatsByIdsResponse {
   map<string, Chat> chats = 1;
-  EntitySet entity = 2;
 }
 
+// cmd 33: chats.PullRecentChatsRequest
+message PullRecentChatsRequest {
+  int32 count = 1;
+}
+
+message PullRecentChatsResponse {
+  map<string, Chat> chats = 1;
+}
+
+// cmd 1000: feed.PullFeedCardsRequest
 message PullFeedCardsRequest {
-  int64 cursor = 1;
-  int32 count = 2;
-  string box_id = 3;
-  bool include_folded = 4;
+  int32 type = 1;
+  int32 pull_type = 2;
+  int64 cursor = 3;
+  int32 count = 4;
+  int64 parent_card_id = 5;
+  bool use_ms_cursor = 7;
+  int32 pull_feed_type = 8;
+  int32 business_type = 9;
+  bool with_message_entity = 10;
 }
 
 message PullFeedCardsResponse {
-  repeated FeedCard cards = 1;
-  int64 next_cursor = 2;
-  bool has_more = 3;
-  EntitySet entity = 4;
+  map<string, Chat> chats = 1;
+  map<string, Message> messages = 2;
+  repeated FeedCard cards = 3;
+  int64 next_cursor = 4;
+  int64 first_card_cursor = 11;
+  string user_id = 20;
 }
 
+// cmd 46: chatters.PullChattersByIdsRequest
 message PullChattersByIdsRequest {
   repeated string chatter_ids = 1;
-  bool is_from_server = 2;
 }
 
 message PullChattersByIdsResponse {
   map<string, Chatter> chatters = 1;
-  EntitySet entity = 2;
 }
 
+// cmd 44: chats.PullChatChattersRequest
 message PullChatMembersRequest {
   string chat_id = 1;
-  string cursor = 2;
-  int32 count = 3;
-  string query = 4;
+  bool need_chatters = 2;
+  int64 cursor = 3;
+  string offset = 4;
+  int32 limit = 5;
 }
 
 message PullChatMembersResponse {
+  map<string, Chatter> chatters = 1;
+  int64 next_cursor = 5;
+  string next_offset = 9;
+}
+
+// cmd 50: chats.PutP2PChatsRequest
+message PutP2PChatsRequest {
   repeated string chatter_ids = 1;
-  string next_cursor = 2;
-  bool has_more = 3;
-  int32 total = 4;
-  EntitySet entity = 5;
+}
+
+message PutP2PChatsResponse {
+  map<string, Chat> chats = 1;
+  map<string, FeedCard> feed_cards = 2;
 }
 
 // --- 消息撤回、表情回应、转发与已读回执 ---
 
+// cmd 9: messages.DeleteMessageRequest
 message DeleteMessageRequest {
-  string message_id = 1;
-  string chat_id = 2;
-  bool is_recall = 3;
+  string id = 1;
 }
 
 message DeleteMessageResponse {
-  string message_id = 1;
-  int64 recall_time = 2;
+  string message = 1;
 }
 
+// cmd 25: reactions.PutReactionRequest
 message PutReactionRequest {
   string message_id = 1;
   string reaction_type = 2;
 }
 
 message PutReactionResponse {
-  string message_id = 1;
-  string reaction_type = 2;
-  repeated ReactionSummary reactions = 3;
+  int32 count = 1;
 }
 
+// cmd 26: reactions.DeleteReactionRequest
 message DeleteReactionRequest {
   string message_id = 1;
   string reaction_type = 2;
 }
 
 message DeleteReactionResponse {
-  string message_id = 1;
-  string reaction_type = 2;
-  repeated ReactionSummary reactions = 3;
+  int32 count = 1;
 }
 
+// cmd 51: messages.PutTransmitMessageRequest
 message PutTransmitMessageRequest {
-  repeated string message_ids = 1;
-  repeated string target_chat_ids = 2;
-  string origin_merge_forward_id = 3;
-  string cid = 4;
+  repeated string chat_ids = 1;
+  string message_id = 2;
+  map<string, string> cids = 3;
+  int32 version = 4;
 }
 
 message PutTransmitMessageResponse {
-  repeated string message_ids = 1;
-  map<string, string> cid_map = 2;
+  map<string, Message> messages = 1;
 }
 
+// cmd 1201: messages.PutMergeForwardMessageRequest
 message PutMergeForwardMessageRequest {
   repeated string message_ids = 1;
-  string origin_chat_id = 2;
-  repeated string target_chat_ids = 3;
-  string cid = 4;
+  repeated string to_chat_ids = 2;
+  map<string, string> cids = 3;
+  string locale = 4;
+  int32 type = 9;
 }
 
 message PutMergeForwardMessageResponse {
-  string message_id = 1;
-  Message message = 2;
-  EntitySet entity = 3;
+  map<string, Message> messages = 1;
+  map<string, string> fail_chat_ids = 2;
 }
 
+// cmd 40: messages.PutReadMessagesRequest
 message PutReadMessagesRequest {
   string chat_id = 1;
-  int32 max_position = 2;
-  repeated string message_ids = 3;
-  int32 max_position_badge_count = 4;
+  repeated string message_ids = 2;
+  int32 max_position = 3;
+  string thread_id = 4;
+  int32 thread_max_position = 5;
 }
 
 message PutReadMessagesResponse {
-  string chat_id = 1;
-  int32 read_position = 2;
+  int32 last_message_position = 1;
+  int32 new_message_count = 2;
+  int32 read_position = 6;
 }
 
 // --- 搜索与会话管理 ---
 
-message SearchResultItem {
-  string id = 1;
-  SearchScope kind = 2;
-  string title = 3;
-  string summary = 4;
-  string chat_id = 5;
-  int64 timestamp = 6;
+message SearchEntityItem {
+  SearchEntityType type = 1;
 }
 
+message SearchContext {
+  string tag_name = 1;
+  repeated SearchEntityItem entity_items = 2;
+}
+
+message SearchCommonRequestHeader {
+  string search_session = 1;
+  int32 session_seq_id = 2;
+  string query = 3;
+  string pagination_token = 4;
+  SearchContext search_context = 5;
+  string locale = 6;
+  int32 page_size = 11;
+  int32 clustering_type = 15;
+}
+
+// cmd 11021: usearch.UniversalSearchRequest
 message SearchRequest {
-  string query = 1;
-  SearchScope scope = 2;
-  int32 begin = 3;
-  int32 end = 4;
-  string chat_id = 5;
-  repeated string sender_ids = 6;
+  SearchCommonRequestHeader header = 1;
+}
+
+message SearchCommonResponseHeader {
+  string search_session = 1;
+  int32 session_seq_id = 2;
+  int32 total = 3;
+  bool has_more = 4;
+  string pagination_token = 5;
+  int32 error_code = 9;
+  string error_message = 10;
+}
+
+message SearchUserMeta {
+  string id = 1;
+  string tenant_id = 3;
+  string chat_id = 7;
+  string description = 15;
+}
+
+message SearchBotMeta {
+  string id = 1;
+  string tenant_id = 2;
+  string chat_id = 6;
+}
+
+message SearchGroupChatMeta {
+  string id = 1;
+  ChatMode mode = 2;
+  int32 user_count = 11;
+  int64 last_message_time = 12;
+  string description = 15;
+}
+
+message SearchMessageMeta {
+  string id = 1;
+  MessageType type = 2;
+  int64 update_time = 3;
+  int64 create_time = 4;
+  int32 position = 5;
+  string chat_id = 6;
+  string from_id = 8;
+  string thread_id = 9;
+}
+
+message SearchResultMeta {
+  SearchUserMeta user_meta = 1;
+  SearchBotMeta bot_meta = 2;
+  SearchGroupChatMeta group_chat_meta = 3;
+  SearchMessageMeta message_meta = 5;
+}
+
+message SearchResultItem {
+  string id = 1;
+  SearchEntityType type = 2;
+  string title_highlighted = 3;
+  string summary_highlighted = 4;
+  string extras_highlighted = 5;
+  string avatar_key = 6;
+  SearchResultMeta result_meta = 7;
 }
 
 message SearchResponse {
-  repeated SearchResultItem results = 1;
-  bool has_more = 2;
-  int32 total = 3;
-  EntitySet entity = 4;
+  SearchCommonResponseHeader header = 1;
+  repeated SearchResultItem results = 2;
 }
 
+// cmd 13: chats.PutChatRequest
 message CreateChatRequest {
   ChatType type = 1;
-  repeated string chatter_ids = 2;
-  string name = 3;
-  string description = 4;
-  ChatMode chat_mode = 5;
-  bool is_public = 6;
+  repeated string user_ids = 2;
+  string group_name = 3;
+  string group_desc = 4;
+  bool is_public = 5;
+  repeated string chatter_ids = 6;
+  ChatMode chat_mode = 14;
+  string cid = 16;
 }
 
 message CreateChatResponse {
   Chat chat = 1;
-  EntitySet entity = 2;
+  FeedCard feed_card = 2;
 }
 
+// cmd 72: chats.PatchGroupChatRequest
 message UpdateChatRequest {
-  string chat_id = 1;
-  optional string name = 2;
-  optional string description = 3;
-  optional string announcement = 4;
+  int64 chat_id = 1;
+  string name = 2;
+  string description = 4;
+  string announcement = 5;
+  repeated int32 update_fields = 999;
 }
 
 message UpdateChatResponse {

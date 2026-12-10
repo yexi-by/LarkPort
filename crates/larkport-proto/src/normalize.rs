@@ -4,8 +4,48 @@ use larkport_types::{
 };
 use tracing::warn;
 
-use crate::content::{decode_message_content_with_self, map_chatter_type, map_message_type, timestamp_to_utc};
+use crate::content::{
+    decode_message_content_with_self, map_chatter_type, map_message_type, timestamp_to_utc,
+};
 use crate::im;
+
+/// 提取原始消息所属会话 ID（优先 `chat_id`，为空时回退至线上常用的 `channel_id`）。
+#[must_use]
+pub fn raw_message_chat_id(raw: &im::Message) -> &str {
+    if !raw.chat_id.trim().is_empty() {
+        raw.chat_id.trim()
+    } else {
+        raw.channel_id.trim()
+    }
+}
+
+/// 判断原始消息是否已被撤回或删除。
+#[must_use]
+pub const fn is_raw_message_recalled(raw: &im::Message) -> bool {
+    raw.is_removed
+        || raw.is_no_trace_removed
+        || raw.status == im::MessageStatus::Deleted as i32
+}
+
+/// 提取原始消息的创建时间（优先毫秒字段 `create_time_ms`）。
+#[must_use]
+pub const fn raw_message_created_ts(raw: &im::Message) -> i64 {
+    if raw.create_time_ms > 0 {
+        raw.create_time_ms
+    } else {
+        raw.create_time
+    }
+}
+
+/// 提取原始消息的更新时间（优先毫秒字段 `update_time_ms`）。
+#[must_use]
+pub const fn raw_message_updated_ts(raw: &im::Message) -> i64 {
+    if raw.update_time_ms > 0 {
+        raw.update_time_ms
+    } else {
+        raw.update_time
+    }
+}
 
 /// 将原始 Protobuf [`im::Message`] 规范化为标准 [`NormalizedMessage`]。
 #[must_use]
@@ -49,24 +89,28 @@ pub fn normalize_message_with_entities(
             }
         };
 
+    let resolved_chat_id = raw_message_chat_id(raw).to_owned();
     let is_thread_chat = chat_entity
-        .map(|c| c.is_thread_chat || c.chat_type == im::ChatType::TopicGroup as i32)
+        .map(chat_is_thread_mode)
         .unwrap_or(is_thread_chat_hint);
 
     let chat = if let Some(c) = chat_entity {
         let mut summary = normalize_chat(c).summary;
         if summary.chat_id.is_empty() {
-            summary.chat_id = raw.chat_id.clone();
+            summary.chat_id = resolved_chat_id;
         }
         summary
     } else {
+        let raw_ct = match im::ChatType::try_from(raw.chat_type).ok() {
+            Some(im::ChatType::P2p) => ChatType::P2p,
+            Some(im::ChatType::Group) => ChatType::Group,
+            Some(im::ChatType::TopicGroup) => ChatType::TopicGroup,
+            _ if is_thread_chat => ChatType::TopicGroup,
+            _ => ChatType::Unknown,
+        };
         ChatSummary {
-            chat_id: raw.chat_id.clone(),
-            chat_type: if is_thread_chat {
-                ChatType::TopicGroup
-            } else {
-                ChatType::Unknown
-            },
+            chat_id: resolved_chat_id,
+            chat_type: raw_ct,
             is_thread_chat,
             is_self_chat: false,
             name: None,
@@ -75,18 +119,26 @@ pub fn normalize_message_with_entities(
 
     let sender = SenderSummary {
         user_id: raw.from_id.clone(),
-        name: sender_entity.and_then(|s| non_empty(&s.name)),
+        name: sender_entity.and_then(chatter_display_name),
         chatter_type: sender_entity
             .map(|s| map_chatter_type(s.chatter_type))
-            .unwrap_or(ChatterType::Unknown),
+            .unwrap_or_else(|| match raw.from_type {
+                1 => ChatterType::User,
+                2 => ChatterType::Bot,
+                _ => ChatterType::Unknown,
+            }),
         is_self: !self_user_id.is_empty() && raw.from_id == self_user_id,
     };
 
+    let self_uid_i64 = self_user_id.trim().parse::<i64>().ok();
     let at_me_computed = at_me
-        || raw.is_at_all
+        || content
+            .mentions
+            .iter()
+            .any(|m| m.is_me || m.user_id.eq_ignore_ascii_case("all"))
         || (!self_user_id.is_empty()
             && (raw.at_out_chatter_ids.iter().any(|id| id == self_user_id)
-                || content.mentions.iter().any(|m| m.is_me)));
+                || self_uid_i64.is_some_and(|uid| raw.at_user_id_list.contains(&uid))));
 
     let root_id = non_empty(&raw.root_id);
     let parent_id = non_empty(&raw.parent_id);
@@ -112,7 +164,7 @@ pub fn normalize_message_with_entities(
         } else {
             None
         },
-        created_at: timestamp_to_utc(raw.create_time),
+        created_at: timestamp_to_utc(raw_message_created_ts(raw)),
         msg_type,
         chat,
         sender,
@@ -139,17 +191,28 @@ pub fn normalize_chat(raw: &im::Chat) -> ChatDetail {
         Some(im::ChatType::TopicGroup) => ChatType::TopicGroup,
         _ => ChatType::Unknown,
     };
-    let is_thread_chat = raw.is_thread_chat || matches!(chat_type, ChatType::TopicGroup);
+    let is_thread_chat = chat_is_thread_mode(raw);
+    let is_self_chat = matches!(chat_type, ChatType::P2p) && raw.member_count == 1;
+    let last_position = i64::from(
+        raw.last_message_position
+            .max(raw.last_visible_message_position)
+            .max(0),
+    );
+    let update_ts = if raw.update_time_ms > 0 {
+        raw.update_time_ms
+    } else {
+        raw.update_time
+    };
     ChatDetail {
         summary: ChatSummary {
             chat_id: raw.id.clone(),
             chat_type,
             is_thread_chat,
-            is_self_chat: raw.is_self_chat,
+            is_self_chat,
             name: non_empty(&raw.name),
         },
-        last_position: i64::from(raw.last_message_position.max(0)),
-        updated_at: timestamp_to_utc(raw.update_time),
+        last_position,
+        updated_at: timestamp_to_utc(update_ts),
     }
 }
 
@@ -158,9 +221,24 @@ pub fn normalize_chat(raw: &im::Chat) -> ChatDetail {
 pub fn normalize_chatter(raw: &im::Chatter) -> ChatterInfo {
     ChatterInfo {
         chatter_id: raw.id.clone(),
-        name: non_empty(&raw.name),
+        name: chatter_display_name(raw),
         chatter_type: map_chatter_type(raw.chatter_type),
     }
+}
+
+fn chat_is_thread_mode(raw: &im::Chat) -> bool {
+    raw.chat_type == im::ChatType::TopicGroup as i32
+        || matches!(
+            im::ChatMode::try_from(raw.chat_mode).ok(),
+            Some(im::ChatMode::Thread | im::ChatMode::ThreadV2)
+        )
+}
+
+fn chatter_display_name(raw: &im::Chatter) -> Option<String> {
+    non_empty(&raw.name)
+        .or_else(|| non_empty(&raw.alias))
+        .or_else(|| non_empty(&raw.another_name))
+        .or_else(|| non_empty(&raw.en_us_name))
 }
 
 fn non_empty(s: &str) -> Option<String> {

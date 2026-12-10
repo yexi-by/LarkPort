@@ -32,21 +32,28 @@ const KNOWN_COMMAND_NAMES = new Set([
   "HEARTBEAT",
   "PUT_MESSAGE",
   "PUSH_MESSAGES",
+  "PULL_CHAT_MESSAGES",
   "PUSH_BATCH_COPY_MESSAGES",
   "PUSH_SID",
   "PULL_PACKETS_BY_SIDS",
   "PULL_MESSAGES_BY_IDS",
   "PULL_MESSAGES_BY_POSITIONS",
   "PULL_CHATS_BY_IDS",
+  "PULL_RECENT_CHATS",
   "PULL_FEED_CARDS",
   "PULL_CHATTERS_BY_IDS",
+  "PULL_CHAT_CHATTERS",
   "PULL_CHAT_MEMBERS",
+  "PUT_CHAT",
+  "PUT_P2P_CHATS",
+  "PATCH_GROUP_CHAT",
   "DELETE_MESSAGE",
   "PUT_REACTION",
   "DELETE_REACTION",
   "PUT_TRANSMIT_MESSAGE",
   "PUT_MERGE_FORWARD_MESSAGE",
   "PUT_READ_MESSAGES",
+  "UNIVERSAL_SEARCH",
   "SEARCH",
   "CREATE_CHAT",
   "UPDATE_CHAT",
@@ -816,8 +823,43 @@ export function extractFromSources(
         }
 
         // 模式 4a：RPC 分发映射对象 { [Command.PUT_MESSAGE]: { request: PutMessageRequest, response: PutMessageResponse } }
+        // 以及飞书线上字符串描述符映射 { PULL_FEED_CARDS: "1000|feed.PullFeedCardsRequest|feed.PullFeedCardsResponse" }
         for (const prop of node.properties) {
-          if (prop.type !== "Property" || prop.value.type !== "ObjectExpression") continue;
+          if (prop.type !== "Property") continue;
+          const descriptorStr = extractStringLiteral(prop.value);
+          if (descriptorStr) {
+            const pipeMatch = /^(\d+)\|([A-Za-z0-9_.]+)(?:\|([A-Za-z0-9_.]*))?$/.exec(descriptorStr.trim());
+            if (pipeMatch) {
+              const cmd = Number(pipeMatch[1]);
+              const reqType = pipeMatch[2]!;
+              const resRaw = pipeMatch[3]?.trim();
+              const resType = resRaw ? resRaw : null;
+              const propKey = getPropertyKeyName(prop.key, prop.computed);
+              const shortReq = reqType.includes(".") ? reqType.slice(reqType.lastIndexOf(".") + 1) : reqType;
+              const derivedName = propKey && !/^\d+$/.test(propKey)
+                ? propKey
+                : shortReq.replace(/Request$/, "");
+              if (Number.isInteger(cmd) && cmd > 0 && derivedName) {
+                const existing = commandsByCmd.get(cmd);
+                if (!existing) {
+                  commandsByCmd.set(cmd, {
+                    cmd,
+                    rawName: derivedName,
+                    normalizedName: normalizeCommandName(derivedName),
+                    requestType: reqType,
+                    responseType: resType,
+                    sourceFile: source.sourceName,
+                  });
+                  stats.commandEntriesExtracted++;
+                } else {
+                  existing.requestType ??= reqType;
+                  if (existing.responseType === undefined) existing.responseType = resType;
+                }
+              }
+              continue;
+            }
+          }
+          if (prop.value.type !== "ObjectExpression") continue;
           let cmdRef: number | undefined;
           let cmdNameRef: string | undefined;
           if (prop.computed && prop.key.type === "MemberExpression" && prop.key.property.type === "Identifier") {
@@ -906,6 +948,58 @@ export function extractFromSources(
               for (const [k, v] of entries) {
                 commandNameToCmd.set(k, v);
                 commandNameToCmd.set(normalizeCommandName(k), v);
+              }
+            }
+          }
+        }
+
+        // 模式 1b：飞书线上 Web 分片中的分段注册调用
+        // 如：r.register("messages", "PutMessageRequest", { fields: ... })
+        // 或：d.E.register(["basic", "v1"], "LarkError", { fields: ... })
+        if (
+          node.callee.type === "MemberExpression" &&
+          !node.callee.computed &&
+          node.callee.property.type === "Identifier" &&
+          node.callee.property.name === "register" &&
+          node.arguments.length >= 3 &&
+          node.arguments[2]?.type === "ObjectExpression"
+        ) {
+          const nsArg = node.arguments[0];
+          const typeName = extractStringLiteral(node.arguments[1]);
+          let pkgName: string | null = null;
+          if (nsArg && nsArg.type !== "SpreadElement") {
+            const singleNs = extractStringLiteral(nsArg);
+            if (singleNs) {
+              pkgName = singleNs;
+            } else if (nsArg.type === "ArrayExpression") {
+              const parts: string[] = [];
+              for (const el of nsArg.elements) {
+                const s = el && el.type !== "SpreadElement" ? extractStringLiteral(el) : null;
+                if (s) parts.push(s);
+              }
+              if (parts.length > 0) {
+                pkgName = parts.join(".");
+              }
+            }
+          }
+          if (pkgName && typeName) {
+            const defVal = extractStaticValue(node.arguments[2]);
+            if (isRecord(defVal)) {
+              const parsed = parseProtobufJsJsonNode(
+                typeName,
+                defVal,
+                pkgName.split("."),
+                packages,
+                stats,
+                defaultPackage,
+              );
+              if (parsed) {
+                const file = getOrCreatePackage(packages, pkgName);
+                if ("fields" in parsed) {
+                  mergeMessageIntoFile(file, parsed);
+                } else {
+                  mergeEnumIntoFile(file, parsed);
+                }
               }
             }
           }

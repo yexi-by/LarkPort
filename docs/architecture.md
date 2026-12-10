@@ -144,6 +144,7 @@ larkport-types
 | 字段 | 国内版 (`feishu`) | 国际版 (`lark`) |
 | :--- | :--- | :--- |
 | 根域名 | `feishu.cn` | `larksuite.com` |
+| Web 入口域 | `https://www.feishu.cn` | `https://www.larksuite.com` |
 | 账号域 | `https://accounts.feishu.cn` | `https://accounts.larksuite.com` |
 | Ticket 域 | `https://login.feishu.cn/suite/passport/frontier_ticket/` | `https://login.larksuite.com/suite/passport/frontier_ticket/` |
 | 内部网关域 | `https://internal-api-lark-api.feishu.cn` | `https://internal-api-lark-api.larksuite.com` |
@@ -168,15 +169,15 @@ larkport-types
 飞书 Web 长连接并非所有消息都在单一推送帧里完整下发，`larkport-feishu` 与 `larkport-core` 协作实现双轨零漏收：
 
 1. **Frontier WebSocket 实时主通道**：
-   - 握手按 `MD5("2" + app_key + device_id + salt)` 生成 `access_key`，携带实时 `ticket` 建连，声明 `accept_encoding=gzip`。
-   - 定时心跳（30s 发送 `cmd=4`），对所有带 `sid` 的下行帧立即回复 `cmd=1` ACK（防止服务端重推风暴）。
+   - 握手按 `MD5("2" + app_key + device_id + salt)` 生成 `access_key`，优先使用实时 `ticket` 返回的 `device_id` 建连，声明 `accept_encoding=gzip`，并对历史凭证中的旧版占位 `app_key` 自动自愈刷新。
+   - 定时心跳（优先遵循握手响应 `Handshake-Options: ping-interval` 协商值，默认 25s 发送 `cmd=4`，并配无流量超时看门狗与 `4301`/`4302` 异常关帧 ticket 重探），对所有带 `sid` 的下行帧立即回复 `cmd=1` ACK（防止服务端重推风暴）。
    - 全量处理三类推送帧：
      - **常规推送 (`cmd=6`)**：直接解码 `PushMessagesRequest` 中的消息列表与 `messagesAtMe` 标记；
-     - **SID 延迟推送 (`cmd=6000`)**：常见于卡片与复杂消息，提取 `sid` 及 `compactedSids` 后立即调网关 `PullPacketsBySidsRequest` 补拉完整内容；
-     - **逐条转发推送 (`cmd=134`)**：推送仅含全量 `messageIds` 与最后一条正文，缺失 ID 自动调 `PullMessagesByIdsRequest` 补齐并按 `position` 排序入库。
+     - **SID 延迟推送 (`cmd=6000`)**：常见于卡片与复杂消息，提取 `sid` 及 `compactedSids` 后立即调网关 `PullPacketsBySidsRequest`（`cmd=12001`）补拉完整内容；
+     - **逐条转发推送 (`cmd=134`)**：推送仅含全量 `messageIds` 与最后一条正文，缺失 ID 自动调 `PullMessagesByIdsRequest`（`cmd=8`）补齐并按 `position` 排序入库。
 2. **只读缺口补拉副通道（Backfill Engine）**：
    - 触发时机：WS 每次重连成功后立即执行一次 + 运行期间低频巡检（默认 120s，可配置）。
-   - 执行逻辑：调用 `PullFeedCardsRequest` 只读翻阅最近有更新的收件箱卡片（含折叠盒子，不触发已读状态变更）→ 批量查 `PullChatsByIdsRequest` 获取服务端 `lastMessagePosition` → 与本地 SQLite 中该会话已存最大 `position` 比对 → 对缺口调用 `PullMessagesByPositionsRequest` 补拉。
+   - 执行逻辑：调用 `PullFeedCardsRequest`（`cmd=1000`）只读翻阅最近有更新的收件箱卡片（含折叠盒子自动展开，不触发已读状态变更）→ 批量查 `PullChatsByIdsRequest`（`cmd=64`）获取服务端 `lastMessagePosition` → 与本地 SQLite 中该会话已存最大 `position` 比对 → 首次发现的陈旧历史会话直接登记水位避免历史泛洪，近期活跃缺口则调用 `PullMessagesByPositionsRequest`（`cmd=43`）补拉。
    - **区分实时与补拉**：补拉入库的消息写入事件流时标注 `delivery_mode = "backfill"`，并保留真实 `created_at`，监听脚本可按需选择忽略过期补拉或仅做静默入档。
 
 ### 4.4 已知协议陷阱的统一兜底
@@ -500,14 +501,14 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 
 | 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `POST /api/v1/media/upload` | Bearer | `multipart/form-data` 流式上传本地图片或文件（字段 `account_id`, `kind=image\|file`, `file`）；服务端完成飞书分块 CRC32 校验上传并返回 `{"media_key","filename","size","mime"}` |
-| `GET /api/v1/media/download` | Bearer | 流式下载消息中的图片/附件。Query：`account_id`、`chat_id`、`msg_id`、`media_key`；服务端支持可配置短期本地磁盘缓存（默认 LRU 512MB / 24h）减少重复向飞书拉取 |
+| `POST /api/v1/media/upload` | Bearer | `multipart/form-data` 流式上传本地图片或文件（字段 `account_id`, `kind=image\|file`, `file`）；服务端按飞书 `/uni_api/upload/{file,create,part,complete}`（4 MiB 阈值直传/分块与 `part_to_crc32` 校验）上传并返回 `{"media_key","filename","size","mime"}` |
+| `GET /api/v1/media/download` | Bearer | 流式下载消息中的图片/附件（优先 `/download/messages/...`，400/404 自动回退 `/uni_api/download/file`）。Query：`account_id`、`chat_id`、`msg_id`、`media_key`；服务端支持可配置短期本地磁盘缓存（默认 LRU 512MB / 24h）减少重复向飞书拉取 |
 
 #### G. 动态 RPC 逃生舱（高级扩展）
 
 | 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
-| `POST /api/v1/raw/rpc` | Bearer | 基于 `prost-reflect` 动态描述符直调任意 `/im/gateway/` 命令（如拉群成员、改群公告等尚未封装高层接口的功能）。Body: `{"account_id","command":"chats.PullChatMembersRequest","payload":{...}}` |
+| `POST /api/v1/raw/rpc` | Bearer | 基于 `prost-reflect` 动态描述符直调任意 `/im/gateway/` 命令（如拉群成员、改群公告等尚未封装高层接口的功能）。Body: `{"account_id","command":"chats.PullChatChattersRequest","payload":{...}}` |
 
 ---
 
@@ -552,7 +553,8 @@ timeout_sec = 30
 | `accounts` | `larkport accounts list [--json]` | 查看远端多账号在线状态与错误信息 |
 | `watch` | `larkport watch --cursor-file ~/.larkport/work.seq [--from-now] [--json]` | **核心事件流命令**：连接远端 SSE，内部自动处理断网指数退避重连、心跳超时重建与游标原子更新，向 `stdout` 稳定吐出 NDJSON |
 | `replay` | `larkport replay --last 100 [--chat <id>] --json` | 拉取历史事件 NDJSON，直接通过管道喂给监听脚本做 `--dry-run` 验证 |
-| `chats` | `larkport chats [--query 研发] [--refresh] [--json]` | 查询会话列表并拿到 `chat_id` |
+| `chats` | `larkport chats [--query 研发] [--refresh] [--json]` | 查询会话列表并拿到 `chat_id`（支持自动展开折叠盒子与解析私聊显示名） |
+| `p2p` | `larkport p2p <user_id> [--json]` | 打开或创建与目标用户的单聊会话并返回 `chat_id` |
 | `history` | `larkport history <chat_id> [--limit 20] [--before <pos>] [--json]` | 拉取指定会话最近消息上下文 |
 | `search` | `larkport search "张三" [--scope users\|chats\|messages] [--json]` | 搜人、搜群、搜历史消息 |
 | `send` | `larkport send --chat <id> (--text ... \| --markdown ... \| --file ... \| --image ...) [--at <uid:name>] [--root <id>] [--quote <id>] [--json]` | 主动发消息；传 `--file`/`--image` 时 CLI 自动先流式上传再发送 |
@@ -561,6 +563,7 @@ timeout_sec = 30
 | `recall` | `larkport recall <msg_id>` | 撤回消息 |
 | `forward` | `larkport forward --to <chat_id> [--merge] <msg_id...>` | 逐条或合并转发消息 |
 | `download` | `larkport download --chat <id> --msg <id> --key <media_key> -o <path>` | 从远端拉取消息图片或文件到本地磁盘 |
+| `raw-rpc` | `larkport raw-rpc chats.PullChatChattersRequest --payload '{...}' [--json]` | 动态反射直调底层 `/im/gateway/` RPC |
 
 ---
 

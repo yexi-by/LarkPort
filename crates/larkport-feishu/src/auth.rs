@@ -13,13 +13,16 @@ use uuid::Uuid;
 
 use crate::FeishuConfig;
 use crate::endpoints::{
-    EndpointOverrides, build_isolated_http_client, format_cookie_map, merge_set_cookie_headers,
-    parse_cookie_header,
+    EndpointOverrides, build_isolated_http_client, format_cookie_map,
+    get_following_same_root_redirects, merge_set_cookie_headers, parse_cookie_header,
 };
 use crate::ticket::fetch_frontier_ticket;
 
 const DEFAULT_QR_EXPIRES_IN: u64 = 180;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 飞书线上 Messenger Web 页面验证有效的 Frontier `appKey` 默认兜底值。
+pub(crate) const REAL_FEISHU_WEB_APP_KEY: &str = "5f45da0e6c7a17dcba80494ef0ab9b21";
 
 /// 面向飞书（`feishu.cn`）与国际版 Lark（`larksuite.com`）的纯 HTTP 扫码登录与 Cookie 导入驱动。
 pub struct FeishuQrLoginDriver {
@@ -104,10 +107,10 @@ impl FeishuQrLoginDriver {
         })?;
         let user_name = fetched_uname.or(hint_user_name);
 
-        // 3. 拉取 Messenger 页面以提取 `appKey` 与 `teaAppId`。
-        let (app_key, tea_app_id) = self
-            .fetch_messenger_metadata(&ep, region, &cookie_header, &mut cookies)
-            .await;
+        // 3. 手动跟随同根域重定向拉取 Messenger 页面，保留 Cookie 以准确提取 `__frontierConfig.appKey` 与 `teaAppId`。
+        let (app_key, tea_app_id) =
+            fetch_messenger_metadata_with_client(&self.http_no_redirect, &ep, region, &mut cookies)
+                .await;
 
         let session = cookies
             .get("session")
@@ -233,49 +236,52 @@ impl FeishuQrLoginDriver {
 
         Ok((user_id, user_name))
     }
+}
 
-    async fn fetch_messenger_metadata(
-        &self,
-        ep: &EndpointOverrides,
-        region: Region,
-        cookie_header: &str,
-        cookies: &mut BTreeMap<String, String>,
-    ) -> (String, String) {
-        let default_app_key = default_app_key_for_region(region).to_owned();
-        let default_tea_id = default_tea_app_id_for_region(region).to_owned();
+/// 通过手动同根域重定向抓取 Messenger 页面 HTML，提取真实 `__frontierConfig.appKey` 与 `teaAppId`。
+pub(crate) async fn fetch_messenger_metadata_with_client(
+    http_no_redirect: &reqwest::Client,
+    ep: &EndpointOverrides,
+    region: Region,
+    cookies: &mut BTreeMap<String, String>,
+) -> (String, String) {
+    let default_app_key = default_app_key_for_region(region).to_owned();
+    let default_tea_id = default_tea_app_id_for_region(region).to_owned();
 
-        let Ok(resp) = self
-            .http_follow
-            .get(ep.messenger_page_url())
-            .header(COOKIE, cookie_header)
-            .header(ORIGIN, &ep.web_origin)
-            .send()
-            .await
-        else {
-            return (default_app_key, default_tea_id);
-        };
+    let Ok((final_url, status, html)) = get_following_same_root_redirects(
+        http_no_redirect,
+        &ep.messenger_page_url(),
+        region.root_domain(),
+        &ep.web_origin,
+        cookies,
+        8,
+    )
+    .await
+    else {
+        return (default_app_key, default_tea_id);
+    };
 
-        merge_set_cookie_headers(resp.headers(), cookies);
-
-        let Ok(html) = resp.text().await else {
-            return (default_app_key, default_tea_id);
-        };
-
-        let app_key = extract_js_config_value(&html, "appKey")
-            .or_else(|| extract_js_config_value(&html, "app_key"))
-            .unwrap_or(default_app_key);
-        let tea_app_id = extract_js_config_value(&html, "teaAppId")
-            .or_else(|| extract_js_config_value(&html, "tea_app_id"))
-            .unwrap_or(default_tea_id);
-
-        debug!(
-            region = %region,
-            app_key = %app_key,
-            tea_app_id = %tea_app_id,
-            "已提取 Messenger Web 元数据"
-        );
-        (app_key, tea_app_id)
+    if !status.is_success() || html.is_empty() {
+        return (default_app_key, default_tea_id);
     }
+
+    let app_key = extract_js_config_value(&html, "appKey")
+        .or_else(|| extract_js_config_value(&html, "app_key"))
+        .filter(|k| !is_legacy_placeholder_app_key(k))
+        .unwrap_or(default_app_key);
+    let tea_app_id = extract_meta_content(&html, "tea-app-id")
+        .or_else(|| extract_js_config_value(&html, "teaAppId"))
+        .or_else(|| extract_js_config_value(&html, "tea_app_id"))
+        .unwrap_or(default_tea_id);
+
+    debug!(
+        region = %region,
+        final_url = %final_url,
+        app_key = %app_key,
+        tea_app_id = %tea_app_id,
+        "已提取 Messenger Web 元数据"
+    );
+    (app_key, tea_app_id)
 }
 
 #[async_trait]
@@ -470,7 +476,7 @@ impl QrLoginDriver for FeishuQrLoginDriver {
         }
         match status {
             QrLoginStatus::Confirmed => {
-                // 若上游返回用于补全域名 Cookie 的 redirect_url，则跟进请求一次。
+                // 若上游返回用于补全租户域名 Cookie 的 redirect_url，则沿同根域重定向链完整吸收 Cookie。
                 if let Some(redirect_url) = extract_str_paths(
                     &json,
                     &[
@@ -478,14 +484,16 @@ impl QrLoginDriver for FeishuQrLoginDriver {
                         "/data/step_info/redirect_url",
                         "/redirect_url",
                     ],
-                ) && let Ok(r_resp) = self
-                    .http_no_redirect
-                    .get(&redirect_url)
-                    .header(COOKIE, format_cookie_map(&cookies))
-                    .send()
-                    .await
-                {
-                    merge_set_cookie_headers(r_resp.headers(), &mut cookies);
+                ) {
+                    let _ = get_following_same_root_redirects(
+                        &self.http_no_redirect,
+                        &redirect_url,
+                        session.region.root_domain(),
+                        &ep.web_origin,
+                        &mut cookies,
+                        6,
+                    )
+                    .await;
                 }
 
                 // 同时吸收显式嵌入在 JSON 中的 Cookie（兼容 mock 与无头流程）。
@@ -613,6 +621,31 @@ fn extract_str_paths(json: &serde_json::Value, pointers: &[&str]) -> Option<Stri
     None
 }
 
+/// 从 Messenger HTML `<meta name="..." content="...">` 标签提取配置值（如 `tea-app-id`）。
+pub(crate) fn extract_meta_content(html: &str, meta_name: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("name=\"{}\"", meta_name.to_ascii_lowercase());
+    let alt_needle = format!("name='{}'", meta_name.to_ascii_lowercase());
+    let idx = lower.find(&needle).or_else(|| lower.find(&alt_needle))?;
+    let tag_start = lower[..idx].rfind('<')?;
+    let tag_end = html[idx..].find('>')? + idx;
+    let tag_slice = &html[tag_start..=tag_end];
+    let tag_lower = tag_slice.to_ascii_lowercase();
+    let content_pos = tag_lower.find("content=")?;
+    let after = &tag_slice[content_pos + "content=".len()..];
+    if let Some(rest) = after.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let val = rest[..end].trim();
+        return (!val.is_empty()).then(|| val.to_owned());
+    }
+    if let Some(rest) = after.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        let val = rest[..end].trim();
+        return (!val.is_empty()).then(|| val.to_owned());
+    }
+    None
+}
+
 /// 从 Messenger HTML 中提取形如 `"appKey":"xxx"`、`appKey: 'xxx'` 或 `"teaAppId":1161`
 /// 的 JS/JSON 配置值，避免引入重型正则依赖。
 pub(crate) fn extract_js_config_value(html: &str, key: &str) -> Option<String> {
@@ -668,11 +701,16 @@ pub(crate) fn extract_js_config_value(html: &str, key: &str) -> Option<String> {
     None
 }
 
-pub(crate) const fn default_app_key_for_region(region: Region) -> &'static str {
-    match region {
-        Region::Feishu => "feishu_web",
-        Region::Lark => "lark_web",
-    }
+/// 判断已存储的 `app_key` 是否为历史旧版占位符（需要自动刷新或回退到真实线上 `appKey`）。
+pub(crate) fn is_legacy_placeholder_app_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("feishu_web")
+        || trimmed.eq_ignore_ascii_case("lark_web")
+}
+
+pub(crate) const fn default_app_key_for_region(_region: Region) -> &'static str {
+    REAL_FEISHU_WEB_APP_KEY
 }
 
 pub(crate) const fn default_tea_app_id_for_region(region: Region) -> &'static str {

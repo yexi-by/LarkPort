@@ -140,6 +140,55 @@ describe("ast-extractor（AST 协议抽取）", () => {
     assert.ok(cmdMap.commands.some((c) => c.cmd === 7002 && c.name === "PullPinnedMessages"));
   });
 
+  it("能够抽取飞书线上 register() 分片注册及管道分隔命令描述符", () => {
+    const code = `
+      const r = { register() {} };
+      r.register("feed", "PullFeedCardsRequest", {
+        fields: {
+          pullType: { type: "int32", id: 2 },
+          cursor: { type: "int64", id: 3 },
+          count: { type: "int32", id: 4 }
+        }
+      });
+      r.register(["basic", "v1"], "LarkError", {
+        fields: {
+          status: { type: "int32", id: 1 },
+          code: { type: "int32", id: 2 }
+        }
+      });
+      const CMD_MAP = {
+        PULL_FEED_CARDS: "1000|feed.PullFeedCardsRequest|feed.PullFeedCardsResponse",
+        PUSH_SID: "6000|improto.PushSidRequest|"
+      };
+    `;
+    const report = extractFromSources([{ sourceName: "feishu-live-chunk.js", code }]);
+    assert.equal(report.parseWarnings.length, 0);
+
+    const feedPkg = report.packages.get("feed");
+    assert.ok(feedPkg);
+    const pullReq = feedPkg.messages.find((m) => m.name === "PullFeedCardsRequest");
+    assert.ok(pullReq);
+    assert.deepEqual(
+      pullReq.fields.map((f) => [f.name, f.number, f.type]),
+      [
+        ["pull_type", 2, "int32"],
+        ["cursor", 3, "int64"],
+        ["count", 4, "int32"],
+      ],
+    );
+
+    const basicPkg = report.packages.get("basic.v1");
+    assert.ok(basicPkg?.messages.some((m) => m.name === "LarkError"));
+
+    const cmd1000 = report.commands.find((c) => c.cmd === 1000);
+    assert.equal(cmd1000?.normalizedName, "PullFeedCards");
+    assert.equal(cmd1000?.requestType, "feed.PullFeedCardsRequest");
+    assert.equal(cmd1000?.responseType, "feed.PullFeedCardsResponse");
+
+    const cmd6000 = report.commands.find((c) => c.cmd === 6000);
+    assert.equal(cmd6000?.responseType, null);
+  });
+
   it("遇到非法 JS 时平滑记录解析告警，且不影响其余合法分片", () => {
     const report = extractFromSources([
       { sourceName: "broken.js", code: "function {{{ not valid js" },

@@ -511,7 +511,7 @@ pub struct DownloadArgs {
 
 #[derive(Debug, Args)]
 pub struct RawRpcArgs {
-    /// 网关命令 ID、规范名称或别名（例如 `chats.PullChatMembersRequest`）
+    /// 网关命令 ID、规范名称或别名（例如 `chats.PullChatChattersRequest`）
     pub command: String,
 
     /// JSON 请求负载对象（默认为 `{}`）

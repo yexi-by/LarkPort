@@ -34,7 +34,9 @@ def make_message_event(
     chat_type: str = "group",
     sender_id: str = "u1",
     sender_name: str = "张三",
+    chatter_type: str = "user",
     is_self: bool = False,
+    is_self_chat: bool = False,
     at_me: bool = False,
     sent_by_larkport: bool = False,
     text: str = "帮看下线上报错",
@@ -61,13 +63,13 @@ def make_message_event(
                 "chat_id": chat_id,
                 "chat_type": chat_type,
                 "is_thread_chat": False,
-                "is_self_chat": False,
+                "is_self_chat": is_self_chat,
                 "name": chat_name,
             },
             "sender": {
                 "user_id": sender_id,
                 "name": sender_name,
-                "chatter_type": "user",
+                "chatter_type": chatter_type,
                 "is_self": is_self,
             },
             "flags": {
@@ -228,6 +230,95 @@ class TestFilteringAndGuardrails(unittest.TestCase):
                 make_message_event(at_me=True, text="API Timeout 异常"), cfg
             ).accepted
         )
+
+    def test_sender_whitelist_ignore_bots_and_self_chat_only(self) -> None:
+        cfg_sender = agy_w.WatcherConfig(
+            allowed_chats={"chat_1"},
+            allowed_senders={"u_owner"},
+            ignore_bots=True,
+        )
+        self.assertEqual(
+            agy_w.evaluate_message_event(
+                make_message_event(sender_id="u_bot", chatter_type="bot"), cfg_sender
+            ).reason,
+            "sender_is_bot",
+        )
+        self.assertEqual(
+            agy_w.evaluate_message_event(
+                make_message_event(sender_id="u_other", chatter_type="user"), cfg_sender
+            ).reason,
+            "sender_not_whitelisted",
+        )
+        self.assertTrue(
+            agy_w.evaluate_message_event(
+                make_message_event(sender_id="u_owner", chatter_type="user"), cfg_sender
+            ).accepted
+        )
+
+        cfg_self = agy_w.WatcherConfig(self_chat_only=True)
+        self.assertEqual(
+            agy_w.evaluate_message_event(make_message_event(is_self_chat=False), cfg_self).reason,
+            "not_self_chat",
+        )
+        self.assertTrue(
+            agy_w.evaluate_message_event(make_message_event(is_self_chat=True), cfg_self).accepted
+        )
+
+    def test_split_command_template_windows_and_no_backfill_flag(self) -> None:
+        tokens_win = agy_w.split_command_template(
+            r'"C:\Program Files\Antigravity\agy.exe" -p "{prompt}"',
+            posix=False,
+        )
+        self.assertEqual(
+            tokens_win,
+            (r"C:\Program Files\Antigravity\agy.exe", "-p", "{prompt}"),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_drop = agy_w.WatcherConfig(
+                allowed_chats={"c1"},
+                backfill_policy="drop",
+                cursor_file=Path(tmp) / "c.seq",
+            )
+            cmd = agy_w.build_watch_command(cfg_drop)
+            self.assertIn("--no-backfill", cmd)
+
+    def test_concurrent_cross_chat_and_serialized_per_chat_dispatch(self) -> None:
+        import time
+
+        started: list[tuple[str, list[str]]] = []
+        finished: list[tuple[str, list[str]]] = []
+        lock = threading.Lock()
+        both_chats_running = threading.Event()
+        in_flight_chats: set[str] = set()
+
+        def slow_dispatch(batch: agy_w.ChatBatch, _cfg: agy_w.WatcherConfig) -> JsonDict:
+            with lock:
+                started.append((batch.chat_id, batch.msg_ids))
+                in_flight_chats.add(batch.chat_id)
+                if len(in_flight_chats) >= 2:
+                    both_chats_running.set()
+            time.sleep(0.08)
+            with lock:
+                in_flight_chats.discard(batch.chat_id)
+                finished.append((batch.chat_id, batch.msg_ids))
+            return {"ok": True}
+
+        cfg = agy_w.WatcherConfig(allowed_chats={"c1", "c2"}, max_workers=4)
+        pool = agy_w.ChatBatchDispatcher(slow_dispatch, cfg, max_workers=4)
+        b_c1_1 = agy_w.ChatBatch("c1", "群1", "group", "work", [make_message_event(seq_id=1, msg_id="m1", chat_id="c1")])
+        b_c1_2 = agy_w.ChatBatch("c1", "群1", "group", "work", [make_message_event(seq_id=2, msg_id="m2", chat_id="c1")])
+        b_c2_1 = agy_w.ChatBatch("c2", "群2", "group", "work", [make_message_event(seq_id=3, msg_id="m3", chat_id="c2")])
+
+        pool.submit(b_c1_1)
+        pool.submit(b_c1_2)
+        pool.submit(b_c2_1)
+        pool.shutdown(wait=True)
+
+        # c1 与 c2 必须并发执行，同时 c1 内部 m1 必须严格早于 m2 完成
+        self.assertTrue(both_chats_running.is_set(), "不同会话应并发分发，避免队头阻塞")
+        c1_order = [mids[0] for cid, mids in finished if cid == "c1"]
+        self.assertEqual(c1_order, ["m1", "m2"])
 
 
 class TestDebouncerAndEvents(unittest.TestCase):

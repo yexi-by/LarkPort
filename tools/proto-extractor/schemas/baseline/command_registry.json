@@ -49,7 +49,18 @@
       "source": "baseline"
     },
     {
-      "cmd": 11,
+      "cmd": 7,
+      "name": "PullChatMessages",
+      "aliases": ["messages.PullChatMessagesRequest", "PullChatMessagesRequest", "messages.PullChatMessages"],
+      "direction": "rpc",
+      "category": "pull",
+      "request_type": "larkport.im.v1.PullChatMessagesRequest",
+      "response_type": "larkport.im.v1.PullChatMessagesResponse",
+      "description": "按会话位置方向（LATEST / BEFORE / AFTER）拉取消息",
+      "source": "baseline"
+    },
+    {
+      "cmd": 8,
       "name": "PullMessagesByIds",
       "aliases": ["messages.PullMessagesByIdsRequest", "PullMessagesByIdsRequest", "messages.PullMessagesByIds"],
       "direction": "rpc",
@@ -60,73 +71,7 @@
       "source": "baseline"
     },
     {
-      "cmd": 12,
-      "name": "PullMessagesByPositions",
-      "aliases": ["messages.PullMessagesByPositionsRequest", "PullMessagesByPositionsRequest", "messages.PullMessagesByPositions"],
-      "direction": "rpc",
-      "category": "pull",
-      "request_type": "larkport.im.v1.PullMessagesByPositionsRequest",
-      "response_type": "larkport.im.v1.PullMessagesByPositionsResponse",
-      "description": "按位置区间或离散 position 补拉会话历史消息",
-      "source": "baseline"
-    },
-    {
-      "cmd": 13,
-      "name": "PullChatsByIds",
-      "aliases": ["chats.PullChatsByIdsRequest", "PullChatsByIdsRequest", "chats.PullChatsByIds"],
-      "direction": "rpc",
-      "category": "chat",
-      "request_type": "larkport.im.v1.PullChatsByIdsRequest",
-      "response_type": "larkport.im.v1.PullChatsByIdsResponse",
-      "description": "批量拉取会话元数据（含 chat_mode 与 last_message_position）",
-      "source": "baseline"
-    },
-    {
-      "cmd": 14,
-      "name": "PullChattersByIds",
-      "aliases": ["chatters.PullChattersByIdsRequest", "PullChattersByIdsRequest", "chatters.PullChattersByIds"],
-      "direction": "rpc",
-      "category": "chatter",
-      "request_type": "larkport.im.v1.PullChattersByIdsRequest",
-      "response_type": "larkport.im.v1.PullChattersByIdsResponse",
-      "description": "按联系人 ID 批量拉取用户、机器人与 AI 资料",
-      "source": "baseline"
-    },
-    {
-      "cmd": 15,
-      "name": "CreateChat",
-      "aliases": ["chats.CreateChatRequest", "CreateChatRequest", "chats.CreateChat"],
-      "direction": "rpc",
-      "category": "chat",
-      "request_type": "larkport.im.v1.CreateChatRequest",
-      "response_type": "larkport.im.v1.CreateChatResponse",
-      "description": "创建或打开单聊与群聊会话",
-      "source": "baseline"
-    },
-    {
-      "cmd": 16,
-      "name": "UpdateChat",
-      "aliases": ["chats.UpdateChatRequest", "UpdateChatRequest", "chats.UpdateChat"],
-      "direction": "rpc",
-      "category": "chat",
-      "request_type": "larkport.im.v1.UpdateChatRequest",
-      "response_type": "larkport.im.v1.UpdateChatResponse",
-      "description": "更新群名称、简介或群公告",
-      "source": "baseline"
-    },
-    {
-      "cmd": 17,
-      "name": "PullChatMembers",
-      "aliases": ["chats.PullChatMembersRequest", "PullChatMembersRequest", "chats.PullChatMembers"],
-      "direction": "rpc",
-      "category": "chat",
-      "request_type": "larkport.im.v1.PullChatMembersRequest",
-      "response_type": "larkport.im.v1.PullChatMembersResponse",
-      "description": "分页查询指定会话的成员列表",
-      "source": "baseline"
-    },
-    {
-      "cmd": 21,
+      "cmd": 9,
       "name": "DeleteMessage",
       "aliases": ["messages.DeleteMessageRequest", "DeleteMessageRequest", "messages.RecallMessage"],
       "direction": "rpc",
@@ -137,14 +82,14 @@
       "source": "baseline"
     },
     {
-      "cmd": 22,
-      "name": "PutReadMessages",
-      "aliases": ["messages.PutReadMessagesRequest", "PutReadMessagesRequest", "messages.PutReadMessages"],
+      "cmd": 13,
+      "name": "CreateChat",
+      "aliases": ["chats.PutChatRequest", "PutChatRequest", "chats.CreateChatRequest", "CreateChatRequest", "chats.CreateChat"],
       "direction": "rpc",
-      "category": "message",
-      "request_type": "larkport.im.v1.PutReadMessagesRequest",
-      "response_type": "larkport.im.v1.PutReadMessagesResponse",
-      "description": "将指定会话中截至 max_position 的消息标记为已读",
+      "category": "chat",
+      "request_type": "larkport.im.v1.CreateChatRequest",
+      "response_type": "larkport.im.v1.CreateChatResponse",
+      "description": "创建或打开单聊与群聊会话（chats.PutChatRequest）",
       "source": "baseline"
     },
     {
@@ -170,47 +115,102 @@
       "source": "baseline"
     },
     {
-      "cmd": 31,
+      "cmd": 33,
+      "name": "PullRecentChats",
+      "aliases": ["chats.PullRecentChatsRequest", "PullRecentChatsRequest", "chats.PullRecentChats"],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.PullRecentChatsRequest",
+      "response_type": "larkport.im.v1.PullRecentChatsResponse",
+      "description": "拉取近期活跃会话列表",
+      "source": "baseline"
+    },
+    {
+      "cmd": 40,
+      "name": "PutReadMessages",
+      "aliases": ["messages.PutReadMessagesRequest", "PutReadMessagesRequest", "messages.PutReadMessages"],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.PutReadMessagesRequest",
+      "response_type": "larkport.im.v1.PutReadMessagesResponse",
+      "description": "将指定会话中截至 max_position 的消息标记为已读",
+      "source": "baseline"
+    },
+    {
+      "cmd": 43,
+      "name": "PullMessagesByPositions",
+      "aliases": ["messages.PullMessagesByPositionsRequest", "PullMessagesByPositionsRequest", "messages.PullMessagesByPositions"],
+      "direction": "rpc",
+      "category": "pull",
+      "request_type": "larkport.im.v1.PullMessagesByPositionsRequest",
+      "response_type": "larkport.im.v1.PullMessagesByPositionsResponse",
+      "description": "按离散 position 列表补拉会话历史消息",
+      "source": "baseline"
+    },
+    {
+      "cmd": 44,
+      "name": "PullChatMembers",
+      "aliases": ["chats.PullChatChattersRequest", "PullChatChattersRequest", "chats.PullChatMembersRequest", "PullChatMembersRequest", "chats.PullChatMembers"],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.PullChatMembersRequest",
+      "response_type": "larkport.im.v1.PullChatMembersResponse",
+      "description": "分页查询指定会话的成员列表（chats.PullChatChattersRequest）",
+      "source": "baseline"
+    },
+    {
+      "cmd": 46,
+      "name": "PullChattersByIds",
+      "aliases": ["chatters.PullChattersByIdsRequest", "PullChattersByIdsRequest", "chatters.PullChattersByIds"],
+      "direction": "rpc",
+      "category": "chatter",
+      "request_type": "larkport.im.v1.PullChattersByIdsRequest",
+      "response_type": "larkport.im.v1.PullChattersByIdsResponse",
+      "description": "按联系人 ID 批量拉取用户、机器人与 AI 资料",
+      "source": "baseline"
+    },
+    {
+      "cmd": 50,
+      "name": "PutP2PChats",
+      "aliases": ["chats.PutP2PChatsRequest", "PutP2PChatsRequest", "chats.PutP2PChats"],
+      "direction": "rpc",
+      "category": "chat",
+      "request_type": "larkport.im.v1.PutP2PChatsRequest",
+      "response_type": "larkport.im.v1.PutP2PChatsResponse",
+      "description": "按联系人 ID 创建或获取单聊会话（含自聊/文件传输助手）",
+      "source": "baseline"
+    },
+    {
+      "cmd": 51,
       "name": "PutTransmitMessage",
       "aliases": ["messages.PutTransmitMessageRequest", "PutTransmitMessageRequest", "messages.PutTransmitMessage"],
       "direction": "rpc",
       "category": "message",
       "request_type": "larkport.im.v1.PutTransmitMessageRequest",
       "response_type": "larkport.im.v1.PutTransmitMessageResponse",
-      "description": "将多条消息逐条转发至目标会话",
+      "description": "将单条消息逐条转发至目标会话",
       "source": "baseline"
     },
     {
-      "cmd": 32,
-      "name": "PutMergeForwardMessage",
-      "aliases": ["messages.PutMergeForwardMessageRequest", "PutMergeForwardMessageRequest", "messages.PutMergeForwardMessage"],
+      "cmd": 64,
+      "name": "PullChatsByIds",
+      "aliases": ["chats.PullChatsByIdsRequest", "PullChatsByIdsRequest", "chats.PullChatsByIds"],
       "direction": "rpc",
-      "category": "message",
-      "request_type": "larkport.im.v1.PutMergeForwardMessageRequest",
-      "response_type": "larkport.im.v1.PutMergeForwardMessageResponse",
-      "description": "将多条消息合并转发至目标会话",
+      "category": "chat",
+      "request_type": "larkport.im.v1.PullChatsByIdsRequest",
+      "response_type": "larkport.im.v1.PullChatsByIdsResponse",
+      "description": "批量拉取会话元数据（含 chat_mode、member_count 与 last_message_position）",
       "source": "baseline"
     },
     {
-      "cmd": 41,
-      "name": "PullFeedCards",
-      "aliases": ["feed.PullFeedCardsRequest", "PullFeedCardsRequest", "feed.PullFeedCards"],
+      "cmd": 72,
+      "name": "UpdateChat",
+      "aliases": ["chats.PatchGroupChatRequest", "PatchGroupChatRequest", "chats.UpdateChatRequest", "UpdateChatRequest", "chats.UpdateChat"],
       "direction": "rpc",
-      "category": "feed",
-      "request_type": "larkport.im.v1.PullFeedCardsRequest",
-      "response_type": "larkport.im.v1.PullFeedCardsResponse",
-      "description": "只读拉取近期收件箱卡片（不触发已读状态变更）",
-      "source": "baseline"
-    },
-    {
-      "cmd": 51,
-      "name": "Search",
-      "aliases": ["search.SearchRequest", "SearchRequest", "search.Search"],
-      "direction": "rpc",
-      "category": "search",
-      "request_type": "larkport.im.v1.SearchRequest",
-      "response_type": "larkport.im.v1.SearchResponse",
-      "description": "检索联系人、群聊与历史消息",
+      "category": "chat",
+      "request_type": "larkport.im.v1.UpdateChatRequest",
+      "response_type": "larkport.im.v1.UpdateChatResponse",
+      "description": "更新群名称、简介或群公告（chats.PatchGroupChatRequest）",
       "source": "baseline"
     },
     {
@@ -225,14 +225,25 @@
       "source": "baseline"
     },
     {
-      "cmd": 1001,
-      "name": "PullPacketsBySids",
-      "aliases": ["messages.PullPacketsBySidsRequest", "PullPacketsBySidsRequest", "messages.PullPacketsBySids"],
+      "cmd": 1000,
+      "name": "PullFeedCards",
+      "aliases": ["feed.PullFeedCardsRequest", "PullFeedCardsRequest", "feed.PullFeedCards"],
       "direction": "rpc",
-      "category": "pull",
-      "request_type": "larkport.im.v1.PullPacketsBySidsRequest",
-      "response_type": "larkport.im.v1.PullPacketsBySidsResponse",
-      "description": "根据 PushSid（cmd 6000）返回的 SID 补拉延迟数据包",
+      "category": "feed",
+      "request_type": "larkport.im.v1.PullFeedCardsRequest",
+      "response_type": "larkport.im.v1.PullFeedCardsResponse",
+      "description": "只读拉取近期收件箱卡片（不触发已读状态变更）",
+      "source": "baseline"
+    },
+    {
+      "cmd": 1201,
+      "name": "PutMergeForwardMessage",
+      "aliases": ["messages.PutMergeForwardMessageRequest", "PutMergeForwardMessageRequest", "messages.PutMergeForwardMessage"],
+      "direction": "rpc",
+      "category": "message",
+      "request_type": "larkport.im.v1.PutMergeForwardMessageRequest",
+      "response_type": "larkport.im.v1.PutMergeForwardMessageResponse",
+      "description": "将多条消息合并转发至目标会话",
       "source": "baseline"
     },
     {
@@ -243,7 +254,29 @@
       "category": "push",
       "request_type": "larkport.im.v1.PushSidRequest",
       "response_type": null,
-      "description": "延迟 SID 推送通知，需配合 PullPacketsBySids 拉取完整内容",
+      "description": "延迟 SID 推送通知，需配合 PullPacketsBySids（cmd 12001）拉取完整内容",
+      "source": "baseline"
+    },
+    {
+      "cmd": 11021,
+      "name": "Search",
+      "aliases": ["usearch.UniversalSearchRequest", "UniversalSearchRequest", "search.SearchRequest", "SearchRequest", "search.Search"],
+      "direction": "rpc",
+      "category": "search",
+      "request_type": "larkport.im.v1.SearchRequest",
+      "response_type": "larkport.im.v1.SearchResponse",
+      "description": "全局综合搜索联系人、机器人、群聊与历史消息（usearch.UniversalSearchRequest）",
+      "source": "baseline"
+    },
+    {
+      "cmd": 12001,
+      "name": "PullPacketsBySids",
+      "aliases": ["improto.PullPacketsBySidsRequest", "messages.PullPacketsBySidsRequest", "PullPacketsBySidsRequest", "messages.PullPacketsBySids"],
+      "direction": "rpc",
+      "category": "pull",
+      "request_type": "larkport.im.v1.PullPacketsBySidsRequest",
+      "response_type": "larkport.im.v1.PullPacketsBySidsResponse",
+      "description": "根据 PushSid（cmd 6000）返回的 SID 补拉延迟数据包",
       "source": "baseline"
     }
   ]
