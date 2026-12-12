@@ -75,7 +75,7 @@ jobs:
             bin: larkport
             archive: tar.gz
           - platform: macos-aarch64
-            os: macos-14
+            os: macos-latest
             bin: larkport
             archive: tar.gz
           - platform: windows-x86_64
