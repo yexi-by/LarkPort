@@ -32,13 +32,10 @@ pub async fn fetch_frontier_ticket(
     if let Some(did) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.query(&[("local_device_id", did)]);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|err| LarkPortError::Upstream {
-            message: format!("frontier_ticket 网络请求失败：{err}"),
-            retryable: true,
-        })?;
+    let resp = req.send().await.map_err(|err| LarkPortError::Upstream {
+        message: format!("frontier_ticket 网络请求失败：{err}"),
+        retryable: true,
+    })?;
 
     let status = resp.status();
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use larkport_types::{LarkPortError, Result};
 use prost::Message as _;
 use prost_reflect::{
-    DeserializeOptions, DescriptorPool, DynamicMessage, MessageDescriptor, SerializeOptions,
+    DescriptorPool, DeserializeOptions, DynamicMessage, MessageDescriptor, SerializeOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,24 +116,19 @@ impl DynamicRegistry {
 
     /// 直接从原始 `FileDescriptorSet` 字节与 `cmd_map.json` 文本加载注册表。
     pub fn load_from_bytes(descriptor_bytes: &[u8], cmd_map_json: &str) -> Result<Self> {
-        let parsed: CmdMapFile = serde_json::from_str(cmd_map_json).map_err(|err| {
-            LarkPortError::InvalidArgument(format!("cmd_map JSON 无效：{err}"))
-        })?;
+        let parsed: CmdMapFile = serde_json::from_str(cmd_map_json)
+            .map_err(|err| LarkPortError::InvalidArgument(format!("cmd_map JSON 无效：{err}")))?;
         Self::from_parts(descriptor_bytes, parsed)
     }
 
     fn from_parts(descriptor_bytes: &[u8], cmd_map: CmdMapFile) -> Result<Self> {
         // 建立索引前先使用 prost-types 校验 FileDescriptorSet 二进制结构。
         let _fds = prost_types::FileDescriptorSet::decode(descriptor_bytes).map_err(|err| {
-            LarkPortError::InvalidArgument(format!(
-                "FileDescriptorSet 二进制载荷无效：{err}"
-            ))
+            LarkPortError::InvalidArgument(format!("FileDescriptorSet 二进制载荷无效：{err}"))
         })?;
 
         let pool = DescriptorPool::decode(descriptor_bytes).map_err(|err| {
-            LarkPortError::InvalidArgument(format!(
-                "加载 prost-reflect DescriptorPool 失败：{err}"
-            ))
+            LarkPortError::InvalidArgument(format!("加载 prost-reflect DescriptorPool 失败：{err}"))
         })?;
 
         let mut by_cmd = HashMap::with_capacity(cmd_map.commands.len());
@@ -288,12 +283,11 @@ impl DynamicRegistry {
         bytes: &[u8],
     ) -> Result<serde_json::Value> {
         let desc = self.message_descriptor(message_type)?;
-        let dynamic = DynamicMessage::decode(desc, bytes).map_err(|err| {
-            LarkPortError::Upstream {
+        let dynamic =
+            DynamicMessage::decode(desc, bytes).map_err(|err| LarkPortError::Upstream {
                 message: format!("解码 '{message_type}' 的 Protobuf 响应失败：{err}"),
                 retryable: false,
-            }
-        })?;
+            })?;
         let options = SerializeOptions::new()
             .stringify_64_bit_integers(false)
             .use_proto_field_name(false)

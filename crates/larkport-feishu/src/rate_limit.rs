@@ -75,7 +75,9 @@ impl SendRateLimiter {
                 let wait_dur = {
                     let mut guard = self.state.lock().await;
                     let now = Instant::now();
-                    let elapsed = now.saturating_duration_since(guard.last_refill).as_secs_f64();
+                    let elapsed = now
+                        .saturating_duration_since(guard.last_refill)
+                        .as_secs_f64();
                     guard.tokens =
                         (guard.tokens + elapsed * guard.refill_per_sec).min(guard.capacity);
                     guard.last_refill = now;

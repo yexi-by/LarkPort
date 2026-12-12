@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use larkport_types::{
-    AccountCredentials, AccountSummary, ErrorCode, LarkPortError, QrLoginDriver, QrLoginPollOutcome,
-    QrLoginPollResponse, QrLoginSessionHandle, QrLoginStartRequest, QrLoginStartResponse,
-    QrLoginStatus, Result,
+    AccountCredentials, AccountSummary, ErrorCode, LarkPortError, QrLoginDriver,
+    QrLoginPollOutcome, QrLoginPollResponse, QrLoginSessionHandle, QrLoginStartRequest,
+    QrLoginStartResponse, QrLoginStatus, Result,
 };
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -265,7 +265,13 @@ async fn run_qr_poller(
             Ok(QrLoginPollOutcome::Confirmed(creds)) => {
                 match activator.activate_credentials(&account_id, *creds).await {
                     Ok(summary) => {
-                        set_terminal(&state_tx, QrLoginStatus::Confirmed, Some(summary), None, None);
+                        set_terminal(
+                            &state_tx,
+                            QrLoginStatus::Confirmed,
+                            Some(summary),
+                            None,
+                            None,
+                        );
                     }
                     Err(err) => {
                         let code = err.code();

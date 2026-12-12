@@ -409,9 +409,8 @@ impl CliConfig {
 
     /// 将 [`CliConfig`] 序列化为格式化 TOML 文本。
     pub fn to_toml_string(&self) -> Result<String> {
-        toml::to_string_pretty(self).map_err(|err| {
-            LarkPortError::Internal(format!("序列化 CLI 配置 TOML 失败：{err}"))
-        })
+        toml::to_string_pretty(self)
+            .map_err(|err| LarkPortError::Internal(format!("序列化 CLI 配置 TOML 失败：{err}")))
     }
 
     /// 结合进程环境变量解析最终生效的连接配置。

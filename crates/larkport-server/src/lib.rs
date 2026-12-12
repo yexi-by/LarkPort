@@ -9,11 +9,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::Request;
 use axum::middleware;
 use axum::routing::{delete, get, post};
-use axum::Router;
 pub use larkport_types::LarkPortEngine;
 use larkport_types::{LarkPortError, Result, ServerConfig};
 use tokio::net::TcpListener;
@@ -102,7 +102,10 @@ pub fn build_router_with_options(
             "/api/v1/accounts/{account_id}/reconnect",
             post(routes::reconnect_account),
         )
-        .route("/api/v1/accounts/{account_id}", delete(routes::delete_account))
+        .route(
+            "/api/v1/accounts/{account_id}",
+            delete(routes::delete_account),
+        )
         // 事件流（SSE）与历史回放
         .route("/api/v1/events/stream", get(sse::stream_events))
         .route("/api/v1/events/replay", get(routes::replay_events))

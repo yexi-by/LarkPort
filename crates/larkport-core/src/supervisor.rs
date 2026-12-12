@@ -292,7 +292,10 @@ async fn run_supervisor_loop(
             };
 
             let current = *bf_ctx.status.read().expect("账号状态锁已损坏");
-            if matches!(current, AccountStatus::AuthRequired | AccountStatus::Stopped) {
+            if matches!(
+                current,
+                AccountStatus::AuthRequired | AccountStatus::Stopped
+            ) {
                 continue;
             }
             if !triggered_manually && current != AccountStatus::Running {
@@ -443,8 +446,7 @@ async fn run_supervisor_loop(
             break;
         }
 
-        if saw_auth_required.load(std::sync::atomic::Ordering::SeqCst)
-            || *auth_expired_rx.borrow()
+        if saw_auth_required.load(std::sync::atomic::Ordering::SeqCst) || *auth_expired_rx.borrow()
         {
             info!(
                 account_id = %ctx.account_id,
@@ -487,8 +489,7 @@ async fn run_supervisor_loop(
                 backoff_ms = backoff.as_millis() as u64,
                 "{msg}，准备按退避时间重连"
             );
-            ctx.set_status(AccountStatus::Reconnecting, Some(msg))
-                .await;
+            ctx.set_status(AccountStatus::Reconnecting, Some(msg)).await;
         }
 
         tokio::select! {
@@ -814,8 +815,8 @@ pub(crate) async fn enrich_message_metadata(
             if detail.summary.chat_type != ChatType::Unknown {
                 msg.chat.chat_type = detail.summary.chat_type;
             }
-            msg.chat.is_thread_chat |= detail.summary.is_thread_chat
-                || detail.summary.chat_type == ChatType::TopicGroup;
+            msg.chat.is_thread_chat |=
+                detail.summary.is_thread_chat || detail.summary.chat_type == ChatType::TopicGroup;
             msg.chat.is_self_chat |= detail.summary.is_self_chat;
             if detail.summary.name.is_some() {
                 msg.chat.name = detail.summary.name;

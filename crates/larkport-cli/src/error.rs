@@ -84,7 +84,10 @@ impl CliError {
     }
 
     #[must_use]
-    pub fn account_auth_expired(message: impl Into<String>, details: Option<serde_json::Value>) -> Self {
+    pub fn account_auth_expired(
+        message: impl Into<String>,
+        details: Option<serde_json::Value>,
+    ) -> Self {
         Self {
             exit_code: exit_code::ACCOUNT_AUTH_EXPIRED,
             code: "ACCOUNT_AUTH_EXPIRED".to_owned(),

@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
+use std::sync::mpsc as std_mpsc;
 use std::thread;
 
 use chrono::{DateTime, Utc};
@@ -152,9 +152,7 @@ impl Store {
                     job(&mut conn, &event_bus);
                 }
             })
-            .map_err(|err| {
-                LarkPortError::Internal(format!("启动 SQLite 工作线程失败: {err}"))
-            })?;
+            .map_err(|err| LarkPortError::Internal(format!("启动 SQLite 工作线程失败: {err}")))?;
 
         init_rx.await.map_err(|_| {
             LarkPortError::Internal("SQLite 工作线程在初始化完成前退出".to_owned())
@@ -177,9 +175,9 @@ impl Store {
         self.tx
             .send(job)
             .map_err(|_| LarkPortError::Internal("SQLite 工作线程已停止".to_owned()))?;
-        reply_rx.await.map_err(|_| {
-            LarkPortError::Internal("SQLite 工作线程已关闭响应通道".to_owned())
-        })?
+        reply_rx
+            .await
+            .map_err(|_| LarkPortError::Internal("SQLite 工作线程已关闭响应通道".to_owned()))?
     }
 
     /// 返回当前 SQLite `journal_mode` 配置值（预期为 `"wal"`）。
@@ -343,9 +341,7 @@ impl Store {
                      FROM accounts ORDER BY account_id ASC",
                 )
                 .map_err(sqlite_err)?;
-            let rows = stmt
-                .query_map([], map_account_row)
-                .map_err(sqlite_err)?;
+            let rows = stmt.query_map([], map_account_row).map_err(sqlite_err)?;
             let mut accounts = Vec::new();
             for row in rows {
                 accounts.push(row.map_err(sqlite_err)??);
@@ -893,9 +889,7 @@ impl Store {
 
                 for msg in &messages {
                     let payload_json = serde_json::to_string(msg).map_err(|err| {
-                        LarkPortError::Internal(format!(
-                            "序列化 NormalizedMessage 失败: {err}"
-                        ))
+                        LarkPortError::Internal(format!("序列化 NormalizedMessage 失败: {err}"))
                     })?;
                     let changed = stmt
                         .execute(params![
@@ -1259,9 +1253,8 @@ where
     envelope.event_id = event_id;
     envelope.emitted_at = emitted_at;
 
-    let envelope_json = serde_json::to_string(&envelope).map_err(|err| {
-        LarkPortError::Internal(format!("序列化 EventEnvelope 失败: {err}"))
-    })?;
+    let envelope_json = serde_json::to_string(&envelope)
+        .map_err(|err| LarkPortError::Internal(format!("序列化 EventEnvelope 失败: {err}")))?;
 
     tx.execute(
         "UPDATE events SET envelope_json = ?1 WHERE seq_id = ?2",

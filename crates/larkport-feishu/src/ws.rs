@@ -62,7 +62,9 @@ pub fn build_frontier_ws_url(
     _tea_app_id: &str,
 ) -> Result<Url> {
     let mut url = Url::parse(base_ws_url).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("Frontier WebSocket URL '{base_ws_url}' 无效：{err}"))
+        LarkPortError::InvalidArgument(format!(
+            "Frontier WebSocket URL '{base_ws_url}' 无效：{err}"
+        ))
     })?;
     let access_key = compute_frontier_access_key(app_key, device_id);
     let request_id = &uuid::Uuid::new_v4().simple().to_string()[..10];
@@ -254,7 +256,11 @@ pub(crate) async fn run_frontier_session(
     hb_ticker.tick().await;
 
     let inactivity_limit = if effective_heartbeat >= Duration::from_secs(5) {
-        Some(effective_heartbeat.saturating_mul(4).max(Duration::from_secs(90)))
+        Some(
+            effective_heartbeat
+                .saturating_mul(4)
+                .max(Duration::from_secs(90)),
+        )
     } else {
         None
     };
@@ -579,9 +585,9 @@ fn dispatch_packet<'a>(
                     .await?;
                     let resp = im::PullMessagesByIdsResponse::decode(resp_pkt.payload.as_slice())
                         .map_err(|err| LarkPortError::Upstream {
-                            message: format!("解码 PullMessagesByIdsResponse 失败：{err}"),
-                            retryable: false,
-                        })?;
+                        message: format!("解码 PullMessagesByIdsResponse 失败：{err}"),
+                        retryable: false,
+                    })?;
                     for raw_msg in resp.messages.values() {
                         if is_raw_message_recalled(raw_msg) {
                             recalled_events.push(raw_message_to_recalled_event(raw_msg));
@@ -615,7 +621,11 @@ fn dispatch_packet<'a>(
                 Ok(())
             }
             other => {
-                debug!(account_id, cmd = other, "忽略未处理的 Frontier WebSocket 命令");
+                debug!(
+                    account_id,
+                    cmd = other,
+                    "忽略未处理的 Frontier WebSocket 命令"
+                );
                 Ok(())
             }
         }

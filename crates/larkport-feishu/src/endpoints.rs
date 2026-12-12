@@ -177,9 +177,9 @@ pub(crate) fn build_isolated_http_client(
         builder = builder.proxy(proxy);
     }
 
-    builder.build().map_err(|err| {
-        LarkPortError::Internal(format!("构造飞书 HTTP 客户端失败：{err}"))
-    })
+    builder
+        .build()
+        .map_err(|err| LarkPortError::Internal(format!("构造飞书 HTTP 客户端失败：{err}")))
 }
 
 /// 判断目标主机名是否属于指定区域根域名或其本地测试回环地址，用于同根域跨子域重定向时安全透传 Cookie。
@@ -202,7 +202,8 @@ pub(crate) async fn get_following_same_root_redirects(
     cookies: &mut BTreeMap<String, String>,
     max_hops: usize,
 ) -> std::result::Result<(Url, StatusCode, String), String> {
-    let mut current_url = Url::parse(start_url).map_err(|e| format!("无效 URL '{start_url}'：{e}"))?;
+    let mut current_url =
+        Url::parse(start_url).map_err(|e| format!("无效 URL '{start_url}'：{e}"))?;
 
     for _hop in 0..=max_hops {
         let mut req = http_no_redirect
@@ -241,7 +242,10 @@ pub(crate) async fn get_following_same_root_redirects(
         return Ok((current_url, status, body));
     }
 
-    Err(format!("请求 '{}' 超过最大重定向次数（{max_hops}）", start_url))
+    Err(format!(
+        "请求 '{}' 超过最大重定向次数（{max_hops}）",
+        start_url
+    ))
 }
 
 /// 将 HTTP `Cookie` 请求头字符串解析为有序键值映射。
@@ -290,7 +294,10 @@ pub fn parse_cookie_header(raw: &str) -> Result<BTreeMap<String, String>> {
 }
 
 /// 从 HTTP 响应头 `Set-Cookie` 中提取 `name=value` 键值对并合并到 `cookies`。
-pub(crate) fn merge_set_cookie_headers(headers: &HeaderMap, cookies: &mut BTreeMap<String, String>) {
+pub(crate) fn merge_set_cookie_headers(
+    headers: &HeaderMap,
+    cookies: &mut BTreeMap<String, String>,
+) {
     for value in headers.get_all(reqwest::header::SET_COOKIE) {
         if let Ok(raw) = value.to_str()
             && let Some(first_pair) = raw.split(';').next()

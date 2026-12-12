@@ -116,16 +116,12 @@ impl CredentialStore {
         let path = self.credentials_path(account_id)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|err| {
-                LarkPortError::Internal(format!(
-                    "创建凭证目录 '{}' 失败: {err}",
-                    parent.display()
-                ))
+                LarkPortError::Internal(format!("创建凭证目录 '{}' 失败: {err}", parent.display()))
             })?;
         }
 
-        let plaintext = serde_json::to_vec(creds).map_err(|err| {
-            LarkPortError::Internal(format!("序列化凭证失败: {err}"))
-        })?;
+        let plaintext = serde_json::to_vec(creds)
+            .map_err(|err| LarkPortError::Internal(format!("序列化凭证失败: {err}")))?;
 
         let mut nonce_bytes = [0u8; NONCE_LEN];
         rand::rng().fill_bytes(&mut nonce_bytes);
@@ -141,9 +137,7 @@ impl CredentialStore {
                     aad: account_id.as_bytes(),
                 },
             )
-            .map_err(|err| {
-                LarkPortError::Internal(format!("加密凭证失败: {err}"))
-            })?;
+            .map_err(|err| LarkPortError::Internal(format!("加密凭证失败: {err}")))?;
 
         let mut blob = Vec::with_capacity(HEADER_LEN + ciphertext.len());
         blob.extend_from_slice(MAGIC);
@@ -212,9 +206,7 @@ impl CredentialStore {
             })?;
 
         let creds: AccountCredentials = serde_json::from_slice(&plaintext).map_err(|err| {
-            LarkPortError::Internal(format!(
-                "解析账号 '{account_id}' 的凭证 JSON 失败: {err}"
-            ))
+            LarkPortError::Internal(format!("解析账号 '{account_id}' 的凭证 JSON 失败: {err}"))
         })?;
         Ok(Some(creds))
     }
@@ -235,12 +227,11 @@ impl CredentialStore {
 
         let mut result = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|err| {
-                LarkPortError::Internal(format!("读取账号目录项失败: {err}"))
-            })?;
-            let file_type = entry.file_type().map_err(|err| {
-                LarkPortError::Internal(format!("检查账号目录项类型失败: {err}"))
-            })?;
+            let entry = entry
+                .map_err(|err| LarkPortError::Internal(format!("读取账号目录项失败: {err}")))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|err| LarkPortError::Internal(format!("检查账号目录项类型失败: {err}")))?;
             if !file_type.is_dir() {
                 continue;
             }
@@ -286,10 +277,7 @@ fn load_or_generate_master_key(path: &Path) -> Result<[u8; 32]> {
     match fs::read_to_string(path) {
         Ok(raw) => {
             let decoded = hex::decode(raw.trim()).map_err(|err| {
-                LarkPortError::Internal(format!(
-                    "主密钥文件 '{}' 格式无效: {err}",
-                    path.display()
-                ))
+                LarkPortError::Internal(format!("主密钥文件 '{}' 格式无效: {err}", path.display()))
             })?;
             decoded.try_into().map_err(|v: Vec<u8>| {
                 LarkPortError::Internal(format!(
@@ -314,14 +302,11 @@ fn load_or_generate_master_key(path: &Path) -> Result<[u8; 32]> {
 }
 
 pub(crate) fn atomic_write(path: &Path, content: &[u8], restrict_permissions: bool) -> Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        LarkPortError::Internal(format!("文件路径 '{}' 无效", path.display()))
-    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| LarkPortError::Internal(format!("文件路径 '{}' 无效", path.display())))?;
     fs::create_dir_all(parent).map_err(|err| {
-        LarkPortError::Internal(format!(
-            "创建父目录 '{}' 失败: {err}",
-            parent.display()
-        ))
+        LarkPortError::Internal(format!("创建父目录 '{}' 失败: {err}", parent.display()))
     })?;
 
     let tmp_name = format!(

@@ -1737,9 +1737,10 @@ fn env_ws_proxy_resolution_and_no_proxy_matching() {
         ("HTTP_PROXY", "http://127.0.0.1:8080"),
         ("NO_PROXY", "localhost,127.0.0.0/8,[::1]"),
     ]);
-    let resolved_wss = resolve_env_ws_proxy_with(&wss_url, |k| env_wss.get(k).map(|s| (*s).to_owned()))
-        .unwrap()
-        .unwrap();
+    let resolved_wss =
+        resolve_env_ws_proxy_with(&wss_url, |k| env_wss.get(k).map(|s| (*s).to_owned()))
+            .unwrap()
+            .unwrap();
     assert_eq!(resolved_wss.kind, WsProxyKind::HttpConnect);
     assert_eq!(resolved_wss.port, 7890);
 
@@ -2258,7 +2259,10 @@ async fn frontier_ws_connects_via_socks5_and_socks5h_proxy() {
                     return;
                 }
                 let dst_port = u16::from_be_bytes(port_buf);
-                targets.lock().await.push((atyp, dst_host.clone(), dst_port));
+                targets
+                    .lock()
+                    .await
+                    .push((atyp, dst_host.clone(), dst_port));
 
                 // 若为 socks5h 的虚拟域名 frontier.proxy.internal，代理解析并转发到本地 mock WS
                 let dial_addr = if dst_host == "frontier.proxy.internal" {
@@ -2301,8 +2305,11 @@ async fn frontier_ws_connects_via_socks5_and_socks5h_proxy() {
         parse_ws_proxy_config(Some(&format!("socks5h://alice:s3cr3t%21@{socks_addr}")))
             .unwrap()
             .unwrap();
-    let ws_domain_url =
-        url::Url::parse(&format!("ws://frontier.proxy.internal:{}/ws/v2", ws_addr.port())).unwrap();
+    let ws_domain_url = url::Url::parse(&format!(
+        "ws://frontier.proxy.internal:{}/ws/v2",
+        ws_addr.port()
+    ))
+    .unwrap();
     let (mut ws2, _) = connect_ws_with_proxy(
         ws_domain_url.as_str().into_client_request().unwrap(),
         &ws_domain_url,
@@ -2499,7 +2506,10 @@ async fn frontier_ws_socks5_local_dns_dual_stack_fallback_and_bnd_atyp_variants(
         .await
         .unwrap();
         let msg = ws.next().await.unwrap().unwrap();
-        assert_eq!(msg.into_text().unwrap().as_str(), format!("dual-stack-ok-{idx}"));
+        assert_eq!(
+            msg.into_text().unwrap().as_str(),
+            format!("dual-stack-ok-{idx}")
+        );
         let _ = ws.close(None).await;
     }
 }
@@ -2560,7 +2570,10 @@ async fn frontier_wss_over_http_connect_and_socks5h_initiates_tls_client_hello_w
     );
     let client_hello = observed_tls_bytes.lock().await.clone();
     assert!(
-        client_hello.len() > 40 && client_hello[0] == 0x16 && client_hello[1] == 0x03 && client_hello[5] == 0x01,
+        client_hello.len() > 40
+            && client_hello[0] == 0x16
+            && client_hello[1] == 0x03
+            && client_hello[5] == 0x01,
         "HTTP CONNECT 隧道内必须立即发起标准 TLS ClientHello，实际首字节：{:?}",
         &client_hello[..client_hello.len().min(8)]
     );
@@ -2626,7 +2639,10 @@ async fn frontier_wss_over_http_connect_and_socks5h_initiates_tls_client_hello_w
     );
     let socks_hello = socks_tls.lock().await.clone();
     assert!(
-        socks_hello.len() > 40 && socks_hello[0] == 0x16 && socks_hello[1] == 0x03 && socks_hello[5] == 0x01
+        socks_hello.len() > 40
+            && socks_hello[0] == 0x16
+            && socks_hello[1] == 0x03
+            && socks_hello[5] == 0x01
     );
     assert!(
         socks_hello

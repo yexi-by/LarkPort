@@ -23,10 +23,7 @@ pub fn decode_rich_text(rich_text: &im::RichText) -> DecodedRichText {
 
 /// [`decode_rich_text`] 的变体，当提及用户匹配 `self_user_id` 时标记 `Mention::is_me`。
 #[must_use]
-pub fn decode_rich_text_with_self(
-    rich_text: &im::RichText,
-    self_user_id: &str,
-) -> DecodedRichText {
+pub fn decode_rich_text_with_self(rich_text: &im::RichText, self_user_id: &str) -> DecodedRichText {
     decode_rich_text_full(rich_text, self_user_id, false)
 }
 
@@ -284,11 +281,7 @@ impl DecodeCtx<'_> {
             im::RichTextElementTag::RichTextTagMention => {
                 if let Some(prop) = decode_mention_property(prop_bytes) {
                     let raw_name = prop.content.trim().trim_start_matches('@').trim();
-                    let uid = prop
-                        .item
-                        .as_ref()
-                        .map(|i| i.id.trim())
-                        .unwrap_or_default();
+                    let uid = prop.item.as_ref().map(|i| i.id.trim()).unwrap_or_default();
                     let display_name = if raw_name.is_empty() {
                         uid.to_owned()
                     } else {
@@ -366,7 +359,8 @@ impl DecodeCtx<'_> {
                 self.ensure_newline();
                 if let Some(prop) = decode_code_block_property(prop_bytes) {
                     self.text.push_str("```");
-                    self.text.push_str(code_block_v1_language_name(prop.language));
+                    self.text
+                        .push_str(code_block_v1_language_name(prop.language));
                     self.text.push('\n');
                     self.text.push_str(&prop.content);
                     if !prop.content.ends_with('\n') {
@@ -387,7 +381,8 @@ impl DecodeCtx<'_> {
                 self.ensure_newline();
                 if let Some(prop) = decode_code_block_v2_property(prop_bytes) {
                     self.text.push_str("```");
-                    self.text.push_str(code_block_v2_language_name(prop.language));
+                    self.text
+                        .push_str(code_block_v2_language_name(prop.language));
                     self.text.push('\n');
                     let lines: Vec<String> = prop
                         .contents
@@ -422,8 +417,7 @@ impl DecodeCtx<'_> {
                     }
                     for uid in &prop.at_user_ids {
                         let uid_str = uid.to_string();
-                        let is_me =
-                            !self.self_user_id.is_empty() && uid_str == self.self_user_id;
+                        let is_me = !self.self_user_id.is_empty() && uid_str == self.self_user_id;
                         let dedup_key = (uid_str.clone(), uid_str.clone());
                         if self.seen_mentions.insert(dedup_key) {
                             self.mentions.push(Mention {
@@ -510,7 +504,8 @@ impl DecodeCtx<'_> {
                 self.ensure_newline();
             }
             im::RichTextElementTag::RichTextTagTableCell => {
-                if !self.text.is_empty() && !self.text.ends_with('\n') && !self.text.ends_with(' ') {
+                if !self.text.is_empty() && !self.text.ends_with('\n') && !self.text.ends_with(' ')
+                {
                     self.text.push_str(" | ");
                 }
                 if let Some(prop) = decode_text_property(prop_bytes) {

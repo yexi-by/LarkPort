@@ -17,11 +17,7 @@ pub fn render_qr_terminal(content: &str) -> CliResult<String> {
     }
 
     let code = QrCode::new(content.as_bytes()).map_err(|err| {
-        CliError::business(
-            "INTERNAL_ERROR",
-            format!("二维码编码失败：{err}"),
-            false,
-        )
+        CliError::business("INTERNAL_ERROR", format!("二维码编码失败：{err}"), false)
     })?;
 
     let rendered = code

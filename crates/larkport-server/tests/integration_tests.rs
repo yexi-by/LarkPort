@@ -2,7 +2,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE,
+};
 use axum::http::{Method, Request, StatusCode};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -894,7 +896,10 @@ async fn single_key_bearer_auth_matrix() {
 #[tokio::test]
 async fn account_and_qr_login_endpoints() {
     let engine = MockEngine::new(16);
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     // GET /api/v1/accounts
     let resp = app
@@ -1081,7 +1086,10 @@ async fn sse_gap_free_catchup_overlap_dedup_and_live_handoff() {
         ));
     }));
 
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     let resp = app
         .oneshot(
@@ -1112,11 +1120,7 @@ async fn sse_gap_free_catchup_overlap_dedup_and_live_handoff() {
         "no"
     );
     assert_eq!(
-        resp.headers()
-            .get(CACHE_CONTROL)
-            .unwrap()
-            .to_str()
-            .unwrap(),
+        resp.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
         "no-cache"
     );
 
@@ -1180,7 +1184,10 @@ async fn sse_last_event_id_from_now_and_filtering() {
         "w4",
     ));
 
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     // 1. Last-Event-ID 优先于 since_seq/from_now，同时叠加 account 与 include_backfill 过滤。
     let resp = app
@@ -1227,7 +1234,11 @@ async fn sse_last_event_id_from_now_and_filtering() {
     let frames = read_sse_frames(resp.into_body(), 2).await;
     let seqs: Vec<u64> = frames
         .iter()
-        .map(|f| serde_json::from_str::<EventEnvelope>(&f.data).unwrap().seq_id)
+        .map(|f| {
+            serde_json::from_str::<EventEnvelope>(&f.data)
+                .unwrap()
+                .seq_id
+        })
         .collect();
     assert_eq!(seqs, vec![4, 7]);
 
@@ -1282,7 +1293,10 @@ async fn sse_last_event_id_from_now_and_filtering() {
 async fn sse_recovers_from_broadcast_lagged_without_gaps() {
     // 使用极小的广播缓冲区容量（2），在突发写入时强制触发 RecvError::Lagged。
     let engine = MockEngine::new(2);
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     let resp = app
         .oneshot(
@@ -1310,7 +1324,11 @@ async fn sse_recovers_from_broadcast_lagged_without_gaps() {
     let frames = read_sse_frames(resp.into_body(), 8).await;
     let seqs: Vec<u64> = frames
         .iter()
-        .map(|f| serde_json::from_str::<EventEnvelope>(&f.data).unwrap().seq_id)
+        .map(|f| {
+            serde_json::from_str::<EventEnvelope>(&f.data)
+                .unwrap()
+                .seq_id
+        })
         .collect();
     assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
@@ -1397,7 +1415,10 @@ async fn sse_multi_batch_catchup_and_non_message_event_types() {
         },
     ));
 
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
     let resp = app
         .oneshot(
             Request::builder()
@@ -1448,7 +1469,10 @@ async fn replay_json_and_ndjson_formats() {
         "third",
     ));
 
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     // JSON 格式（默认）
     let resp = app
@@ -1522,7 +1546,10 @@ async fn replay_json_and_ndjson_formats() {
 #[tokio::test]
 async fn chat_history_search_and_outbound_message_endpoints() {
     let engine = MockEngine::new(16);
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     // GET /api/v1/chats
     let resp = app
@@ -1690,7 +1717,9 @@ async fn chat_history_search_and_outbound_message_endpoints() {
     assert_eq!(sent.msg_id, "m_sent_777");
     assert_eq!(sent.cid, "idem-key-12345");
     assert_eq!(
-        engine.recorded.lock().unwrap().send_requests[0].1.as_deref(),
+        engine.recorded.lock().unwrap().send_requests[0]
+            .1
+            .as_deref(),
         Some("idem-key-12345")
     );
 
@@ -1817,7 +1846,9 @@ async fn chat_history_search_and_outbound_message_endpoints() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(read_json::<OkResponse>(resp).await.ok);
     assert_eq!(
-        engine.recorded.lock().unwrap().marked_read[0].1.max_position,
+        engine.recorded.lock().unwrap().marked_read[0]
+            .1
+            .max_position,
         Some(819)
     );
 
@@ -1854,7 +1885,10 @@ async fn chat_history_search_and_outbound_message_endpoints() {
 #[tokio::test]
 async fn media_upload_and_download_endpoints() {
     let engine = MockEngine::new(16);
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     // 上传 3 MiB 文件，验证已将 Axum 默认的 2 MiB 请求体限制放宽至 200 MiB。
     let boundary = "----LarkPortTestBoundary";
@@ -1872,7 +1906,10 @@ async fn media_upload_and_download_endpoints() {
                 .method(Method::POST)
                 .uri("/api/v1/media/upload")
                 .header(AUTHORIZATION, auth_header())
-                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
                 .body(Body::from(body))
                 .unwrap(),
         )
@@ -1915,7 +1952,10 @@ async fn media_upload_and_download_endpoints() {
                 .method(Method::POST)
                 .uri("/api/v1/media/upload")
                 .header(AUTHORIZATION, auth_header())
-                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
                 .body(Body::from(oversized_body))
                 .unwrap(),
         )
@@ -1938,7 +1978,10 @@ async fn media_upload_and_download_endpoints() {
                 .method(Method::POST)
                 .uri("/api/v1/media/upload")
                 .header(AUTHORIZATION, auth_header())
-                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
                 .body(Body::from(bad_body))
                 .unwrap(),
         )
@@ -2031,7 +2074,10 @@ async fn media_upload_and_download_endpoints() {
 #[tokio::test]
 async fn unified_error_mapping_covers_all_domain_errors_and_rejections() {
     let engine = MockEngine::new(16);
-    let app = build_router(Arc::clone(&engine) as Arc<dyn LarkPortEngine>, TEST_TOKEN.to_owned());
+    let app = build_router(
+        Arc::clone(&engine) as Arc<dyn LarkPortEngine>,
+        TEST_TOKEN.to_owned(),
+    );
 
     let cases: Vec<(LarkPortError, StatusCode, ErrorCode, bool)> = vec![
         (
@@ -2128,7 +2174,10 @@ async fn unified_error_mapping_covers_all_domain_errors_and_rejections() {
             .unwrap();
         assert_eq!(resp.status(), expected_status);
         if expect_retry_after {
-            assert_eq!(resp.headers().get(RETRY_AFTER).unwrap().to_str().unwrap(), "3");
+            assert_eq!(
+                resp.headers().get(RETRY_AFTER).unwrap().to_str().unwrap(),
+                "3"
+            );
         }
         let body: ApiErrorResponse = read_json(resp).await;
         assert_eq!(body.error.code, expected_code);
@@ -2244,7 +2293,10 @@ async fn real_tcp_server_sse_and_graceful_shutdown() {
         headers_text.push_str(&line);
     }
     let headers_lower = headers_text.to_ascii_lowercase();
-    assert!(headers_lower.contains("200 ok"), "实际响应头: {headers_text}");
+    assert!(
+        headers_lower.contains("200 ok"),
+        "实际响应头: {headers_text}"
+    );
     assert!(headers_lower.contains("text/event-stream"));
     assert!(headers_lower.contains("x-accel-buffering: no"));
     assert!(headers_lower.contains("cache-control: no-cache"));

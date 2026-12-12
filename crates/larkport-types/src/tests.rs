@@ -63,7 +63,10 @@ fn region_endpoints_and_parsing() {
 
     let json = serde_json::to_string(&Region::Feishu).unwrap();
     assert_eq!(json, "\"feishu\"");
-    assert_eq!(serde_json::from_str::<Region>("\"lark\"").unwrap(), Region::Lark);
+    assert_eq!(
+        serde_json::from_str::<Region>("\"lark\"").unwrap(),
+        Region::Lark
+    );
 }
 
 #[test]
@@ -421,9 +424,7 @@ proxy_url = "socks5h://alice:proxy-secret-pw@127.0.0.1:1080"
     assert_eq!(cfg.resolve_master_key_with(|_| None).unwrap(), None);
     let valid_hex = "0123456789abcdef".repeat(4);
     let key = cfg
-        .resolve_master_key_with(|name| {
-            (name == "LARKPORT_MASTER_KEY").then(|| valid_hex.clone())
-        })
+        .resolve_master_key_with(|name| (name == "LARKPORT_MASTER_KEY").then(|| valid_hex.clone()))
         .unwrap()
         .unwrap();
     assert_eq!(key.len(), 32);
@@ -470,7 +471,9 @@ default_account = "sandbox"
     assert!(!format!("{cfg:?}").contains("lp_prod_secret"));
 
     // 1. 默认 profile 且自动去除 URL 末尾斜杠。
-    let resolved = cfg.resolve_with(&CliOverrides::default(), |_| None).unwrap();
+    let resolved = cfg
+        .resolve_with(&CliOverrides::default(), |_| None)
+        .unwrap();
     assert_eq!(resolved.profile_name.as_deref(), Some("prod"));
     assert_eq!(resolved.url, "https://lark.example.com");
     assert_eq!(resolved.token, "lp_prod_secret");
@@ -920,12 +923,14 @@ async fn service_traits_are_dyn_compatible() {
     let driver: Arc<dyn QrLoginDriver> = Arc::new(MockDriver);
     let session = driver.start_qr_login(Region::Feishu).await.unwrap();
     assert_eq!(session.region, Region::Feishu);
-    let creds = driver.import_cookie(Region::Feishu, "session=x").await.unwrap();
+    let creds = driver
+        .import_cookie(Region::Feishu, "session=x")
+        .await
+        .unwrap();
 
     let factory: Arc<dyn FeishuClientFactory> = Arc::new(MockFactory);
-    let client: Arc<dyn FeishuAccountClient> = factory
-        .create_client("work".to_owned(), creds)
-        .unwrap();
+    let client: Arc<dyn FeishuAccountClient> =
+        factory.create_client("work".to_owned(), creds).unwrap();
     assert_eq!(client.account_id(), "work");
     let chat = client.create_p2p_chat("u2").await.unwrap();
     assert_eq!(chat.summary.chat_id, "p2p-u2");

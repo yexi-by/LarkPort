@@ -634,7 +634,7 @@ send_jitter_ms = [150, 600]
 ```yaml
 services:
   larkport:
-    image: ghcr.io/<org>/larkport:latest
+    image: ghcr.io/yexi-by/larkport:latest
     container_name: larkport
     restart: unless-stopped
     command: ["serve", "--config", "/data/server.toml"]

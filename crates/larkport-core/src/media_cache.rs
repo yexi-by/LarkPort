@@ -67,10 +67,7 @@ impl MediaCache {
     ) -> Result<Self> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|err| {
-            LarkPortError::Internal(format!(
-                "创建媒体缓存目录 '{}' 失败: {err}",
-                dir.display()
-            ))
+            LarkPortError::Internal(format!("创建媒体缓存目录 '{}' 失败: {err}", dir.display()))
         })?;
 
         let ttl_ms = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
@@ -201,11 +198,7 @@ impl MediaCache {
     }
 }
 
-fn get_sync(
-    inner: &MediaCacheInner,
-    key: &str,
-    now_ms: i64,
-) -> Result<Option<MediaDownloadData>> {
+fn get_sync(inner: &MediaCacheInner, key: &str, now_ms: i64) -> Result<Option<MediaDownloadData>> {
     if inner.max_bytes == 0 || inner.ttl_ms <= 0 {
         return Ok(None);
     }
@@ -306,9 +299,8 @@ fn put_sync(
         access_seq: guard.next_seq,
     };
 
-    let meta_json = serde_json::to_vec(&meta).map_err(|err| {
-        LarkPortError::Internal(format!("序列化媒体缓存元数据失败: {err}"))
-    })?;
+    let meta_json = serde_json::to_vec(&meta)
+        .map_err(|err| LarkPortError::Internal(format!("序列化媒体缓存元数据失败: {err}")))?;
 
     atomic_write(&data_file_path(&inner.dir, &stem), &data.bytes, false)?;
     if let Err(err) = atomic_write(&meta_file_path(&inner.dir, &stem), &meta_json, false) {
@@ -324,10 +316,7 @@ fn put_sync(
 fn load_existing_index(dir: &Path) -> Result<CacheIndex> {
     let mut index = CacheIndex::default();
     let entries = fs::read_dir(dir).map_err(|err| {
-        LarkPortError::Internal(format!(
-            "读取媒体缓存目录 '{}' 失败: {err}",
-            dir.display()
-        ))
+        LarkPortError::Internal(format!("读取媒体缓存目录 '{}' 失败: {err}", dir.display()))
     })?;
 
     for entry in entries {

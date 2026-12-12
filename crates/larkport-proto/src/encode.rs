@@ -29,9 +29,7 @@ pub fn encode_send_message_request(
     }
     let cid = cid.trim();
     if cid.is_empty() {
-        return Err(LarkPortError::InvalidArgument(
-            "cid 不能为空".to_owned(),
-        ));
+        return Err(LarkPortError::InvalidArgument("cid 不能为空".to_owned()));
     }
 
     let (message_type, put_content, mentions_slice) = match content {

@@ -65,15 +65,16 @@ where
 }
 
 /// 通过同目录临时文件与原子重命名，将 `contents` 安全写入 `target`。
-pub fn write_atomic_file(target: &Path, contents: &[u8], restrict_permissions: bool) -> CliResult<()> {
+pub fn write_atomic_file(
+    target: &Path,
+    contents: &[u8],
+    restrict_permissions: bool,
+) -> CliResult<()> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|err| {
-            CliError::invalid_arg(format!(
-                "创建目录 '{}' 失败：{err}",
-                parent.display()
-            ))
+            CliError::invalid_arg(format!("创建目录 '{}' 失败：{err}", parent.display()))
         })?;
     }
 
@@ -394,10 +395,7 @@ pub fn config_show(
     let mut profiles = BTreeMap::new();
     if let Some(name) = profile_filter.map(str::trim).filter(|s| !s.is_empty()) {
         let profile = cfg.profiles.get(name).ok_or_else(|| {
-            CliError::invalid_arg(format!(
-                "在 '{}' 中未找到配置方案 '{name}'",
-                path.display()
-            ))
+            CliError::invalid_arg(format!("在 '{}' 中未找到配置方案 '{name}'", path.display()))
         })?;
         profiles.insert(name.to_owned(), ProfileView::from_profile(profile, reveal));
     } else {
@@ -443,7 +441,9 @@ where
         Some(path) => load_cli_config(path)?,
         None => CliConfig::default(),
     };
-    let resolved = cfg.resolve_with(overrides, env_get).map_err(CliError::from)?;
+    let resolved = cfg
+        .resolve_with(overrides, env_get)
+        .map_err(CliError::from)?;
 
     if require_token && resolved.token.trim().is_empty() {
         return Err(CliError::invalid_arg(

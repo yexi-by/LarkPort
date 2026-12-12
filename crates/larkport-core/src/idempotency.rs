@@ -107,11 +107,7 @@ impl IdempotencyGuard {
     pub(crate) fn complete(mut self, response: SendMessageResponse) {
         let expires_at = Instant::now() + self.cache.ttl;
         {
-            let mut guard = self
-                .cache
-                .entries
-                .lock()
-                .expect("幂等缓存互斥锁已损坏");
+            let mut guard = self.cache.entries.lock().expect("幂等缓存互斥锁已损坏");
             guard.insert(
                 self.key.clone(),
                 Entry::Completed {
@@ -130,11 +126,7 @@ impl IdempotencyGuard {
 impl Drop for IdempotencyGuard {
     fn drop(&mut self) {
         if !self.completed {
-            let mut guard = self
-                .cache
-                .entries
-                .lock()
-                .expect("幂等缓存互斥锁已损坏");
+            let mut guard = self.cache.entries.lock().expect("幂等缓存互斥锁已损坏");
             if matches!(guard.get(&self.key), Some(Entry::InFlight(_))) {
                 guard.remove(&self.key);
             }

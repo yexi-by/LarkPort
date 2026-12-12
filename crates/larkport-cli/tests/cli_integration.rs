@@ -67,7 +67,12 @@ fn sample_account(id: &str, region: Region) -> AccountSummary {
     }
 }
 
-fn sample_message(msg_id: &str, chat_id: &str, text: &str, topic_anchor: Option<&str>) -> NormalizedMessage {
+fn sample_message(
+    msg_id: &str,
+    chat_id: &str,
+    text: &str,
+    topic_anchor: Option<&str>,
+) -> NormalizedMessage {
     NormalizedMessage {
         msg_id: msg_id.to_owned(),
         position: Some(42),
@@ -131,7 +136,11 @@ fn check_auth(headers: &HeaderMap, state: &SharedState) -> Result<(), Response> 
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    state.lock().unwrap().recorded_auth_headers.push(auth.clone());
+    state
+        .lock()
+        .unwrap()
+        .recorded_auth_headers
+        .push(auth.clone());
 
     match auth.as_deref() {
         Some(h) if h == format!("Bearer {VALID_TOKEN}") => Ok(()),
@@ -769,7 +778,14 @@ async fn config_lifecycle_redaction_and_precedence() {
     // 2. 未传 --force 再次执行 config init 应以退出码 2 失败
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
-        ["larkport", "--cli-config", &cfg_str, "config", "init", "--json"],
+        [
+            "larkport",
+            "--cli-config",
+            &cfg_str,
+            "config",
+            "init",
+            "--json",
+        ],
         &mut io,
         &ctx,
     )
@@ -807,7 +823,14 @@ async fn config_lifecycle_redaction_and_precedence() {
     // 4. config show 默认脱敏令牌，传入 --reveal 后展示明文
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(
-        ["larkport", "--cli-config", &cfg_str, "config", "show", "--json"],
+        [
+            "larkport",
+            "--cli-config",
+            &cfg_str,
+            "config",
+            "show",
+            "--json",
+        ],
         &mut io,
         &ctx,
     )
@@ -860,7 +883,10 @@ async fn config_lifecycle_redaction_and_precedence() {
     let mock_url = format!("http://{addr}");
     let env_ctx = map_env_ctx(HashMap::from([
         ("LARKPORT_CONFIG".to_owned(), cfg_str.clone()),
-        ("LARKPORT_URL".to_owned(), "http://env-should-be-overridden.invalid".to_owned()),
+        (
+            "LARKPORT_URL".to_owned(),
+            "http://env-should-be-overridden.invalid".to_owned(),
+        ),
         ("LARKPORT_TOKEN".to_owned(), VALID_TOKEN.to_owned()),
         ("LARKPORT_ACCOUNT".to_owned(), "env_acc".to_owned()),
     ]));
@@ -899,7 +925,11 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     let (addr, state) = spawn_mock_api_server().await;
     let url = format!("http://{addr}");
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let ctx = empty_env_ctx();
 
     // 退出码 0：公开接口 /health 无需令牌即可访问，且不发送 Authorization 请求头
@@ -921,7 +951,10 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
     assert_eq!(code, exit_code::SUCCESS, "stderr: {}", err.as_string());
     let health: HealthResponse = serde_json::from_str(out.as_string().trim()).unwrap();
     assert!(health.ok);
-    assert_eq!(state.lock().unwrap().recorded_auth_headers.last().unwrap(), &None);
+    assert_eq!(
+        state.lock().unwrap().recorded_auth_headers.last().unwrap(),
+        &None
+    );
 
     // 退出码 2：访问受保护接口时缺少令牌
     let (mut io, out, err) = CliIo::buffered();
@@ -946,7 +979,12 @@ async fn exit_codes_health_auth_expired_network_and_validation() {
 
     // 退出码 2：clap 参数解析错误
     let (mut io, out, err) = CliIo::buffered();
-    let code = run_with_args(["larkport", "send", "--chat", "c1", "--json"], &mut io, &ctx).await;
+    let code = run_with_args(
+        ["larkport", "send", "--chat", "c1", "--json"],
+        &mut io,
+        &ctx,
+    )
+    .await;
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
     assert!(out.as_string().is_empty());
     let err_json: Value = serde_json::from_str(err.as_string().trim()).unwrap();
@@ -1081,7 +1119,11 @@ async fn login_qr_renders_to_stderr_polls_to_confirmation_and_keeps_json_stdout_
     let (addr, state) = spawn_mock_api_server().await;
     let url = format!("http://{addr}");
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let ctx = empty_env_ctx();
 
     let (mut io, out, err) = CliIo::buffered();
@@ -1188,7 +1230,11 @@ async fn send_file_and_image_uploads_multipart_then_sends_with_idempotency_key()
     let (addr, state) = spawn_mock_api_server().await;
     let url = format!("http://{addr}");
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let pdf_path = dir.path().join("report.pdf");
     std::fs::write(&pdf_path, b"%PDF-1.7 mock file payload").unwrap();
     let png_path = dir.path().join("shot.png");
@@ -1250,48 +1296,49 @@ async fn send_file_and_image_uploads_multipart_then_sends_with_idempotency_key()
     .await;
     assert_eq!(code, exit_code::SUCCESS, "stderr: {}", err.as_string());
 
-    let guard = state.lock().unwrap();
-    assert_eq!(guard.recorded_uploads.len(), 2);
-    assert_eq!(guard.recorded_uploads[0].0, "work");
-    assert_eq!(guard.recorded_uploads[0].1, "file");
-    assert_eq!(guard.recorded_uploads[0].2, "report.pdf");
-    assert_eq!(guard.recorded_uploads[0].3, "application/pdf");
-    assert_eq!(guard.recorded_uploads[0].4, b"%PDF-1.7 mock file payload");
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.recorded_uploads.len(), 2);
+        assert_eq!(guard.recorded_uploads[0].0, "work");
+        assert_eq!(guard.recorded_uploads[0].1, "file");
+        assert_eq!(guard.recorded_uploads[0].2, "report.pdf");
+        assert_eq!(guard.recorded_uploads[0].3, "application/pdf");
+        assert_eq!(guard.recorded_uploads[0].4, b"%PDF-1.7 mock file payload");
 
-    assert_eq!(guard.recorded_uploads[1].1, "image");
-    assert_eq!(guard.recorded_uploads[1].2, "shot.png");
-    assert_eq!(guard.recorded_uploads[1].3, "image/png");
+        assert_eq!(guard.recorded_uploads[1].1, "image");
+        assert_eq!(guard.recorded_uploads[1].2, "shot.png");
+        assert_eq!(guard.recorded_uploads[1].3, "image/png");
 
-    assert_eq!(guard.recorded_sends.len(), 2);
-    match &guard.recorded_sends[0].content {
-        SendContent::File {
-            media_key,
-            filename,
-            size,
-            mime,
-        } => {
-            assert_eq!(media_key, "file_key_uploaded_987");
-            assert_eq!(filename, "report.pdf");
-            assert_eq!(*size, Some(26));
-            assert_eq!(mime.as_deref(), Some("application/pdf"));
+        assert_eq!(guard.recorded_sends.len(), 2);
+        match &guard.recorded_sends[0].content {
+            SendContent::File {
+                media_key,
+                filename,
+                size,
+                mime,
+            } => {
+                assert_eq!(media_key, "file_key_uploaded_987");
+                assert_eq!(filename, "report.pdf");
+                assert_eq!(*size, Some(26));
+                assert_eq!(mime.as_deref(), Some("application/pdf"));
+            }
+            other => panic!("期望得到 SendContent::File，实际为 {other:?}"),
         }
-        other => panic!("期望得到 SendContent::File，实际为 {other:?}"),
-    }
-    match &guard.recorded_sends[1].content {
-        SendContent::Image { media_key } => {
-            assert_eq!(media_key, "image_key_uploaded_987");
+        match &guard.recorded_sends[1].content {
+            SendContent::Image { media_key } => {
+                assert_eq!(media_key, "image_key_uploaded_987");
+            }
+            other => panic!("期望得到 SendContent::Image，实际为 {other:?}"),
         }
-        other => panic!("期望得到 SendContent::Image，实际为 {other:?}"),
-    }
 
-    // 校验每次发送均生成了互不相同的 UUID Idempotency-Key 请求头
-    assert_eq!(guard.recorded_idempotency_keys.len(), 2);
-    let k1 = guard.recorded_idempotency_keys[0].as_deref().unwrap();
-    let k2 = guard.recorded_idempotency_keys[1].as_deref().unwrap();
-    assert!(uuid::Uuid::parse_str(k1).is_ok());
-    assert!(uuid::Uuid::parse_str(k2).is_ok());
-    assert_ne!(k1, k2);
-    drop(guard);
+        // 校验每次发送均生成了互不相同的 UUID Idempotency-Key 请求头
+        assert_eq!(guard.recorded_idempotency_keys.len(), 2);
+        let k1 = guard.recorded_idempotency_keys[0].as_deref().unwrap();
+        let k2 = guard.recorded_idempotency_keys[1].as_deref().unwrap();
+        assert!(uuid::Uuid::parse_str(k1).is_ok());
+        assert!(uuid::Uuid::parse_str(k2).is_ok());
+        assert_ne!(k1, k2);
+    }
 
     let (mut io, _out, err) = CliIo::buffered();
     let code = run_with_args(
@@ -1333,7 +1380,11 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
     let (addr, state) = spawn_mock_api_server().await;
     let url = format!("http://{addr}");
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let ctx = empty_env_ctx();
 
     // reply 省略 --chat 时自动通过 GET /api/v1/messages/{msg_id} 解析会话与话题锚点
@@ -1416,10 +1467,58 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
 
     // accounts 子命令：list / status / reconnect / remove --purge-data
     for argv in [
-        vec!["larkport", "--cli-config", &empty_cfg, "accounts", "list", "--url", &url, "--token", VALID_TOKEN, "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "accounts", "status", "work", "--url", &url, "--token", VALID_TOKEN, "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "accounts", "reconnect", "work", "--url", &url, "--token", VALID_TOKEN, "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "accounts", "remove", "work", "--purge-data", "--url", &url, "--token", VALID_TOKEN, "--json"],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "accounts",
+            "list",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "accounts",
+            "status",
+            "work",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "accounts",
+            "reconnect",
+            "work",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "accounts",
+            "remove",
+            "work",
+            "--purge-data",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--json",
+        ],
     ] {
         let (mut io, out, err) = CliIo::buffered();
         let code = run_with_args(argv, &mut io, &ctx).await;
@@ -1432,15 +1531,153 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
     let download_str = download_target.to_string_lossy().into_owned();
 
     for argv in [
-        vec!["larkport", "--cli-config", &empty_cfg, "history", "c_100", "--limit", "15", "--before", "50", "--source", "local", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "search", "张三", "--scope", "users", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "p2p", "u_99", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "react", "m_1", "OK", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "react", "m_1", "OK", "--remove", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "recall", "m_1", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "forward", "--to", "c_200", "--merge", "m_1", "m_2", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "read", "c_100", "--max-position", "819", "--msg", "m_1", "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
-        vec!["larkport", "--cli-config", &empty_cfg, "raw-rpc", "chats.PullChatMembersRequest", "--payload", r#"{"chat_id":"c_100"}"#, "--url", &url, "--token", VALID_TOKEN, "--account", "work", "--json"],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "history",
+            "c_100",
+            "--limit",
+            "15",
+            "--before",
+            "50",
+            "--source",
+            "local",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "search",
+            "张三",
+            "--scope",
+            "users",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "p2p",
+            "u_99",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "react",
+            "m_1",
+            "OK",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "react",
+            "m_1",
+            "OK",
+            "--remove",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "recall",
+            "m_1",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "forward",
+            "--to",
+            "c_200",
+            "--merge",
+            "m_1",
+            "m_2",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "read",
+            "c_100",
+            "--max-position",
+            "819",
+            "--msg",
+            "m_1",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
+        vec![
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "raw-rpc",
+            "chats.PullChatMembersRequest",
+            "--payload",
+            r#"{"chat_id":"c_100"}"#,
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
+        ],
     ] {
         let (mut io, out, err) = CliIo::buffered();
         let code = run_with_args(argv, &mut io, &ctx).await;
@@ -1451,9 +1688,25 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
     let (mut io, out, err) = CliIo::buffered();
     let code = run_with_args(
         [
-            "larkport", "--cli-config", &empty_cfg, "download", "--chat", "c_100", "--msg", "m_1",
-            "--key", "file_k1", "-o", &download_str, "--url", &url, "--token", VALID_TOKEN,
-            "--account", "work", "--json",
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "download",
+            "--chat",
+            "c_100",
+            "--msg",
+            "m_1",
+            "--key",
+            "file_k1",
+            "-o",
+            &download_str,
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--account",
+            "work",
+            "--json",
         ],
         &mut io,
         &ctx,
@@ -1480,7 +1733,10 @@ async fn reply_auto_resolves_chat_and_topic_anchor_and_all_rest_subcommands_work
     assert!(guard.recorded_forwards[0].merge);
     assert_eq!(guard.recorded_forwards[0].msg_ids, vec!["m_1", "m_2"]);
     assert_eq!(guard.recorded_reads[0].1.max_position, Some(819));
-    assert_eq!(guard.recorded_raw_rpcs[0].command, "chats.PullChatMembersRequest");
+    assert_eq!(
+        guard.recorded_raw_rpcs[0].command,
+        "chats.PullChatMembersRequest"
+    );
 }
 
 #[tokio::test]
@@ -1538,7 +1794,11 @@ async fn watch_reconnects_after_dropped_connection_persists_cursor_and_emits_zer
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let cursor_path = dir.path().join("cursors").join("work.seq");
     let cursor_str = cursor_path.to_string_lossy().into_owned();
 
@@ -1594,7 +1854,11 @@ async fn watch_reconnects_after_dropped_connection_persists_cursor_and_emits_zer
     // 校验两次连接的 HTTP 请求头与断点续传参数。
     let reqs = captured_requests.lock().unwrap();
     assert_eq!(reqs.len(), 2);
-    assert!(reqs[0].to_ascii_lowercase().contains(&format!("authorization: bearer {VALID_TOKEN}").to_ascii_lowercase()));
+    assert!(
+        reqs[0]
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {VALID_TOKEN}").to_ascii_lowercase())
+    );
     assert!(reqs[0].contains("include_backfill=false"));
     assert!(reqs[1].contains("since_seq=11"));
     assert!(reqs[1].to_ascii_lowercase().contains("last-event-id: 11"));
@@ -1643,7 +1907,11 @@ async fn watch_stall_watchdog_triggers_clean_reconnect_and_resumes_from_cursor_f
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let cursor_path = dir.path().join("resume.seq");
     // 已存在的游标文件必须覆盖 --from-now，确保重启不丢失事件。
     std::fs::write(&cursor_path, "25\n").unwrap();
@@ -1720,7 +1988,11 @@ async fn watch_stops_immediately_on_fatal_auth_error() {
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let (_tx, rx) = watch::channel(false);
     let mut ctx = empty_env_ctx();
     ctx.watch_shutdown = Some(rx);
@@ -1750,7 +2022,8 @@ async fn watch_stops_immediately_on_fatal_auth_error() {
 }
 
 #[tokio::test]
-async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_seed_and_include_heartbeats() {
+async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_seed_and_include_heartbeats()
+ {
     // 第一部分：遇到 ACCOUNT_AUTH_EXPIRED 应直接以退出码 4 终止，不重试。
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1773,7 +2046,11 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let (_tx, rx) = watch::channel(false);
     let mut ctx = empty_env_ctx();
     ctx.watch_shutdown = Some(rx);
@@ -1876,7 +2153,10 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(emitted.len(), 2);
-    assert_eq!(emitted[0].event_type(), larkport_types::EventType::Heartbeat);
+    assert_eq!(
+        emitted[0].event_type(),
+        larkport_types::EventType::Heartbeat
+    );
     assert_eq!(emitted[1].seq_id, 51);
     assert_eq!(std::fs::read_to_string(&cursor_path).unwrap().trim(), "51");
 
@@ -1891,7 +2171,11 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
 #[tokio::test]
 async fn validation_edge_cases_and_serve_config_checks() {
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
     let ctx = empty_env_ctx();
     let (addr, _state) = spawn_mock_api_server().await;
     let url = format!("http://{addr}");
@@ -1900,8 +2184,21 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
-            "larkport", "--cli-config", &empty_cfg, "send", "--url", &url, "--token", VALID_TOKEN,
-            "--chat", "c1", "--text", "hi", "--title", "bad", "--json",
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "send",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--chat",
+            "c1",
+            "--text",
+            "hi",
+            "--title",
+            "bad",
+            "--json",
         ],
         &mut io,
         &ctx,
@@ -1914,8 +2211,21 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
-            "larkport", "--cli-config", &empty_cfg, "send", "--url", &url, "--token", VALID_TOKEN,
-            "--chat", "c1", "--text", "hi", "--at", "missing_colon", "--json",
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "send",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--chat",
+            "c1",
+            "--text",
+            "hi",
+            "--at",
+            "missing_colon",
+            "--json",
         ],
         &mut io,
         &ctx,
@@ -1927,8 +2237,17 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
-            "larkport", "--cli-config", &empty_cfg, "replay", "--url", &url, "--token", VALID_TOKEN,
-            "--since-time", "not-a-timestamp", "--json",
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "replay",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--since-time",
+            "not-a-timestamp",
+            "--json",
         ],
         &mut io,
         &ctx,
@@ -1940,8 +2259,18 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
-            "larkport", "--cli-config", &empty_cfg, "raw-rpc", "Ping", "--payload", "{broken",
-            "--url", &url, "--token", VALID_TOKEN, "--json",
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "raw-rpc",
+            "Ping",
+            "--payload",
+            "{broken",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--json",
         ],
         &mut io,
         &ctx,
@@ -1953,8 +2282,16 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         [
-            "larkport", "--cli-config", &empty_cfg, "accounts", "remove", "--url", &url, "--token",
-            VALID_TOKEN, "--json",
+            "larkport",
+            "--cli-config",
+            &empty_cfg,
+            "accounts",
+            "remove",
+            "--url",
+            &url,
+            "--token",
+            VALID_TOKEN,
+            "--json",
         ],
         &mut io,
         &ctx,
@@ -1963,7 +2300,11 @@ async fn validation_edge_cases_and_serve_config_checks() {
     assert_eq!(code, exit_code::INVALID_ARGS_OR_CONFIG);
 
     // serve 指定的 server.toml 不存在 => 退出码 2
-    let missing_srv = dir.path().join("no_server.toml").to_string_lossy().into_owned();
+    let missing_srv = dir
+        .path()
+        .join("no_server.toml")
+        .to_string_lossy()
+        .into_owned();
     let (mut io, _out, _err) = CliIo::buffered();
     let code = run_with_args(
         ["larkport", "serve", "--config", &missing_srv, "--json"],
@@ -1977,14 +2318,21 @@ async fn validation_edge_cases_and_serve_config_checks() {
     let (mut io, out, _err) = CliIo::buffered();
     let code = run_with_args(["larkport", "--help"], &mut io, &ctx).await;
     assert_eq!(code, exit_code::SUCCESS);
-    assert!(out.as_string().contains("LarkPort 飞书 / Lark 双向 IM 接入工具"));
+    assert!(
+        out.as_string()
+            .contains("LarkPort 飞书 / Lark 双向 IM 接入工具")
+    );
 }
 
 #[cfg(feature = "server-runtime")]
 #[tokio::test]
 async fn real_full_stack_serve_wiring_boots_and_answers_cli_commands() {
     let dir = tempfile::tempdir().unwrap();
-    let empty_cfg = dir.path().join("missing.toml").to_string_lossy().into_owned();
+    let empty_cfg = dir
+        .path()
+        .join("missing.toml")
+        .to_string_lossy()
+        .into_owned();
 
     // 在回环地址上预占一个空闲临时端口。
     let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();

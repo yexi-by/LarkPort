@@ -22,9 +22,7 @@ pub fn raw_message_chat_id(raw: &im::Message) -> &str {
 /// 判断原始消息是否已被撤回或删除。
 #[must_use]
 pub const fn is_raw_message_recalled(raw: &im::Message) -> bool {
-    raw.is_removed
-        || raw.is_no_trace_removed
-        || raw.status == im::MessageStatus::Deleted as i32
+    raw.is_removed || raw.is_no_trace_removed || raw.status == im::MessageStatus::Deleted as i32
 }
 
 /// 提取原始消息的创建时间（优先毫秒字段 `create_time_ms`）。

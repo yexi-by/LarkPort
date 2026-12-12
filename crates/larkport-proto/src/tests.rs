@@ -591,7 +591,10 @@ fn decode_all_message_content_types() {
     };
     let c_file = decode_message_content(3, &file_pb.encode_to_vec()).unwrap();
     assert_eq!(c_file.attachments[0].kind, AttachmentKind::File);
-    assert_eq!(c_file.attachments[0].filename.as_deref(), Some("report.pdf"));
+    assert_eq!(
+        c_file.attachments[0].filename.as_deref(),
+        Some("report.pdf")
+    );
 
     // 视频媒体
     let media_pb = im::MediaContent {
@@ -882,7 +885,9 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
     assert!(req.is_reply_in_thread);
     assert_eq!(req.at_user_id_list, vec![7000000000000001001]);
 
-    let put_content = req.content.expect("PutMessageRequest 必须携带结构化 Content");
+    let put_content = req
+        .content
+        .expect("PutMessageRequest 必须携带结构化 Content");
     assert_eq!(put_content.title, "排查结论");
     // 验证 proto2 required 字段（RichText.inner_text 与块元素空 property）在线格式中显式存在。
     let rt_ref = put_content.rich_text.as_ref().expect("必须携带 rich_text");
@@ -936,7 +941,10 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
     assert!(normalized.flags.at_me);
     assert_eq!(normalized.content.title.as_deref(), Some("排查结论"));
     assert_eq!(normalized.content.mentions.len(), 1);
-    assert_eq!(normalized.content.mentions[0].user_id, "7000000000000001001");
+    assert_eq!(
+        normalized.content.mentions[0].user_id,
+        "7000000000000001001"
+    );
     assert!(normalized.content.mentions[0].is_me);
     assert!(normalized.content.text.contains("@张三"));
     assert!(normalized.content.text.contains("https://example.com"));

@@ -1,9 +1,11 @@
 services:
   larkport:
+    # 默认直接拉取多架构公开镜像（支持 linux/amd64、linux/arm64）
+    # 如需改用 Docker Hub 镜像或本地源码构建，可替换为 <dockerhub_user>/larkport:latest 或执行 docker compose up -d --build
+    image: ghcr.io/yexi-by/larkport:latest
     build:
       context: .
       dockerfile: Dockerfile
-    image: larkport:latest
     container_name: larkport
     restart: unless-stopped
     command: ["serve", "--config", "/data/server.toml"]

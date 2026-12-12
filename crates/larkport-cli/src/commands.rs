@@ -99,23 +99,16 @@ pub async fn execute(cli: Cli, io: &mut CliIo, ctx: &CliContext) -> CliResult<()
 
     match cli.command {
         Commands::Serve(args) => serve_wiring::run(&args.config).await,
-        Commands::Config(args) => handle_config(
-            args,
-            cli.cli_config.as_deref(),
-            &overrides,
-            json,
-            io,
-            ctx,
-        ),
+        Commands::Config(args) => {
+            handle_config(args, cli.cli_config.as_deref(), &overrides, json, io, ctx)
+        }
         Commands::Health => {
             let config_path =
                 resolve_optional_config_path(cli.cli_config.as_deref(), |k| ctx.env_var(k));
-            let resolved = resolve_connection_optional(
-                config_path.as_deref(),
-                &overrides,
-                false,
-                |k| ctx.env_var(k),
-            )?;
+            let resolved =
+                resolve_connection_optional(config_path.as_deref(), &overrides, false, |k| {
+                    ctx.env_var(k)
+                })?;
             let client = LarkPortClient::new(&resolved.url, "", resolved.timeout_sec)?;
             let resp = client.health().await?;
             print_health(io, &resp, json)?;
@@ -241,12 +234,8 @@ fn build_authed_client(
     ctx: &CliContext,
 ) -> CliResult<(LarkPortClient, larkport_types::ResolvedCliProfile)> {
     let config_path = resolve_optional_config_path(cli_config, |k| ctx.env_var(k));
-    let resolved = resolve_connection_optional(
-        config_path.as_deref(),
-        overrides,
-        true,
-        |k| ctx.env_var(k),
-    )?;
+    let resolved =
+        resolve_connection_optional(config_path.as_deref(), overrides, true, |k| ctx.env_var(k))?;
     let client = LarkPortClient::new(&resolved.url, resolved.token.clone(), resolved.timeout_sec)?;
     Ok((client, resolved))
 }
@@ -334,7 +323,8 @@ async fn handle_login(
     ));
     io.write_stderr_line(&qr);
 
-    let deadline = Instant::now() + Duration::from_secs(start.expires_in.saturating_add(60).max(30));
+    let deadline =
+        Instant::now() + Duration::from_secs(start.expires_in.saturating_add(60).max(30));
     let mut last_status: Option<QrLoginStatus> = None;
 
     loop {
@@ -406,7 +396,11 @@ async fn handle_accounts(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .or_else(|| explicit_flag_account.map(str::trim).filter(|s| !s.is_empty()));
+                .or_else(|| {
+                    explicit_flag_account
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
 
             let resp = client.list_accounts().await?;
             if let Some(target_id) = target {
@@ -437,7 +431,9 @@ async fn handle_accounts(
             if json {
                 return io.write_json(&resp);
             }
-            if let Ok(summary) = serde_json::from_value::<larkport_types::AccountSummary>(resp.clone()) {
+            if let Ok(summary) =
+                serde_json::from_value::<larkport_types::AccountSummary>(resp.clone())
+            {
                 return print_account_summary(io, &summary, false);
             }
             io.write_stdout_line(&format!("已为账号 '{target}' 发起重连请求"))
@@ -559,7 +555,8 @@ async fn handle_replay(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let is_json_envelope = content_type.contains("application/json") && !content_type.contains("ndjson");
+    let is_json_envelope =
+        content_type.contains("application/json") && !content_type.contains("ndjson");
 
     if is_json_envelope {
         let body = resp
@@ -567,11 +564,7 @@ async fn handle_replay(
             .await
             .map_err(|err| CliError::from_reqwest(&err))?;
         let parsed: EventReplayResponse = serde_json::from_str(&body).map_err(|err| {
-            CliError::business(
-                "UPSTREAM_ERROR",
-                format!("解析回放响应失败：{err}"),
-                false,
-            )
+            CliError::business("UPSTREAM_ERROR", format!("解析回放响应失败：{err}"), false)
         })?;
         for ev in &parsed.events {
             if let Err(err) = print_event_line(io, ev, json) {
@@ -718,9 +711,7 @@ async fn handle_send(
     let mentions = parse_mentions(&args.mentions)?;
 
     if args.title.is_some() && args.markdown.is_none() {
-        return Err(CliError::invalid_arg(
-            "--title 只能与 --markdown 配合使用",
-        ));
+        return Err(CliError::invalid_arg("--title 只能与 --markdown 配合使用"));
     }
     if !mentions.is_empty()
         && (args.file.is_some() || args.image.is_some() || args.user_card.is_some())
@@ -804,9 +795,7 @@ async fn handle_reply(
     let mentions = parse_mentions(&args.mentions)?;
 
     if args.title.is_some() && args.markdown.is_none() {
-        return Err(CliError::invalid_arg(
-            "--title 只能与 --markdown 配合使用",
-        ));
+        return Err(CliError::invalid_arg("--title 只能与 --markdown 配合使用"));
     }
 
     let (chat_id, reply_target) = if let Some(chat_id) = args.chat {
@@ -952,7 +941,12 @@ async fn handle_read(
             },
         )
         .await?;
-    print_ok(io, &resp, &format!("标记会话 {} 为已读", args.chat_id), json)
+    print_ok(
+        io,
+        &resp,
+        &format!("标记会话 {} 为已读", args.chat_id),
+        json,
+    )
 }
 
 async fn handle_download(
@@ -975,10 +969,7 @@ async fn handle_download(
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|err| {
-            CliError::invalid_arg(format!(
-                "创建输出目录 '{}' 失败：{err}",
-                parent.display()
-            ))
+            CliError::invalid_arg(format!("创建输出目录 '{}' 失败：{err}", parent.display()))
         })?;
     }
 
@@ -1044,9 +1035,8 @@ async fn handle_raw_rpc(
     io: &mut CliIo,
 ) -> CliResult<()> {
     let payload: serde_json::Value = match args.payload {
-        Some(raw) => serde_json::from_str(&raw).map_err(|err| {
-            CliError::invalid_arg(format!("--payload 不是合法的 JSON：{err}"))
-        })?,
+        Some(raw) => serde_json::from_str(&raw)
+            .map_err(|err| CliError::invalid_arg(format!("--payload 不是合法的 JSON：{err}")))?,
         None => serde_json::json!({}),
     };
 
@@ -1064,9 +1054,7 @@ fn parse_rfc3339(raw: &str, flag: &str) -> CliResult<chrono::DateTime<chrono::Ut
     DateTime::parse_from_rfc3339(raw.trim())
         .map(|dt| dt.with_timezone(&chrono::Utc))
         .map_err(|err| {
-            CliError::invalid_arg(format!(
-                "{flag} 的 RFC3339 时间戳 '{raw}' 格式无效：{err}"
-            ))
+            CliError::invalid_arg(format!("{flag} 的 RFC3339 时间戳 '{raw}' 格式无效：{err}"))
         })
 }
 
@@ -1095,10 +1083,7 @@ pub fn parse_mentions(entries: &[String]) -> CliResult<Vec<SendMention>> {
 
 fn read_upload_file(path: &Path) -> CliResult<(String, &'static str, Vec<u8>)> {
     let bytes = fs::read(path).map_err(|err| {
-        CliError::invalid_arg(format!(
-            "读取本地文件 '{}' 失败：{err}",
-            path.display()
-        ))
+        CliError::invalid_arg(format!("读取本地文件 '{}' 失败：{err}", path.display()))
     })?;
     let filename = path
         .file_name()

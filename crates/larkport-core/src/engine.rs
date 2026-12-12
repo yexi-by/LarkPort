@@ -8,12 +8,12 @@ use chrono::Utc;
 use larkport_types::{
     AccountCredentials, AccountStatus, AccountSummary, ChatDetail, ChatListQuery, ChatListResponse,
     ChatType, CookieImportRequest, CreateP2pRequest, CreateP2pResponse, ErrorCode, EventEnvelope,
-    EventReplayQuery, EventReplayResponse, FeishuClientFactory, ForwardRequest, ForwardResponse, HistoryQuery, HistoryResponse, HistorySource, LarkPortEngine,
-    LarkPortError, MarkReadRequest, MediaDownloadData, MediaDownloadQuery, MediaUploadKind,
-    MediaUploadResponse, NormalizedMessage, QrLoginDriver, QrLoginPollResponse,
-    QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest, RawRpcResponse, ReactionRequest,
-    RecallRequest, Region, Result, SearchQuery, SearchResponse, SendContent,
-    SendMessageRequest, SendMessageResponse, ServerConfig, StatusResponse, VERSION,
+    EventReplayQuery, EventReplayResponse, FeishuClientFactory, ForwardRequest, ForwardResponse,
+    HistoryQuery, HistoryResponse, HistorySource, LarkPortEngine, LarkPortError, MarkReadRequest,
+    MediaDownloadData, MediaDownloadQuery, MediaUploadKind, MediaUploadResponse, NormalizedMessage,
+    QrLoginDriver, QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest,
+    RawRpcResponse, ReactionRequest, RecallRequest, Region, Result, SearchQuery, SearchResponse,
+    SendContent, SendMessageRequest, SendMessageResponse, ServerConfig, StatusResponse, VERSION,
 };
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -68,9 +68,7 @@ impl AccountCoordinator {
         // 强制校验 `(region, user_id)` 的进程内唯一性。
         {
             let reg = self.registry.read().expect("账号注册表锁已损坏");
-            if let Some(existing) = reg
-                .active_users
-                .get(&(creds.region, creds.user_id.clone()))
+            if let Some(existing) = reg.active_users.get(&(creds.region, creds.user_id.clone()))
                 && existing != account_id
             {
                 return Err(LarkPortError::Conflict(format!(
@@ -94,8 +92,7 @@ impl AccountCoordinator {
             let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             let prev = reg.supervisors.remove(account_id);
             if let Some(ref old) = prev {
-                reg.active_users
-                    .remove(&(old.region, old.user_id.clone()));
+                reg.active_users.remove(&(old.region, old.user_id.clone()));
             }
             prev
         };
@@ -154,8 +151,7 @@ impl AccountCoordinator {
             let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             let prev = reg.supervisors.remove(account_id);
             if let Some(ref old) = prev {
-                reg.active_users
-                    .remove(&(old.region, old.user_id.clone()));
+                reg.active_users.remove(&(old.region, old.user_id.clone()));
             }
             prev
         };
@@ -475,9 +471,7 @@ impl LarkPortCore {
                 .await
             {
                 Ok(chats) => {
-                    let found = chats
-                        .into_iter()
-                        .find(|c| c.summary.chat_id == req.chat_id);
+                    let found = chats.into_iter().find(|c| c.summary.chat_id == req.chat_id);
                     if let Some(ref detail) = found {
                         let _ = self
                             .store
@@ -491,9 +485,9 @@ impl LarkPortCore {
             None => None,
         };
 
-        let is_thread_chat = chat_detail
-            .as_ref()
-            .is_some_and(|c| c.summary.is_thread_chat || c.summary.chat_type == ChatType::TopicGroup);
+        let is_thread_chat = chat_detail.as_ref().is_some_and(|c| {
+            c.summary.is_thread_chat || c.summary.chat_type == ChatType::TopicGroup
+        });
 
         let Some(reply) = &req.reply else {
             return (None, None, is_thread_chat);
@@ -512,10 +506,7 @@ impl LarkPortCore {
                 .pull_messages_by_ids(std::slice::from_ref(&reply.target_msg_id))
                 .await
                 .ok()
-                .and_then(|msgs| {
-                    msgs.into_iter()
-                        .find(|m| m.msg_id == reply.target_msg_id)
-                }),
+                .and_then(|msgs| msgs.into_iter().find(|m| m.msg_id == reply.target_msg_id)),
         };
 
         // 飞书线上 /im/gateway/ PutMessage 对引用回复（Quote）和话题回复（Thread）均要求同时填充
@@ -543,11 +534,7 @@ impl LarkPortCore {
         let end_pos = if let Some(bp) = before_position {
             bp - 1
         } else {
-            let remote_pos = match handle
-                .client
-                .pull_chats_by_ids(&[chat_id.to_owned()])
-                .await
-            {
+            let remote_pos = match handle.client.pull_chats_by_ids(&[chat_id.to_owned()]).await {
                 Ok(chats) => {
                     let found = chats.into_iter().find(|c| c.summary.chat_id == chat_id);
                     if let Some(ref detail) = found {
@@ -668,9 +655,7 @@ impl LarkPortEngine for LarkPortCore {
     ) -> Result<AccountSummary> {
         validate_account_id(account_id)?;
         if req.cookie.trim().is_empty() {
-            return Err(LarkPortError::InvalidArgument(
-                "cookie 不能为空".to_owned(),
-            ));
+            return Err(LarkPortError::InvalidArgument("cookie 不能为空".to_owned()));
         }
 
         let creds = self
@@ -772,19 +757,14 @@ impl LarkPortEngine for LarkPortCore {
         let resolved_account = match self.resolve_required_account(account_filter).await {
             Ok(id) => id,
             Err(_) => {
-                return Err(LarkPortError::NotFound(format!(
-                    "未找到会话 '{chat_id}'"
-                )));
+                return Err(LarkPortError::NotFound(format!("未找到会话 '{chat_id}'")));
             }
         };
         let handle = self.coordinator.get_active_client(&resolved_account)?;
         let remote = self
             .handle_client_error(
                 &handle,
-                handle
-                    .client
-                    .pull_chats_by_ids(&[chat_id.to_owned()])
-                    .await,
+                handle.client.pull_chats_by_ids(&[chat_id.to_owned()]).await,
             )
             .await?;
         let detail = remote
@@ -929,9 +909,7 @@ impl LarkPortEngine for LarkPortCore {
         msg_id: &str,
     ) -> Result<NormalizedMessage> {
         if msg_id.trim().is_empty() {
-            return Err(LarkPortError::InvalidArgument(
-                "msg_id 不能为空".to_owned(),
-            ));
+            return Err(LarkPortError::InvalidArgument("msg_id 不能为空".to_owned()));
         }
 
         let account_filter = account_id.map(str::trim).filter(|s| !s.is_empty());
@@ -942,9 +920,7 @@ impl LarkPortEngine for LarkPortCore {
         let resolved_account = match self.resolve_required_account(account_filter).await {
             Ok(id) => id,
             Err(_) => {
-                return Err(LarkPortError::NotFound(format!(
-                    "未找到消息 '{msg_id}'"
-                )));
+                return Err(LarkPortError::NotFound(format!("未找到消息 '{msg_id}'")));
             }
         };
         let handle = self.coordinator.get_active_client(&resolved_account)?;
@@ -996,8 +972,11 @@ impl LarkPortEngine for LarkPortCore {
             .await?;
         let handle = self.coordinator.get_active_client(&account_id)?;
         let limit = query.limit.unwrap_or(20).clamp(1, 100);
-        self.handle_client_error(&handle, handle.client.search(&query.q, query.scope, limit).await)
-            .await
+        self.handle_client_error(
+            &handle,
+            handle.client.search(&query.q, query.scope, limit).await,
+        )
+        .await
     }
 
     async fn create_p2p(&self, req: CreateP2pRequest) -> Result<CreateP2pResponse> {
@@ -1031,16 +1010,15 @@ impl LarkPortEngine for LarkPortCore {
         }
         validate_send_content(&req.content)?;
 
-        let idempotency_guard = if let Some(key) =
-            idempotency_key.map(str::trim).filter(|s| !s.is_empty())
-        {
-            match self.idempotency.acquire(&req.account_id, key).await {
-                IdempotencySlot::Hit(cached) => return Ok(cached),
-                IdempotencySlot::Leader(guard) => Some(guard),
-            }
-        } else {
-            None
-        };
+        let idempotency_guard =
+            if let Some(key) = idempotency_key.map(str::trim).filter(|s| !s.is_empty()) {
+                match self.idempotency.acquire(&req.account_id, key).await {
+                    IdempotencySlot::Hit(cached) => return Ok(cached),
+                    IdempotencySlot::Leader(guard) => Some(guard),
+                }
+            } else {
+                None
+            };
 
         let handle = self.coordinator.get_active_client(&req.account_id)?;
         let (resolved_root_id, resolved_parent_id, is_thread_chat) =
@@ -1092,9 +1070,7 @@ impl LarkPortEngine for LarkPortCore {
 
     async fn recall_message(&self, msg_id: &str, req: RecallRequest) -> Result<()> {
         if msg_id.trim().is_empty() {
-            return Err(LarkPortError::InvalidArgument(
-                "msg_id 不能为空".to_owned(),
-            ));
+            return Err(LarkPortError::InvalidArgument("msg_id 不能为空".to_owned()));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
         self.handle_client_error(&handle, handle.client.recall_message(msg_id).await)
@@ -1122,8 +1098,11 @@ impl LarkPortEngine for LarkPortCore {
             ));
         }
         let handle = self.coordinator.get_active_client(account_id)?;
-        self.handle_client_error(&handle, handle.client.remove_reaction(msg_id, reaction).await)
-            .await
+        self.handle_client_error(
+            &handle,
+            handle.client.remove_reaction(msg_id, reaction).await,
+        )
+        .await
     }
 
     async fn forward_messages(&self, req: ForwardRequest) -> Result<ForwardResponse> {
@@ -1241,8 +1220,11 @@ impl LarkPortEngine for LarkPortCore {
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
-        self.handle_client_error(&handle, handle.client.raw_rpc(&req.command, req.payload).await)
-            .await
+        self.handle_client_error(
+            &handle,
+            handle.client.raw_rpc(&req.command, req.payload).await,
+        )
+        .await
     }
 }
 

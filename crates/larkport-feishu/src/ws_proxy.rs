@@ -132,7 +132,10 @@ pub(crate) fn resolve_env_ws_proxy(ws_url: &Url) -> Result<Option<WsProxyConfig>
     resolve_env_ws_proxy_with(ws_url, |key| std::env::var(key).ok())
 }
 
-pub(crate) fn resolve_env_ws_proxy_with<F>(ws_url: &Url, env_get: F) -> Result<Option<WsProxyConfig>>
+pub(crate) fn resolve_env_ws_proxy_with<F>(
+    ws_url: &Url,
+    env_get: F,
+) -> Result<Option<WsProxyConfig>>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -150,9 +153,11 @@ where
         "ws" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
         _ => return Ok(None),
     };
-    let raw_proxy = keys
-        .iter()
-        .find_map(|k| env_get(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()));
+    let raw_proxy = keys.iter().find_map(|k| {
+        env_get(k)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    });
     let Some(raw) = raw_proxy else {
         return Ok(None);
     };
@@ -238,9 +243,7 @@ fn split_no_proxy_host_port(entry: &str) -> (&str, Option<u16>) {
     if let Some(rest) = entry.strip_prefix('[')
         && let Some((host, tail)) = rest.split_once(']')
     {
-        let port = tail
-            .strip_prefix(':')
-            .and_then(|p| p.parse::<u16>().ok());
+        let port = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
         return (host, port);
     }
     if entry.parse::<IpAddr>().is_ok() {
@@ -262,10 +265,7 @@ fn ip_matches_cidr(ip: IpAddr, cidr: &str) -> bool {
     let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
         return false;
     };
-    let net_clean = net_str
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let net_clean = net_str.trim().trim_start_matches('[').trim_end_matches(']');
     let Ok(net_ip) = net_clean.parse::<IpAddr>() else {
         return false;
     };
@@ -402,13 +402,12 @@ async fn open_http_connect_tunnel(
     target_port: u16,
 ) -> Result<TcpStream> {
     let endpoint = proxy.endpoint_display();
-    let mut stream =
-        connect_tcp_host(&proxy.host, proxy.port)
-            .await
-            .map_err(|err| LarkPortError::Upstream {
-                message: format!("连接 HTTP 代理 {endpoint} 失败：{err}"),
-                retryable: true,
-            })?;
+    let mut stream = connect_tcp_host(&proxy.host, proxy.port)
+        .await
+        .map_err(|err| LarkPortError::Upstream {
+            message: format!("连接 HTTP 代理 {endpoint} 失败：{err}"),
+            retryable: true,
+        })?;
 
     let authority = format_authority(target_host, target_port);
     let mut req = format!(
@@ -436,13 +435,12 @@ async fn open_http_connect_tunnel(
             retryable: true,
         })?;
 
-    let raw_headers =
-        read_http_connect_response(&mut stream)
-            .await
-            .map_err(|err| LarkPortError::Upstream {
-                message: format!("读取 HTTP 代理 {endpoint} CONNECT 响应失败：{err}"),
-                retryable: true,
-            })?;
+    let raw_headers = read_http_connect_response(&mut stream)
+        .await
+        .map_err(|err| LarkPortError::Upstream {
+            message: format!("读取 HTTP 代理 {endpoint} CONNECT 响应失败：{err}"),
+            retryable: true,
+        })?;
 
     let (status, status_line) =
         parse_http_connect_status(&raw_headers).map_err(|msg| LarkPortError::Upstream {
@@ -520,9 +518,7 @@ fn parse_http_connect_status(raw: &[u8]) -> std::result::Result<(u16, String), S
         .trim_end_matches('\n')
         .trim();
     let mut parts = status_line.split_ascii_whitespace();
-    let version = parts
-        .next()
-        .ok_or_else(|| "响应状态行为空".to_owned())?;
+    let version = parts.next().ok_or_else(|| "响应状态行为空".to_owned())?;
     if !version.eq_ignore_ascii_case("HTTP/1.1") && !version.eq_ignore_ascii_case("HTTP/1.0") {
         return Err(format!("非 HTTP/1.x 响应头：{status_line}"));
     }
@@ -610,13 +606,12 @@ async fn open_socks5_tunnel_to_target(
     target_port: u16,
 ) -> Result<TcpStream> {
     let endpoint = proxy.endpoint_display();
-    let mut stream =
-        connect_tcp_host(&proxy.host, proxy.port)
-            .await
-            .map_err(|err| LarkPortError::Upstream {
-                message: format!("连接 SOCKS5 代理 {endpoint} 失败：{err}"),
-                retryable: true,
-            })?;
+    let mut stream = connect_tcp_host(&proxy.host, proxy.port)
+        .await
+        .map_err(|err| LarkPortError::Upstream {
+            message: format!("连接 SOCKS5 代理 {endpoint} 失败：{err}"),
+            retryable: true,
+        })?;
 
     // 1. 方法协商（RFC 1928）
     let greeting: &[u8] = if proxy.auth.is_some() {

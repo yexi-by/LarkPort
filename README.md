@@ -68,11 +68,16 @@ mkdir -p data
 cp config/server.example.toml data/server.toml
 ```
 
-### 2. 构建并启动容器
+### 2. 拉取公开镜像或源码构建启动
 
-Dockerfile 采用多阶段纯 Rust 构建（协议编译基于纯 Rust `protox`，无需安装系统 `protoc`），运行时使用非 root `larkport` 用户、`read_only: true` 只读根文件系统，并将持久化数据挂载至 `/data`：
+推荐直接拉取多架构公开镜像（支持 `linux/amd64` 与 `linux/arm64`，免去本机 Rust 编译），运行时使用非 root `larkport` 用户、`read_only: true` 只读根文件系统，并将持久化数据挂载至 `/data`：
 
 ```bash
+# 方式 A：直接拉取公开镜像启动（推荐）
+docker compose pull
+docker compose up -d
+
+# 方式 B：从当前仓库源码本地构建启动（纯 Rust protox，无需安装系统 protoc）
 docker compose up -d --build
 ```
 
@@ -91,7 +96,12 @@ curl -sS http://127.0.0.1:8787/api/v1/health
 
 ## 本地 CLI 安装与扫码绑定
 
-### 1. 编译或安装本地 `larkport` CLI
+### 1. 安装本地 `larkport` CLI
+
+- **方式 A：下载预编译二进制（推荐）**
+  前往 [GitHub Releases](https://github.com/yexi-by/LarkPort/releases) 下载对应平台（`linux-x86_64` / `linux-aarch64` / `macos-aarch64` / `windows-x86_64`）的压缩包，解压后将 `larkport`（Windows 为 `larkport.exe`）加入 `PATH`。
+
+- **方式 B：从源码编译**
 
 ```bash
 cargo build --release --bin larkport
@@ -287,3 +297,10 @@ LarkPort/
 └── docs/
     └── architecture.md         # 详细架构与接口设计文档
 ```
+
+---
+
+## 开源协议与免责声明
+
+- **开源协议**：本项目采用 [MIT](LICENSE-MIT) 与 [Apache-2.0](LICENSE-APACHE) 双重许可，可任选其一遵循。
+- **免责声明**：本项目仅供个人学习、技术研究与获得明确授权的个人工作流自动化使用。使用者须自行遵守飞书 / Lark 平台服务条款及所在组织的信息安全规范；不得用于垃圾信息群发、未授权数据抓取或其他违规用途，因使用本项目产生的账号风控或合规风险由使用者自行承担。

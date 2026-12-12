@@ -62,12 +62,16 @@ pub async fn run(config_path: &Path) -> CliResult<()> {
 }
 
 #[cfg(feature = "server-runtime")]
-fn load_registry(config: &ServerConfig) -> CliResult<std::sync::Arc<larkport_proto::DynamicRegistry>> {
+fn load_registry(
+    config: &ServerConfig,
+) -> CliResult<std::sync::Arc<larkport_proto::DynamicRegistry>> {
     let registry = match (
         config.feishu.descriptor_path.as_deref(),
         config.feishu.cmd_map_path.as_deref(),
     ) {
-        (Some(desc), Some(cmd_map)) => larkport_proto::DynamicRegistry::load_from_files(desc, cmd_map),
+        (Some(desc), Some(cmd_map)) => {
+            larkport_proto::DynamicRegistry::load_from_files(desc, cmd_map)
+        }
         (Some(_), None) | (None, Some(_)) => {
             return Err(CliError::invalid_arg(
                 "feishu.descriptor_path 与 feishu.cmd_map_path 必须同时配置或同时省略",
@@ -174,6 +178,9 @@ master_key_env = "LARKPORT_MASTER_KEY"
         std::fs::write(&path, "[server]\nbind = \"127.0.0.1:8787\"\n").unwrap();
 
         let err = load_and_validate_server_config(&path, |_| None).unwrap_err();
-        assert_eq!(err.exit_code, crate::error::exit_code::INVALID_ARGS_OR_CONFIG);
+        assert_eq!(
+            err.exit_code,
+            crate::error::exit_code::INVALID_ARGS_OR_CONFIG
+        );
     }
 }

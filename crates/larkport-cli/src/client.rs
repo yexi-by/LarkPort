@@ -41,9 +41,8 @@ impl LarkPortClient {
         if trimmed.is_empty() {
             return Err(CliError::invalid_arg("服务端 URL 不能为空"));
         }
-        let parsed = Url::parse(trimmed).map_err(|err| {
-            CliError::invalid_arg(format!("无效的服务端 URL '{trimmed}'：{err}"))
-        })?;
+        let parsed = Url::parse(trimmed)
+            .map_err(|err| CliError::invalid_arg(format!("无效的服务端 URL '{trimmed}'：{err}")))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(CliError::invalid_arg(format!(
                 "不支持的服务端 URL 协议 '{}'（仅支持 http 或 https）",
@@ -59,7 +58,11 @@ impl LarkPortClient {
             .timeout(timeout)
             .build()
             .map_err(|err| {
-                CliError::business("INTERNAL_ERROR", format!("构建 HTTP 客户端失败：{err}"), false)
+                CliError::business(
+                    "INTERNAL_ERROR",
+                    format!("构建 HTTP 客户端失败：{err}"),
+                    false,
+                )
             })?;
 
         // 流式客户端不设置总请求超时，以便 SSE 长连接与大文件下载可持续运行；
@@ -68,7 +71,11 @@ impl LarkPortClient {
             .connect_timeout(connect_timeout)
             .build()
             .map_err(|err| {
-                CliError::business("INTERNAL_ERROR", format!("构建 SSE HTTP 客户端失败：{err}"), false)
+                CliError::business(
+                    "INTERNAL_ERROR",
+                    format!("构建 SSE HTTP 客户端失败：{err}"),
+                    false,
+                )
             })?;
 
         Ok(Self {
@@ -85,7 +92,10 @@ impl LarkPortClient {
         let mut url = self.base_url.clone();
         {
             let mut segs = url.path_segments_mut().map_err(|()| {
-                CliError::invalid_arg(format!("服务端 URL '{}' 不能作为基础地址使用", self.base_url))
+                CliError::invalid_arg(format!(
+                    "服务端 URL '{}' 不能作为基础地址使用",
+                    self.base_url
+                ))
             })?;
             segs.pop_if_empty();
             segs.push("api");
@@ -105,7 +115,10 @@ impl LarkPortClient {
         }
     }
 
-    async fn parse_json_response<T: DeserializeOwned>(&self, resp: reqwest::Response) -> CliResult<T> {
+    async fn parse_json_response<T: DeserializeOwned>(
+        &self,
+        resp: reqwest::Response,
+    ) -> CliResult<T> {
         let status = resp.status();
         let body = resp
             .text()
@@ -125,7 +138,10 @@ impl LarkPortClient {
         })
     }
 
-    async fn ensure_success_response(&self, resp: reqwest::Response) -> CliResult<reqwest::Response> {
+    async fn ensure_success_response(
+        &self,
+        resp: reqwest::Response,
+    ) -> CliResult<reqwest::Response> {
         let status = resp.status();
         if status.is_success() {
             return Ok(resp);
@@ -251,7 +267,11 @@ impl LarkPortClient {
     }
 
     /// 调用 `DELETE /api/v1/accounts/{account_id}?purge_data=...` 移除指定账号。
-    pub async fn delete_account(&self, account_id: &str, purge_data: bool) -> CliResult<OkResponse> {
+    pub async fn delete_account(
+        &self,
+        account_id: &str,
+        purge_data: bool,
+    ) -> CliResult<OkResponse> {
         let url = self.endpoint(&["accounts", account_id])?;
         let query = DeleteAccountQuery { purge_data };
         let resp = self

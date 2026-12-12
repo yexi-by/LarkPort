@@ -79,11 +79,7 @@ impl FeishuGatewayFactory {
 
     /// 覆写指定区域的上游端点（主要用于测试）。
     #[must_use]
-    pub fn with_endpoints_override(
-        mut self,
-        region: Region,
-        overrides: EndpointOverrides,
-    ) -> Self {
+    pub fn with_endpoints_override(mut self, region: Region, overrides: EndpointOverrides) -> Self {
         self.overrides.insert(region, overrides);
         self
     }
@@ -318,7 +314,8 @@ impl FeishuWebClient {
                     else {
                         return (cid, None);
                     };
-                    let Ok(resp) = im::PullChatChattersResponse::decode(resp_pkt.payload.as_slice())
+                    let Ok(resp) =
+                        im::PullChatChattersResponse::decode(resp_pkt.payload.as_slice())
                     else {
                         return (cid, None);
                     };
@@ -420,12 +417,13 @@ impl FeishuAccountClient for FeishuWebClient {
                 None,
             )
             .await?;
-            let resp = im::PullFeedCardsResponse::decode(resp_pkt.payload.as_slice()).map_err(
-                |err| LarkPortError::Upstream {
-                    message: format!("解码 PullFeedCardsResponse 失败：{err}"),
-                    retryable: false,
-                },
-            )?;
+            let resp =
+                im::PullFeedCardsResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                    LarkPortError::Upstream {
+                        message: format!("解码 PullFeedCardsResponse 失败：{err}"),
+                        retryable: false,
+                    }
+                })?;
 
             absorb_feed_cards_response(
                 &resp,
@@ -542,12 +540,13 @@ impl FeishuAccountClient for FeishuWebClient {
             None,
         )
         .await?;
-        let resp = im::PullChatsByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(
-            |err| LarkPortError::Upstream {
-                message: format!("解码 PullChatsByIdsResponse 失败：{err}"),
-                retryable: false,
-            },
-        )?;
+        let resp =
+            im::PullChatsByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                LarkPortError::Upstream {
+                    message: format!("解码 PullChatsByIdsResponse 失败：{err}"),
+                    retryable: false,
+                }
+            })?;
 
         let mut out = Vec::with_capacity(resp.chats.len());
         for id in chat_ids {
@@ -581,12 +580,13 @@ impl FeishuAccountClient for FeishuWebClient {
             None,
         )
         .await?;
-        let resp = im::PullChattersByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(
-            |err| LarkPortError::Upstream {
-                message: format!("解码 PullChattersByIdsResponse 失败：{err}"),
-                retryable: false,
-            },
-        )?;
+        let resp =
+            im::PullChattersByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                LarkPortError::Upstream {
+                    message: format!("解码 PullChattersByIdsResponse 失败：{err}"),
+                    retryable: false,
+                }
+            })?;
 
         let mut out = Vec::with_capacity(resp.chatters.len());
         for id in chatter_ids {
@@ -687,12 +687,13 @@ impl FeishuAccountClient for FeishuWebClient {
             None,
         )
         .await?;
-        let resp = im::PullMessagesByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(
-            |err| LarkPortError::Upstream {
-                message: format!("解码 PullMessagesByIdsResponse 失败：{err}"),
-                retryable: false,
-            },
-        )?;
+        let resp =
+            im::PullMessagesByIdsResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                LarkPortError::Upstream {
+                    message: format!("解码 PullMessagesByIdsResponse 失败：{err}"),
+                    retryable: false,
+                }
+            })?;
 
         let mut messages: Vec<NormalizedMessage> = resp
             .messages
@@ -719,7 +720,10 @@ impl FeishuAccountClient for FeishuWebClient {
         limit: usize,
     ) -> Result<SearchResponse> {
         let (tag_name, entity_types): (&str, &[i32]) = match scope {
-            SearchScope::Users => ("SPOTLIGHT_CHATTER", &[SEARCH_ENTITY_USER, SEARCH_ENTITY_BOT]),
+            SearchScope::Users => (
+                "SPOTLIGHT_CHATTER",
+                &[SEARCH_ENTITY_USER, SEARCH_ENTITY_BOT],
+            ),
             SearchScope::Chats => ("SPOTLIGHT_CHAT", &[SEARCH_ENTITY_GROUP_CHAT]),
             SearchScope::Messages => ("SEARCH_MESSAGES", &[SEARCH_ENTITY_MESSAGE]),
             SearchScope::All => (
@@ -763,12 +767,13 @@ impl FeishuAccountClient for FeishuWebClient {
         )
         .await?;
 
-        let resp = im::UniversalSearchResponse::decode(resp_pkt.payload.as_slice()).map_err(
-            |err| LarkPortError::Upstream {
-                message: format!("解码 UniversalSearchResponse 失败：{err}"),
-                retryable: false,
-            },
-        )?;
+        let resp =
+            im::UniversalSearchResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                LarkPortError::Upstream {
+                    message: format!("解码 UniversalSearchResponse 失败：{err}"),
+                    retryable: false,
+                }
+            })?;
 
         Ok(parse_universal_search_response(
             &resp,
@@ -907,9 +912,7 @@ impl FeishuAccountClient for FeishuWebClient {
 
     async fn recall_message(&self, msg_id: &str) -> Result<()> {
         if msg_id.trim().is_empty() {
-            return Err(LarkPortError::InvalidArgument(
-                "msg_id 不能为空".to_owned(),
-            ));
+            return Err(LarkPortError::InvalidArgument("msg_id 不能为空".to_owned()));
         }
         let req = im::DeleteMessageRequest {
             id: msg_id.trim().to_owned(),
@@ -1197,7 +1200,9 @@ fn absorb_feed_cards_response(
             if !raw_chat.last_message_id.trim().is_empty() {
                 last_msg_by_chat.insert(card_id.to_owned(), raw_chat.last_message_id.clone());
             }
-            if raw_chat.chat_type == im::ChatType::P2p as i32 && !raw_chat.owner_id.trim().is_empty() {
+            if raw_chat.chat_type == im::ChatType::P2p as i32
+                && !raw_chat.owner_id.trim().is_empty()
+            {
                 p2p_owner_by_chat.insert(card_id.to_owned(), raw_chat.owner_id.trim().to_owned());
             }
             normalize_chat(raw_chat)

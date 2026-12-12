@@ -210,7 +210,8 @@ fn decode_lark_error(bytes: &[u8]) -> Option<String> {
     if !err.message.trim().is_empty() {
         parts.push(err.message.trim().to_owned());
     }
-    if !err.user_err_message.trim().is_empty() && err.user_err_message.trim() != err.message.trim() {
+    if !err.user_err_message.trim().is_empty() && err.user_err_message.trim() != err.message.trim()
+    {
         parts.push(err.user_err_message.trim().to_owned());
     }
     if !err.request_id.trim().is_empty() {

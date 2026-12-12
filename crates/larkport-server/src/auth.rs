@@ -95,10 +95,8 @@ pub(crate) async fn require_bearer_auth(
     }
 
     if !constant_time_eq(provided_token.as_bytes(), expected) {
-        return AppError::new(LarkPortError::Unauthorized(
-            "Bearer 令牌无效".to_owned(),
-        ))
-        .into_response();
+        return AppError::new(LarkPortError::Unauthorized("Bearer 令牌无效".to_owned()))
+            .into_response();
     }
 
     next.run(request).await

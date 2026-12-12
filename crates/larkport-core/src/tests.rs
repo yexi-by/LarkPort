@@ -333,10 +333,7 @@ impl FeishuAccountClient for MockFeishuClient {
         };
         Ok(list
             .iter()
-            .filter(|m| {
-                m.position
-                    .is_some_and(|p| p >= start_pos && p <= end_pos)
-            })
+            .filter(|m| m.position.is_some_and(|p| p >= start_pos && p <= end_pos))
             .cloned()
             .collect())
     }
@@ -391,18 +388,28 @@ impl FeishuAccountClient for MockFeishuClient {
         let seq = self.state.send_counter.fetch_add(1, Ordering::SeqCst) + 1;
         let msg_id = format!("sent-msg-{seq}");
 
-        self.state.recorded_sends.lock().unwrap().push(RecordedSend {
-            root_id: resolved_root_id.map(str::to_owned),
-            parent_id: resolved_parent_id.map(str::to_owned),
-            is_thread_chat,
-        });
+        self.state
+            .recorded_sends
+            .lock()
+            .unwrap()
+            .push(RecordedSend {
+                root_id: resolved_root_id.map(str::to_owned),
+                parent_id: resolved_parent_id.map(str::to_owned),
+                is_thread_chat,
+            });
 
         let should_echo = *self.state.echo_during_send.lock().unwrap();
         let delay = *self.state.send_delay.lock().unwrap();
 
         if should_echo {
             // 模拟飞书 WebSocket 自回显早于 HTTP 发信响应到达。
-            let mut echo = make_msg(&msg_id, &req.chat_id, Some(seq as i64), &self.user_id, "echo");
+            let mut echo = make_msg(
+                &msg_id,
+                &req.chat_id,
+                Some(seq as i64),
+                &self.user_id,
+                "echo",
+            );
             echo.sender.is_self = true;
             self.push_inbound(InboundFeishuEvent::Messages {
                 messages: vec![echo],
@@ -423,11 +430,7 @@ impl FeishuAccountClient for MockFeishuClient {
     }
 
     async fn recall_message(&self, msg_id: &str) -> Result<()> {
-        self.state
-            .recalled
-            .lock()
-            .unwrap()
-            .push(msg_id.to_owned());
+        self.state.recalled.lock().unwrap().push(msg_id.to_owned());
         Ok(())
     }
 
@@ -650,7 +653,9 @@ fn aead_credential_store_roundtrip_and_tamper_detection() {
 async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
     let dir = tempfile::tempdir().unwrap();
     let (bus, mut rx) = tokio::sync::broadcast::channel(64);
-    let store = Store::open(dir.path().join("larkport.db"), bus).await.unwrap();
+    let store = Store::open(dir.path().join("larkport.db"), bus)
+        .await
+        .unwrap();
 
     // 验证 WAL 模式以及精确的 6 张表结构。
     assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
@@ -733,7 +738,11 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
         .unwrap();
     assert_eq!(replay_last.latest_seq_id, 3);
     assert_eq!(
-        replay_last.events.iter().map(|e| e.seq_id).collect::<Vec<_>>(),
+        replay_last
+            .events
+            .iter()
+            .map(|e| e.seq_id)
+            .collect::<Vec<_>>(),
         vec![2, 3]
     );
 
@@ -750,7 +759,10 @@ async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
     assert_eq!(replay_c1.events[0].seq_id, 2);
 
     // 过期清理删除早于 7 天的事件以及超过 24 小时的发信指纹。
-    store.register_outbound_cid("work", "cid-old").await.unwrap();
+    store
+        .register_outbound_cid("work", "cid-old")
+        .await
+        .unwrap();
     let future_now_ms = (base_time + ChronoDuration::hours(25)).timestamp_millis();
     let (pruned_events, pruned_fps) = store.prune_retention(7, future_now_ms).await.unwrap();
     assert_eq!(pruned_events, 1);
@@ -784,7 +796,12 @@ async fn qr_login_lifecycle_auto_starts_supervisor_and_restarts_from_disk() {
     .unwrap();
 
     let start = core
-        .start_qr_login("work", QrLoginStartRequest { region: Region::Feishu })
+        .start_qr_login(
+            "work",
+            QrLoginStartRequest {
+                region: Region::Feishu,
+            },
+        )
         .await
         .unwrap();
     assert!(start.qr_content.contains("qrlogin"));
@@ -847,7 +864,10 @@ async fn unique_region_user_lock_rejects_duplicate_alias_but_allows_other_region
     let factory = Arc::new(MockClientFactory::new());
 
     qr_driver.register_cookie("cookie-u1", make_creds(Region::Feishu, "u-1", "Alice"));
-    qr_driver.register_cookie("cookie-u1-lark", make_creds(Region::Lark, "u-1", "Alice Intl"));
+    qr_driver.register_cookie(
+        "cookie-u1-lark",
+        make_creds(Region::Lark, "u-1", "Alice Intl"),
+    );
 
     let core = LarkPortCore::open_with_options(
         cfg,
@@ -946,7 +966,10 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
     let factory = Arc::new(MockClientFactory::new());
 
     qr_driver.register_cookie("cookie-exp", make_creds(Region::Feishu, "u-exp", "Expired"));
-    qr_driver.register_cookie("cookie-flaky", make_creds(Region::Feishu, "u-flaky", "Flaky"));
+    qr_driver.register_cookie(
+        "cookie-flaky",
+        make_creds(Region::Feishu, "u-flaky", "Flaky"),
+    );
 
     *factory.state_for("exp").connect_behavior.lock().unwrap() =
         ConnectBehavior::FailAuthExpired("会话已被服务端吊销".to_owned());
@@ -991,7 +1014,10 @@ async fn auth_expired_transitions_to_auth_required_and_stops_retrying() {
             break;
         }
     }
-    assert!(saw_action_required, "应收到包含 action_required 的状态变更事件");
+    assert!(
+        saw_action_required,
+        "应收到包含 action_required 的状态变更事件"
+    );
 
     // 等待超过多个退避周期，确认监管任务已停止重试。
     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1050,7 +1076,10 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
     let qr_driver = Arc::new(MockQrDriver::new());
     let factory = Arc::new(MockClientFactory::new());
 
-    qr_driver.register_cookie("cookie-bf", make_creds(Region::Feishu, "u-bf", "Backfiller"));
+    qr_driver.register_cookie(
+        "cookie-bf",
+        make_creds(Region::Feishu, "u-bf", "Backfiller"),
+    );
 
     // 配置远端会话消息位置 1..=13。
     let chat = ChatDetail {
@@ -1353,7 +1382,13 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     assert!(echo_msg.flags.sent_by_larkport);
 
     // 3. 对照组：非 LarkPort 发送的本人手工消息保持 sent_by_larkport = false。
-    let manual_self = make_msg("m-manual-self", "c-norm", Some(1), "u-self", "typed on phone");
+    let manual_self = make_msg(
+        "m-manual-self",
+        "c-norm",
+        Some(1),
+        "u-self",
+        "typed on phone",
+    );
     client
         .push_inbound(InboundFeishuEvent::Messages {
             messages: vec![manual_self],
@@ -1454,9 +1489,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     )
     .await
     .unwrap();
-    core.remove_reaction("m-child", "work", "OK")
-        .await
-        .unwrap();
+    core.remove_reaction("m-child", "work", "OK").await.unwrap();
     let fwd = core
         .forward_messages(ForwardRequest {
             account_id: "work".to_owned(),
@@ -1611,15 +1644,20 @@ async fn media_cache_lru_and_ttl_eviction_plus_engine_integration() {
     let qr_driver = Arc::new(MockQrDriver::new());
     let factory = Arc::new(MockClientFactory::new());
     qr_driver.register_cookie("c-m", make_creds(Region::Feishu, "u-m", "MediaUser"));
-    factory.state_for("work").media_blobs.lock().unwrap().insert(
-        "img-key-1".to_owned(),
-        MediaDownloadData {
-            bytes: Bytes::from_static(b"png-bytes"),
-            filename: Some("shot.png".to_owned()),
-            mime: "image/png".to_owned(),
-            size: 9,
-        },
-    );
+    factory
+        .state_for("work")
+        .media_blobs
+        .lock()
+        .unwrap()
+        .insert(
+            "img-key-1".to_owned(),
+            MediaDownloadData {
+                bytes: Bytes::from_static(b"png-bytes"),
+                filename: Some("shot.png".to_owned()),
+                mime: "image/png".to_owned(),
+                size: 9,
+            },
+        );
 
     let core = LarkPortCore::open_with_options(
         cfg,
@@ -1732,7 +1770,13 @@ async fn delete_account_with_purge_data_cleans_only_target_account() {
 
     assert!(core.credential_store().load("acc-a").unwrap().is_none());
     assert!(core.store().get_account("acc-a").await.unwrap().is_none());
-    assert!(core.store().get_message(Some("acc-a"), "ma-1").await.unwrap().is_none());
+    assert!(
+        core.store()
+            .get_message(Some("acc-a"), "ma-1")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         core.store()
             .query_events_after(Some("acc-a"), 0, 100, true)
@@ -1747,10 +1791,16 @@ async fn delete_account_with_purge_data_cleans_only_target_account() {
             .await
             .unwrap()
     );
-    assert!(core.list_chats(ChatListQuery {
-        account: Some("acc-a".to_owned()),
-        ..Default::default()
-    }).await.unwrap().chats.is_empty());
+    assert!(
+        core.list_chats(ChatListQuery {
+            account: Some("acc-a".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .chats
+        .is_empty()
+    );
 
     // acc-b 的全部数据保持完好。
     assert!(core.credential_store().load("acc-b").unwrap().is_some());
@@ -1981,7 +2031,11 @@ async fn realtime_ingest_still_emits_after_archive_messages_only_race() {
     let live = bus_rx.recv().await.unwrap();
     assert_eq!(live.seq_id, env.seq_id);
 
-    let (_, updated_chat) = store.get_chat(Some("work"), "c-race").await.unwrap().unwrap();
+    let (_, updated_chat) = store
+        .get_chat(Some("work"), "c-race")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(updated_chat.last_position, 11);
 
     // 再次重复推送同一条实时消息：必须严格去重，不得重复发事件

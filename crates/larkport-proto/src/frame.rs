@@ -97,9 +97,9 @@ pub fn wrap_packet_frame_with_options(
     let raw_payload = packet.encode_to_vec();
     let (payload_encoding, payload) = if compress_gzip {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&raw_payload).map_err(|err| {
-            LarkPortError::Internal(format!("Frontier 帧 Gzip 压缩失败：{err}"))
-        })?;
+        encoder
+            .write_all(&raw_payload)
+            .map_err(|err| LarkPortError::Internal(format!("Frontier 帧 Gzip 压缩失败：{err}")))?;
         let compressed = encoder.finish().map_err(|err| {
             LarkPortError::Internal(format!("完成 Frontier 帧 Gzip 压缩流失败：{err}"))
         })?;
@@ -199,9 +199,7 @@ pub fn unwrap_ws_frame(raw: &[u8]) -> Result<UnwrappedWsFrame> {
 
     if is_json_declared {
         let val = serde_json::from_slice::<serde_json::Value>(&decompressed).map_err(|err| {
-            LarkPortError::InvalidArgument(format!(
-                "解析 Frontier JSON 控制帧失败：{err}"
-            ))
+            LarkPortError::InvalidArgument(format!("解析 Frontier JSON 控制帧失败：{err}"))
         })?;
         return Ok(UnwrappedWsFrame::JsonControl {
             frame,
@@ -236,9 +234,7 @@ pub fn decode_push_messages(payload: &[u8]) -> Result<im::PushMessagesRequest> {
 /// 解码 `cmd=134`（`messages.PushBatchCopyMessages`）数据包载荷。
 pub fn decode_batch_copy_messages(payload: &[u8]) -> Result<im::PushBatchCopyMessages> {
     im::PushBatchCopyMessages::decode(payload).map_err(|err| {
-        LarkPortError::InvalidArgument(format!(
-            "解码 PushBatchCopyMessages（cmd=134）失败：{err}"
-        ))
+        LarkPortError::InvalidArgument(format!("解码 PushBatchCopyMessages（cmd=134）失败：{err}"))
     })
 }
 
@@ -401,9 +397,7 @@ fn decompress_payload(payload: &[u8], encoding: Option<&str>) -> Result<Vec<u8>>
             let mut decoder = ZlibDecoder::new(payload);
             let mut out = Vec::new();
             decoder.read_to_end(&mut out).map_err(|err| {
-                LarkPortError::InvalidArgument(format!(
-                    "Frontier 帧 Zlib 解压失败：{err}"
-                ))
+                LarkPortError::InvalidArgument(format!("Frontier 帧 Zlib 解压失败：{err}"))
             })?;
             Ok(out)
         }
@@ -417,9 +411,7 @@ fn decompress_payload(payload: &[u8], encoding: Option<&str>) -> Result<Vec<u8>>
             DeflateDecoder::new(payload)
                 .read_to_end(&mut raw_out)
                 .map_err(|err| {
-                    LarkPortError::InvalidArgument(format!(
-                        "Frontier 帧 Deflate 解压失败：{err}"
-                    ))
+                    LarkPortError::InvalidArgument(format!("Frontier 帧 Deflate 解压失败：{err}"))
                 })?;
             Ok(raw_out)
         }

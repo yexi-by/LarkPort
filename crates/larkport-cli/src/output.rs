@@ -1,10 +1,9 @@
 use std::io::{self, Write};
 
 use larkport_types::{
-    AccountSummary, AccountsResponse, ChatDetail, ChatListResponse, CreateP2pResponse,
-    EventData, EventEnvelope, ForwardResponse, HealthResponse, HistoryResponse, NormalizedMessage,
-    OkResponse, QrLoginPollResponse, RawRpcResponse, SearchResponse, SendMessageResponse,
-    StatusResponse,
+    AccountSummary, AccountsResponse, ChatDetail, ChatListResponse, CreateP2pResponse, EventData,
+    EventEnvelope, ForwardResponse, HealthResponse, HistoryResponse, NormalizedMessage, OkResponse,
+    QrLoginPollResponse, RawRpcResponse, SearchResponse, SendMessageResponse, StatusResponse,
 };
 use serde::Serialize;
 
@@ -51,7 +50,11 @@ impl CliIo {
     /// 将值序列化为单行合法 JSON 并写入 `stdout`。
     pub fn write_json<T: Serialize>(&mut self, value: &T) -> CliResult<()> {
         let serialized = serde_json::to_string(value).map_err(|err| {
-            CliError::business("INTERNAL_ERROR", format!("JSON 输出序列化失败：{err}"), false)
+            CliError::business(
+                "INTERNAL_ERROR",
+                format!("JSON 输出序列化失败：{err}"),
+                false,
+            )
         })?;
         self.write_stdout_line(&serialized)
             .map_err(|err| map_stdout_io_err(&err))
@@ -187,11 +190,8 @@ pub fn print_qr_login_result(
         return io.write_json(resp);
     }
     if let Some(acc) = &resp.account {
-        io.write_stdout_line(&format!(
-            "登录已确认：{}",
-            format_account_line(acc)
-        ))
-        .map_err(|e| map_stdout_io_err(&e))
+        io.write_stdout_line(&format!("登录已确认：{}", format_account_line(acc)))
+            .map_err(|e| map_stdout_io_err(&e))
     } else {
         io.write_stdout_line(&format!("登录已确认（会话 {}）", resp.session_id))
             .map_err(|e| map_stdout_io_err(&e))
@@ -223,7 +223,11 @@ pub fn print_config_show(io: &mut CliIo, out: &ConfigShowOutput, json: bool) -> 
         io.write_stdout_line(&format!(
             "[{name}]{active} 地址={} 令牌={} 默认账号={} 超时={}秒",
             view.url,
-            if view.token.is_empty() { "（未设置）" } else { &view.token },
+            if view.token.is_empty() {
+                "（未设置）"
+            } else {
+                &view.token
+            },
             view.default_account.as_deref().unwrap_or("（未设置）"),
             view.timeout_sec
         ))
@@ -250,7 +254,10 @@ pub fn print_config_mutation(
         } else {
             &out.settings.token
         },
-        out.settings.default_account.as_deref().unwrap_or("（未设置）"),
+        out.settings
+            .default_account
+            .as_deref()
+            .unwrap_or("（未设置）"),
         out.settings.timeout_sec
     ))
     .map_err(|e| map_stdout_io_err(&e))
@@ -334,8 +341,12 @@ pub fn print_p2p(io: &mut CliIo, resp: &CreateP2pResponse, json: bool) -> CliRes
     if json {
         return io.write_json(resp);
     }
-    io.write_stdout_line(&format!("会话 chat_id={} {}", resp.chat_id, format_chat_line(&resp.chat)))
-        .map_err(|e| map_stdout_io_err(&e))
+    io.write_stdout_line(&format!(
+        "会话 chat_id={} {}",
+        resp.chat_id,
+        format_chat_line(&resp.chat)
+    ))
+    .map_err(|e| map_stdout_io_err(&e))
 }
 
 pub fn print_send_response(

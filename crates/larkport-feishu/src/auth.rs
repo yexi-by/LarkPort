@@ -48,11 +48,7 @@ impl FeishuQrLoginDriver {
 
     /// 覆写指定 [`Region`] 的上游端点（主要用于本地 mock 测试）。
     #[must_use]
-    pub fn with_endpoints_override(
-        mut self,
-        region: Region,
-        overrides: EndpointOverrides,
-    ) -> Self {
+    pub fn with_endpoints_override(mut self, region: Region, overrides: EndpointOverrides) -> Self {
         self.overrides.insert(region, overrides);
         self
     }
@@ -99,12 +95,12 @@ impl FeishuQrLoginDriver {
             .fetch_web_user_profile(&ep, &cookie_header, &mut cookies)
             .await?;
 
-        let user_id = fetched_uid.or(hint_user_id).ok_or_else(|| {
-            LarkPortError::Upstream {
+        let user_id = fetched_uid
+            .or(hint_user_id)
+            .ok_or_else(|| LarkPortError::Upstream {
                 message: "登录后无法确定飞书 user_id".to_owned(),
                 retryable: false,
-            }
-        })?;
+            })?;
         let user_name = fetched_uname.or(hint_user_name);
 
         // 3. 手动跟随同根域重定向拉取 Messenger 页面，保留 Cookie 以准确提取 `__frontierConfig.appKey` 与 `teaAppId`。
@@ -441,13 +437,10 @@ impl QrLoginDriver for FeishuQrLoginDriver {
             req = req.header(COOKIE, format_cookie_map(&cookies));
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|err| LarkPortError::Upstream {
-                message: format!("qrlogin/polling 请求失败：{err}"),
-                retryable: true,
-            })?;
+        let resp = req.send().await.map_err(|err| LarkPortError::Upstream {
+            message: format!("qrlogin/polling 请求失败：{err}"),
+            retryable: true,
+        })?;
 
         merge_set_cookie_headers(resp.headers(), &mut cookies);
         if let Ok(mut guard) = self.qr_cookies.lock() {
@@ -509,14 +502,10 @@ impl QrLoginDriver for FeishuQrLoginDriver {
                     }
                 }
 
-                let hint_uid = extract_str_paths(
-                    &json,
-                    &["/data/user_id", "/data/user/id", "/user_id"],
-                );
-                let hint_uname = extract_str_paths(
-                    &json,
-                    &["/data/user_name", "/data/user/name", "/user_name"],
-                );
+                let hint_uid =
+                    extract_str_paths(&json, &["/data/user_id", "/data/user/id", "/user_id"]);
+                let hint_uname =
+                    extract_str_paths(&json, &["/data/user_name", "/data/user/name", "/user_name"]);
 
                 let creds = self
                     .finalize_credentials(session.region, cookies, hint_uid, hint_uname)

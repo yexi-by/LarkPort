@@ -72,13 +72,8 @@ pub fn decode_message_content_full(
     is_msg_encrypted: bool,
 ) -> Result<(MessageType, MessageContent)> {
     let normalized_type = map_message_type(msg_type);
-    let content = decode_message_content_inner(
-        msg_type,
-        content_bytes,
-        self_user_id,
-        is_msg_encrypted,
-        0,
-    )?;
+    let content =
+        decode_message_content_inner(msg_type, content_bytes, self_user_id, is_msg_encrypted, 0)?;
     Ok((normalized_type, content))
 }
 
@@ -189,9 +184,8 @@ fn decode_post_content(
     self_user_id: &str,
     is_msg_encrypted: bool,
 ) -> Result<MessageContent> {
-    let decoded = im::PostContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 PostContent 失败：{err}"))
-    })?;
+    let decoded = im::PostContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 PostContent 失败：{err}")))?;
     let title = non_empty(&decoded.title);
     let rt_ref = decoded
         .rich_text
@@ -290,9 +284,8 @@ fn decode_image_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<
         });
     }
 
-    let raw = im::ImageContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 ImageContent 失败：{err}"))
-    })?;
+    let raw = im::ImageContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 ImageContent 失败：{err}")))?;
 
     let v1_meta = raw.image.as_ref().and_then(|set| {
         set.origin
@@ -332,10 +325,12 @@ fn decode_image_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<
         .as_ref()
         .map(crate::richtext::image_set_v2_dimensions)
         .unwrap_or((None, None));
-    let width = v2_width
-        .or_else(|| v1_meta.and_then(|m| positive_u32(m.width).or_else(|| positive_u32(m.secure_width))));
-    let height = v2_height
-        .or_else(|| v1_meta.and_then(|m| positive_u32(m.height).or_else(|| positive_u32(m.secure_height))));
+    let width = v2_width.or_else(|| {
+        v1_meta.and_then(|m| positive_u32(m.width).or_else(|| positive_u32(m.secure_width)))
+    });
+    let height = v2_height.or_else(|| {
+        v1_meta.and_then(|m| positive_u32(m.height).or_else(|| positive_u32(m.secure_height)))
+    });
     let size = if raw.origin_size > 0 {
         Some(raw.origin_size)
     } else {
@@ -365,9 +360,8 @@ fn decode_image_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<
 }
 
 fn decode_file_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<MessageContent> {
-    let decoded = im::FileContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 FileContent 失败：{err}"))
-    })?;
+    let decoded = im::FileContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 FileContent 失败：{err}")))?;
     let filename = non_empty(&decoded.name);
     let summary = match &filename {
         Some(name) => format!("[文件 #1: {name}]"),
@@ -396,9 +390,8 @@ fn decode_file_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<M
 }
 
 fn decode_media_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<MessageContent> {
-    let decoded = im::MediaContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 MediaContent 失败：{err}"))
-    })?;
+    let decoded = im::MediaContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 MediaContent 失败：{err}")))?;
     let filename = non_empty(&decoded.name);
     let summary = match &filename {
         Some(name) => format!("[视频 #1: {name}]"),
@@ -431,9 +424,8 @@ fn decode_media_content(content_bytes: &[u8], is_msg_encrypted: bool) -> Result<
 }
 
 fn decode_audio_content(content_bytes: &[u8]) -> Result<MessageContent> {
-    let decoded = im::AudioContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 AudioContent 失败：{err}"))
-    })?;
+    let decoded = im::AudioContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 AudioContent 失败：{err}")))?;
     let recognized = decoded
         .audio_recognition
         .as_ref()
@@ -692,9 +684,8 @@ fn decode_system_content(content_bytes: &[u8]) -> Result<MessageContent> {
         });
     }
 
-    let raw = im::SystemContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 SystemContent 失败：{err}"))
-    })?;
+    let raw = im::SystemContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 SystemContent 失败：{err}")))?;
     let mut rendered = if !raw.message_template.trim().is_empty() {
         raw.message_template
     } else {
@@ -732,9 +723,8 @@ fn decode_email_content(
             ..Default::default()
         });
     }
-    let raw = im::EmailContent::decode(content_bytes).map_err(|err| {
-        LarkPortError::InvalidArgument(format!("解码 EmailContent 失败：{err}"))
-    })?;
+    let raw = im::EmailContent::decode(content_bytes)
+        .map_err(|err| LarkPortError::InvalidArgument(format!("解码 EmailContent 失败：{err}")))?;
     let rich_body = raw
         .rich_text
         .as_ref()
@@ -780,10 +770,7 @@ fn decode_share_group_chat_content(content_bytes: &[u8]) -> Result<MessageConten
     let chat_id = if !raw.chat_id.trim().is_empty() {
         raw.chat_id.as_str()
     } else {
-        raw.chat
-            .as_ref()
-            .map(|c| c.id.as_str())
-            .unwrap_or_default()
+        raw.chat.as_ref().map(|c| c.id.as_str()).unwrap_or_default()
     };
     Ok(MessageContent {
         title: non_empty(name),

@@ -19,6 +19,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ---- 阶段 2：最小化非 root 运行时 ----
 FROM debian:bookworm-slim AS runtime
 
+LABEL org.opencontainers.image.title="LarkPort" \
+      org.opencontainers.image.description="面向通用 AI Agent 的个人飞书 / Lark 双向通信端口" \
+      org.opencontainers.image.source="https://github.com/yexi-by/LarkPort" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0"
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
