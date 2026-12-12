@@ -140,6 +140,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: release-*
           merge-multiple: true
 
       - name: 生成 SHA256 校验清单
