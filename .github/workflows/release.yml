@@ -13,51 +13,25 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   prepare:
-    name: 解析发布版本与镜像目标
+    name: 解析发布版本
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
-      major_minor: ${{ steps.meta.outputs.major_minor }}
-      ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
-      dockerhub_enabled: ${{ steps.meta.outputs.dockerhub_enabled }}
-      dockerhub_image: ${{ steps.meta.outputs.dockerhub_image }}
     steps:
-      - name: 计算版本与镜像元数据
+      - name: 解析目标 Tag
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
-          REPO_LOWER: ${{ github.repository }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           TAG="${INPUT_TAG:-$REF_NAME}"
-          VERSION="${TAG#v}"
-          MAJOR_MINOR="$(echo "$VERSION" | awk -F. '{if (NF>=2) print $1"."$2; else print $0}')"
-          OWNER_LOWER="$(echo "${REPO_LOWER%%/*}" | tr '[:upper:]' '[:lower:]')"
-          GHCR_IMAGE="ghcr.io/${OWNER_LOWER}/larkport"
-
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "major_minor=${MAJOR_MINOR}" >> "$GITHUB_OUTPUT"
-          echo "ghcr_image=${GHCR_IMAGE}" >> "$GITHUB_OUTPUT"
-
-          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
-            DOCKERHUB_USER_LOWER="$(echo "$DOCKERHUB_USERNAME" | tr '[:upper:]' '[:lower:]')"
-            echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
-            echo "dockerhub_image=${DOCKERHUB_USER_LOWER}/larkport" >> "$GITHUB_OUTPUT"
-          else
-            echo "dockerhub_enabled=false" >> "$GITHUB_OUTPUT"
-            echo "dockerhub_image=" >> "$GITHUB_OUTPUT"
-          fi
 
   build-binaries:
     name: 构建 ${{ matrix.platform }}
@@ -156,140 +130,3 @@ jobs:
           files: |
             dist/larkport-*
             dist/SHA256SUMS.txt
-
-  build-docker:
-    name: 构建 Docker 镜像（${{ matrix.platform }}）
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            arch: amd64
-            os: ubuntu-latest
-          - platform: linux/arm64
-            arch: arm64
-            os: ubuntu-24.04-arm
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: 初始化 Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: 登录 GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 登录 Docker Hub（已配置凭据时）
-        if: needs.prepare.outputs.dockerhub_enabled == 'true'
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: 构建并按 Digest 推送 GHCR 架构镜像
-        id: build-ghcr
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ needs.prepare.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=docker-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
-
-      - name: 按 Digest 推送 Docker Hub 架构镜像（已配置凭据时）
-        if: needs.prepare.outputs.dockerhub_enabled == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ needs.prepare.outputs.dockerhub_image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=docker-${{ matrix.arch }}
-
-      - name: 导出架构 Digest
-        run: |
-          mkdir -p /tmp/digests
-          digest="${{ steps.build-ghcr.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-
-      - name: 上传架构 Digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: digests-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-
-  merge-docker-manifest:
-    name: 合并多架构镜像清单
-    needs: [prepare, build-docker]
-    runs-on: ubuntu-latest
-    steps:
-      - name: 下载全部架构 Digest
-        uses: actions/download-artifact@v4
-        with:
-          path: /tmp/digests
-          pattern: digests-*
-          merge-multiple: true
-
-      - name: 初始化 Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: 登录 GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 合并并推送 GHCR 多架构标签
-        working-directory: /tmp/digests
-        env:
-          IMAGE: ${{ needs.prepare.outputs.ghcr_image }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          MAJOR_MINOR: ${{ needs.prepare.outputs.major_minor }}
-        run: |
-          SOURCES=()
-          for f in *; do
-            SOURCES+=("${IMAGE}@sha256:${f}")
-          done
-          docker buildx imagetools create \
-            -t "${IMAGE}:${TAG}" \
-            -t "${IMAGE}:${VERSION}" \
-            -t "${IMAGE}:${MAJOR_MINOR}" \
-            -t "${IMAGE}:latest" \
-            "${SOURCES[@]}"
-
-      - name: 登录 Docker Hub（已配置凭据时）
-        if: needs.prepare.outputs.dockerhub_enabled == 'true'
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: 合并并推送 Docker Hub 多架构标签
-        if: needs.prepare.outputs.dockerhub_enabled == 'true'
-        working-directory: /tmp/digests
-        env:
-          IMAGE: ${{ needs.prepare.outputs.dockerhub_image }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          MAJOR_MINOR: ${{ needs.prepare.outputs.major_minor }}
-        run: |
-          SOURCES=()
-          for f in *; do
-            SOURCES+=("${IMAGE}@sha256:${f}")
-          done
-          docker buildx imagetools create \
-            -t "${IMAGE}:${TAG}" \
-            -t "${IMAGE}:${VERSION}" \
-            -t "${IMAGE}:${MAJOR_MINOR}" \
-            -t "${IMAGE}:latest" \
-            "${SOURCES[@]}"

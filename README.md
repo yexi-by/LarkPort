@@ -68,16 +68,11 @@ mkdir -p data
 cp config/server.example.toml data/server.toml
 ```
 
-### 2. 拉取公开镜像或源码构建启动
+### 2. 构建并启动容器
 
-推荐直接拉取多架构公开镜像（支持 `linux/amd64` 与 `linux/arm64`，免去本机 Rust 编译），运行时使用非 root `larkport` 用户、`read_only: true` 只读根文件系统，并将持久化数据挂载至 `/data`：
+Dockerfile 采用多阶段纯 Rust 构建（协议编译基于纯 Rust `protox`，无需安装系统 `protoc`），运行时使用非 root `larkport` 用户、`read_only: true` 只读根文件系统，并将持久化数据挂载至 `/data`：
 
 ```bash
-# 方式 A：直接拉取公开镜像启动（推荐）
-docker compose pull
-docker compose up -d
-
-# 方式 B：从当前仓库源码本地构建启动（纯 Rust protox，无需安装系统 protoc）
 docker compose up -d --build
 ```
 
