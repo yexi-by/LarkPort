@@ -29,9 +29,9 @@ pub use frame::{
     wrap_packet_frame_with_options,
 };
 pub use normalize::{
-    is_raw_message_recalled, normalize_chat, normalize_chatter, normalize_message,
-    normalize_message_with_entities, raw_message_chat_id, raw_message_created_ts,
-    raw_message_updated_ts,
+    is_raw_message_recalled, normalize_chat, normalize_chatter, normalize_contact_chatter,
+    normalize_message, normalize_message_with_entities, normalize_user_profile,
+    raw_message_chat_id, raw_message_created_ts, raw_message_updated_ts,
 };
 pub use registry::{CmdMapFile, CommandSpec, DynamicRegistry};
 pub use richtext::{

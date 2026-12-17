@@ -102,6 +102,15 @@ pub enum Commands {
     /// 将消息附件或图片下载到本地磁盘
     Download(DownloadArgs),
 
+    /// 拉取当前账号的飞书外部联系人列表
+    Contacts(ContactsArgs),
+
+    /// 查询指定用户的完整飞书资料页
+    Profile(ProfileArgs),
+
+    /// 设置或清空指定联系人的飞书备注名
+    Alias(AliasArgs),
+
     /// 通过动态 Protobuf 反射调用任意 /im/gateway/ 网关命令
     #[command(name = "raw-rpc")]
     RawRpc(RawRpcArgs),
@@ -511,6 +520,36 @@ pub struct DownloadArgs {
     /// 本地保存文件路径
     #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct ContactsArgs {
+    /// 最多返回的联系人数（默认 200，上限 2000）
+    #[arg(long)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    /// 目标飞书用户 ID
+    pub user_id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct AliasArgs {
+    /// 目标飞书用户 ID
+    pub user_id: String,
+
+    /// 要设置的备注名（传入空字符串可清空备注）
+    pub alias: String,
+
+    /// 可选备忘说明文本（设置时改用 PatchUserMemo 接口同步写入）
+    #[arg(long)]
+    pub memo: Option<String>,
+
+    /// 可选联系人令牌（部分外部联系人场景由资料页返回）
+    #[arg(long = "contact-token")]
+    pub contact_token: Option<String>,
 }
 
 #[derive(Debug, Args)]

@@ -11,15 +11,16 @@ use crate::account::{
     QrLoginStartRequest, QrLoginStartResponse, QrLoginStatus,
 };
 use crate::api::{
-    ChatListQuery, ChatListResponse, CreateP2pRequest, CreateP2pResponse, EventReplayQuery,
-    EventReplayResponse, ForwardRequest, ForwardResponse, HistoryQuery, HistoryResponse,
-    MarkReadRequest, MediaDownloadData, MediaDownloadQuery, MediaUploadKind, MediaUploadResponse,
-    RawRpcRequest, RawRpcResponse, ReactionRequest, RecallRequest, SearchQuery, SearchResponse,
-    SendMessageRequest, SendMessageResponse, StatusResponse,
+    ChatListQuery, ChatListResponse, ContactsQuery, ContactsResponse, CreateP2pRequest,
+    CreateP2pResponse, EventReplayQuery, EventReplayResponse, ForwardRequest, ForwardResponse,
+    HistoryQuery, HistoryResponse, MarkReadRequest, MediaDownloadData, MediaDownloadQuery,
+    MediaUploadKind, MediaUploadResponse, RawRpcRequest, RawRpcResponse, ReactionRequest,
+    RecallRequest, SearchQuery, SearchResponse, SendMessageRequest, SendMessageResponse,
+    StatusResponse, UpdateUserAliasRequest, UpdateUserAliasResponse, UserProfileResponse,
 };
 use crate::error::Result;
 use crate::event::{DeliveryMode, EventEnvelope};
-use crate::message::{ChatDetail, ChatterInfo, NormalizedMessage};
+use crate::message::{ChatDetail, ChatterInfo, NormalizedMessage, UserProfileDetail};
 use crate::region::Region;
 
 /// 由核心会话管理器维护的活跃上游扫码登录句柄。
@@ -169,6 +170,21 @@ pub trait FeishuAccountClient: Send + Sync {
         media_key: &str,
     ) -> Result<MediaDownloadData>;
 
+    /// 分页拉取当前账号的外部联系人列表（`chats.PullContactsRequest`）。
+    async fn pull_contacts(&self, limit: usize) -> Result<ContactsResponse>;
+
+    /// 拉取指定用户的完整飞书资料页（`users.PullUserProfileRequest`）。
+    async fn pull_user_profile(&self, user_id: &str) -> Result<UserProfileDetail>;
+
+    /// 设置或清空指定联系人的飞书备注名与备忘信息（`users.PutUserAliasRequest` / `users.PatchUserMemoRequest`）。
+    async fn set_user_alias(
+        &self,
+        user_id: &str,
+        alias: &str,
+        memo_text: Option<&str>,
+        contact_token: Option<&str>,
+    ) -> Result<()>;
+
     /// 基于 `prost-reflect` 的动态 RPC 透传通道。
     async fn raw_rpc(&self, command: &str, payload: serde_json::Value) -> Result<RawRpcResponse>;
 }
@@ -277,6 +293,20 @@ pub trait LarkPortEngine: Send + Sync {
     ) -> Result<MediaUploadResponse>;
 
     async fn download_media(&self, query: MediaDownloadQuery) -> Result<MediaDownloadData>;
+
+    async fn list_contacts(&self, query: ContactsQuery) -> Result<ContactsResponse>;
+
+    async fn get_user_profile(
+        &self,
+        account_id: Option<&str>,
+        user_id: &str,
+    ) -> Result<UserProfileResponse>;
+
+    async fn set_user_alias(
+        &self,
+        user_id: &str,
+        req: UpdateUserAliasRequest,
+    ) -> Result<UpdateUserAliasResponse>;
 
     async fn raw_rpc(&self, req: RawRpcRequest) -> Result<RawRpcResponse>;
 }

@@ -1,9 +1,10 @@
 use std::io::{self, Write};
 
 use larkport_types::{
-    AccountSummary, AccountsResponse, ChatDetail, ChatListResponse, CreateP2pResponse, EventData,
-    EventEnvelope, ForwardResponse, HealthResponse, HistoryResponse, NormalizedMessage, OkResponse,
-    QrLoginPollResponse, RawRpcResponse, SearchResponse, SendMessageResponse, StatusResponse,
+    AccountSummary, AccountsResponse, ChatDetail, ChatListResponse, ContactsResponse,
+    CreateP2pResponse, EventData, EventEnvelope, ForwardResponse, HealthResponse, HistoryResponse,
+    NormalizedMessage, OkResponse, QrLoginPollResponse, RawRpcResponse, SearchResponse,
+    SendMessageResponse, StatusResponse, UpdateUserAliasResponse, UserProfileResponse,
 };
 use serde::Serialize;
 
@@ -395,6 +396,57 @@ pub fn print_download(io: &mut CliIo, out: &DownloadOutput, json: bool) -> CliRe
     io.write_stdout_line(&format!(
         "已下载 {} 字节到 {}（{}）",
         out.bytes, out.path, out.mime
+    ))
+    .map_err(|e| map_stdout_io_err(&e))
+}
+
+pub fn print_contacts(io: &mut CliIo, resp: &ContactsResponse, json: bool) -> CliResult<()> {
+    if json {
+        return io.write_json(resp);
+    }
+    if resp.contacts.is_empty() {
+        return io
+            .write_stdout_line("（暂无外部联系人）")
+            .map_err(|e| map_stdout_io_err(&e));
+    }
+    for c in &resp.contacts {
+        let name = c.name.as_deref().unwrap_or("-");
+        let en = c.en_name.as_deref().unwrap_or("-");
+        let alias = c.alias.as_deref().unwrap_or("-");
+        io.write_stdout_line(&format!(
+            "{}  name={}  en_name={}  alias={}",
+            c.user_id, name, en, alias
+        ))
+        .map_err(|e| map_stdout_io_err(&e))?;
+    }
+    Ok(())
+}
+
+pub fn print_profile(io: &mut CliIo, resp: &UserProfileResponse, json: bool) -> CliResult<()> {
+    if json {
+        return io.write_json(resp);
+    }
+    let p = &resp.profile;
+    io.write_stdout_line(&format!(
+        "user_id={}  name={}  en_name={}  alias={}  tenant={}  dept={}  friend={}",
+        p.user_id,
+        p.name.as_deref().unwrap_or("-"),
+        p.en_name.as_deref().unwrap_or("-"),
+        p.alias.as_deref().unwrap_or("-"),
+        p.tenant_name.as_deref().unwrap_or("-"),
+        p.department_name.as_deref().unwrap_or("-"),
+        p.is_friend,
+    ))
+    .map_err(|e| map_stdout_io_err(&e))
+}
+
+pub fn print_alias(io: &mut CliIo, resp: &UpdateUserAliasResponse, json: bool) -> CliResult<()> {
+    if json {
+        return io.write_json(resp);
+    }
+    io.write_stdout_line(&format!(
+        "已更新备注 user_id={} alias={}",
+        resp.user_id, resp.alias
     ))
     .map_err(|e| map_stdout_io_err(&e))
 }

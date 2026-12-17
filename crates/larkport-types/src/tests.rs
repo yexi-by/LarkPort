@@ -701,6 +701,38 @@ impl FeishuAccountClient for MockClient {
             size: 5,
         })
     }
+    async fn pull_contacts(&self, _limit: usize) -> Result<ContactsResponse> {
+        Ok(ContactsResponse::default())
+    }
+    async fn pull_user_profile(&self, user_id: &str) -> Result<UserProfileDetail> {
+        Ok(UserProfileDetail {
+            user_id: user_id.to_owned(),
+            name: Some("测试用户".to_owned()),
+            en_name: None,
+            alias: None,
+            department_name: None,
+            tenant_id: None,
+            tenant_name: None,
+            description: None,
+            email: None,
+            city: None,
+            employee_id: None,
+            is_friend: true,
+            is_resigned: false,
+            contact_token: None,
+            international_name: std::collections::BTreeMap::new(),
+            custom_fields: std::collections::BTreeMap::new(),
+        })
+    }
+    async fn set_user_alias(
+        &self,
+        _user_id: &str,
+        _alias: &str,
+        _memo_text: Option<&str>,
+        _contact_token: Option<&str>,
+    ) -> Result<()> {
+        Ok(())
+    }
     async fn raw_rpc(&self, command: &str, payload: serde_json::Value) -> Result<RawRpcResponse> {
         Ok(RawRpcResponse {
             command: command.to_owned(),
@@ -907,6 +939,46 @@ impl LarkPortEngine for MockEngine {
             filename: None,
             mime: "application/octet-stream".to_owned(),
             size: 0,
+        })
+    }
+    async fn list_contacts(&self, _query: ContactsQuery) -> Result<ContactsResponse> {
+        Ok(ContactsResponse::default())
+    }
+    async fn get_user_profile(
+        &self,
+        _account_id: Option<&str>,
+        user_id: &str,
+    ) -> Result<UserProfileResponse> {
+        Ok(UserProfileResponse {
+            profile: UserProfileDetail {
+                user_id: user_id.to_owned(),
+                name: Some("测试用户".to_owned()),
+                en_name: None,
+                alias: None,
+                department_name: None,
+                tenant_id: None,
+                tenant_name: None,
+                description: None,
+                email: None,
+                city: None,
+                employee_id: None,
+                is_friend: true,
+                is_resigned: false,
+                contact_token: None,
+                international_name: std::collections::BTreeMap::new(),
+                custom_fields: std::collections::BTreeMap::new(),
+            },
+        })
+    }
+    async fn set_user_alias(
+        &self,
+        user_id: &str,
+        req: UpdateUserAliasRequest,
+    ) -> Result<UpdateUserAliasResponse> {
+        Ok(UpdateUserAliasResponse {
+            ok: true,
+            user_id: user_id.to_owned(),
+            alias: req.alias,
         })
     }
     async fn raw_rpc(&self, req: RawRpcRequest) -> Result<RawRpcResponse> {

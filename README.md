@@ -140,11 +140,14 @@ larkport accounts list --json
 面向 Agent 或脚本调用时统一附加 `--json`（`stdout` 仅输出合法 JSON/NDJSON，日志均在 `stderr`）：
 
 ```bash
-# 查询会话、打开单聊与拉取历史消息
+# 查询会话、单聊、历史消息、联系人与资料备注
 larkport chats --refresh --query "研发" --json
 larkport p2p <user_id> --json
 larkport history <chat_id> --limit 20 --json
 larkport search "报错" --scope messages --json
+larkport contacts --limit 500 --json
+larkport profile <user_id> --json
+larkport alias <user_id> "<备注名>" --json
 
 # 发送文本、Markdown、@人、图片、文件或个人名片
 larkport send --chat <chat_id> --text "定位完成" --json

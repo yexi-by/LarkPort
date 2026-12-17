@@ -341,6 +341,81 @@
       "source": "baseline"
     },
     {
+      "cmd": 5008,
+      "name": "PullContacts",
+      "aliases": [
+        "chats.PullContactsRequest",
+        "PullContactsRequest",
+        "chats.PullContacts"
+      ],
+      "direction": "rpc",
+      "category": "contact",
+      "request_type": "larkport.im.v1.PullContactsRequest",
+      "response_type": "larkport.im.v1.PullContactsResponse",
+      "description": "分页拉取当前账号的外部联系人列表",
+      "source": "baseline"
+    },
+    {
+      "cmd": 5017,
+      "name": "PullUserProfile",
+      "aliases": [
+        "users.PullUserProfileRequest",
+        "PullUserProfileRequest",
+        "users.PullUserProfile"
+      ],
+      "direction": "rpc",
+      "category": "user",
+      "request_type": "larkport.im.v1.PullUserProfileRequest",
+      "response_type": "larkport.im.v1.PullUserProfileResponse",
+      "description": "拉取指定用户的完整飞书资料页",
+      "source": "baseline"
+    },
+    {
+      "cmd": 5026,
+      "name": "BatchPullUserProfile",
+      "aliases": [
+        "users.BatchPullUserProfileRequest",
+        "BatchPullUserProfileRequest",
+        "users.BatchPullUserProfile"
+      ],
+      "direction": "rpc",
+      "category": "user",
+      "request_type": "larkport.im.v1.BatchPullUserProfileRequest",
+      "response_type": "larkport.im.v1.BatchPullUserProfileResponse",
+      "description": "批量拉取指定用户的飞书资料页",
+      "source": "baseline"
+    },
+    {
+      "cmd": 5036,
+      "name": "PatchUserMemo",
+      "aliases": [
+        "users.PatchUserMemoRequest",
+        "PatchUserMemoRequest",
+        "users.PatchUserMemo"
+      ],
+      "direction": "rpc",
+      "category": "user",
+      "request_type": "larkport.im.v1.PatchUserMemoRequest",
+      "response_type": "larkport.im.v1.PatchUserMemoResponse",
+      "description": "更新联系人的备注名与备忘信息",
+      "source": "baseline"
+    },
+    {
+      "cmd": 5400,
+      "name": "PutUserAlias",
+      "aliases": [
+        "users.PutUserAliasRequest",
+        "PutUserAliasRequest",
+        "users.PutUserAlias"
+      ],
+      "direction": "rpc",
+      "category": "user",
+      "request_type": "larkport.im.v1.PutUserAliasRequest",
+      "response_type": "larkport.im.v1.PutUserAliasResponse",
+      "description": "设置或清空指定联系人的飞书备注名",
+      "source": "baseline"
+    },
+    {
       "cmd": 6000,
       "name": "PushSid",
       "aliases": [

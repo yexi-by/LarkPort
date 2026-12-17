@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use larkport_types::{
-    ChatDetail, ChatSummary, ChatType, ChatterInfo, ChatterType, MessageContent, MessageFlags,
-    NormalizedMessage, SenderSummary, ThreadInfo, ThreadScope,
+    ChatDetail, ChatSummary, ChatType, ChatterInfo, ChatterType, ContactDetail, MessageContent,
+    MessageFlags, NormalizedMessage, SenderSummary, ThreadInfo, ThreadScope, UserProfileDetail,
 };
 use tracing::warn;
 
@@ -247,6 +249,80 @@ pub fn normalize_chatter(raw: &im::Chatter) -> ChatterInfo {
         chatter_id: raw.id.clone(),
         name: chatter_display_name(raw),
         chatter_type: map_chatter_type(raw.chatter_type),
+    }
+}
+
+/// 将 Protobuf [`im::Chatter`] 转换为完整联系人摘要 [`ContactDetail`]。
+#[must_use]
+pub fn normalize_contact_chatter(raw: &im::Chatter) -> ContactDetail {
+    let email = non_empty(&raw.email).or_else(|| non_empty(&raw.enterprise_email));
+    ContactDetail {
+        user_id: raw.id.clone(),
+        chatter_type: map_chatter_type(raw.chatter_type),
+        name: non_empty(&raw.name),
+        en_name: non_empty(&raw.en_us_name),
+        alias: non_empty(&raw.alias),
+        another_name: non_empty(&raw.another_name),
+        description: non_empty(&raw.description),
+        email,
+        tenant_id: non_empty(&raw.tenant_id),
+    }
+}
+
+/// 将 Protobuf [`im::PullUserProfileResponse`] 转换为 [`UserProfileDetail`]。
+#[must_use]
+pub fn normalize_user_profile(
+    fallback_user_id: &str,
+    raw: &im::PullUserProfileResponse,
+) -> UserProfileDetail {
+    let user_id = if raw.target_user_id > 0 {
+        raw.target_user_id.to_string()
+    } else {
+        fallback_user_id.trim().to_owned()
+    };
+    let tenant_name = non_empty(&raw.tenant_name).or_else(|| {
+        raw.tenant_i18n_name
+            .as_ref()
+            .and_then(|v| non_empty(&v.default_val))
+    });
+    let city = non_empty(&raw.city).or_else(|| {
+        raw.city_i18n_name
+            .as_ref()
+            .and_then(|v| non_empty(&v.default_val))
+    });
+    let international_name: BTreeMap<String, String> = raw
+        .i18n_info
+        .as_ref()
+        .map(|info| {
+            info.international_name
+                .iter()
+                .filter_map(|(k, v)| non_empty(v).map(|val| (k.clone(), val)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let custom_fields: BTreeMap<String, String> = raw
+        .custom_fields
+        .iter()
+        .filter_map(|(k, v)| non_empty(v).map(|val| (k.clone(), val)))
+        .collect();
+
+    UserProfileDetail {
+        user_id,
+        name: non_empty(&raw.name),
+        en_name: non_empty(&raw.en_name),
+        alias: non_empty(&raw.alias),
+        department_name: non_empty(&raw.department_name),
+        tenant_id: non_empty(&raw.tenant_id),
+        tenant_name,
+        description: non_empty(&raw.description),
+        email: non_empty(&raw.email),
+        city,
+        employee_id: non_empty(&raw.employee_id),
+        is_friend: raw.is_friend,
+        is_resigned: raw.is_resigned,
+        contact_token: non_empty(&raw.contact_token),
+        international_name,
+        custom_fields,
     }
 }
 

@@ -2,13 +2,14 @@ use std::time::Duration;
 
 use larkport_types::{
     AccountScopeQuery, AccountSummary, AccountsResponse, ChatListQuery, ChatListResponse,
-    CookieImportRequest, CreateP2pRequest, CreateP2pResponse, DeleteAccountQuery,
-    DeleteReactionQuery, EventReplayQuery, EventStreamQuery, ForwardRequest, ForwardResponse,
-    HealthResponse, HistoryQuery, HistoryResponse, MarkReadRequest, MediaDownloadQuery,
-    MediaUploadKind, MediaUploadResponse, NormalizedMessage, OkResponse, QrLoginPollQuery,
-    QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest, RawRpcResponse,
-    ReactionRequest, RecallRequest, SearchQuery, SearchResponse, SendMessageRequest,
-    SendMessageResponse, StatusResponse,
+    ContactsQuery, ContactsResponse, CookieImportRequest, CreateP2pRequest, CreateP2pResponse,
+    DeleteAccountQuery, DeleteReactionQuery, EventReplayQuery, EventStreamQuery, ForwardRequest,
+    ForwardResponse, HealthResponse, HistoryQuery, HistoryResponse, MarkReadRequest,
+    MediaDownloadQuery, MediaUploadKind, MediaUploadResponse, NormalizedMessage, OkResponse,
+    QrLoginPollQuery, QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse,
+    RawRpcRequest, RawRpcResponse, ReactionRequest, RecallRequest, SearchQuery, SearchResponse,
+    SendMessageRequest, SendMessageResponse, StatusResponse, UpdateUserAliasRequest,
+    UpdateUserAliasResponse, UserProfileResponse,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use reqwest::multipart::{Form, Part};
@@ -189,6 +190,21 @@ impl LarkPortClient {
             req = req.header(HEADER_IDEMPOTENCY_KEY, key);
         }
         let resp = req
+            .send()
+            .await
+            .map_err(|err| CliError::from_reqwest(&err))?;
+        self.parse_json_response(resp).await
+    }
+
+    async fn put_json<B, T>(&self, segments: &[&str], body: &B) -> CliResult<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        let url = self.endpoint(segments)?;
+        let resp = self
+            .apply_auth(self.http.put(url))
+            .json(body)
             .send()
             .await
             .map_err(|err| CliError::from_reqwest(&err))?;
@@ -461,6 +477,31 @@ impl LarkPortClient {
             .and_then(parse_content_disposition_filename);
 
         Ok((resp, mime, filename))
+    }
+
+    /// 调用 `GET /api/v1/contacts` 拉取当前账号的外部联系人列表。
+    pub async fn list_contacts(&self, query: &ContactsQuery) -> CliResult<ContactsResponse> {
+        self.get_json(&["contacts"], Some(query), true).await
+    }
+
+    /// 调用 `GET /api/v1/users/{user_id}/profile` 拉取指定用户的完整资料页。
+    pub async fn get_user_profile(
+        &self,
+        user_id: &str,
+        account: Option<String>,
+    ) -> CliResult<UserProfileResponse> {
+        let query = AccountScopeQuery { account };
+        self.get_json(&["users", user_id, "profile"], Some(&query), true)
+            .await
+    }
+
+    /// 调用 `PUT /api/v1/users/{user_id}/alias` 设置或清空联系人备注名。
+    pub async fn set_user_alias(
+        &self,
+        user_id: &str,
+        req: &UpdateUserAliasRequest,
+    ) -> CliResult<UpdateUserAliasResponse> {
+        self.put_json(&["users", user_id, "alias"], req).await
     }
 
     /// 调用 `POST /api/v1/raw/rpc` 透传执行原始网关命令。

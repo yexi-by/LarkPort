@@ -7,14 +7,16 @@ use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt as _};
 use larkport_proto::{
     DynamicRegistry, encode_send_message_request, im, map_message_type, normalize_chat,
-    normalize_chatter, normalize_message_with_entities, raw_message_created_ts,
+    normalize_chatter, normalize_contact_chatter, normalize_message_with_entities,
+    normalize_user_profile, raw_message_created_ts,
 };
 use larkport_types::{
     AccountCredentials, ChatDetail, ChatSummary, ChatType, ChatterInfo, ChatterType,
-    FeishuAccountClient, FeishuClientFactory, ForwardResponse, InboundFeishuEvent, LarkPortError,
-    MediaDownloadData, MediaUploadKind, MediaUploadResponse, MessageContent, MessageFlags,
-    MessageType, NormalizedMessage, RawRpcResponse, Region, Result, SearchResponse, SearchScope,
-    SearchUserHit, SendMessageRequest, SendMessageResponse, SenderSummary, ThreadInfo, async_trait,
+    ContactsResponse, FeishuAccountClient, FeishuClientFactory, ForwardResponse,
+    InboundFeishuEvent, LarkPortError, MediaDownloadData, MediaUploadKind, MediaUploadResponse,
+    MessageContent, MessageFlags, MessageType, NormalizedMessage, RawRpcResponse, Region, Result,
+    SearchResponse, SearchScope, SearchUserHit, SendMessageRequest, SendMessageResponse,
+    SenderSummary, ThreadInfo, UserProfileDetail, async_trait,
 };
 use prost::Message as _;
 use tokio::sync::{mpsc, watch};
@@ -23,11 +25,12 @@ use uuid::Uuid;
 use crate::FeishuConfig;
 use crate::endpoints::{EndpointOverrides, build_isolated_http_client};
 use crate::gateway::{
-    CMD_DELETE_MESSAGE, CMD_DELETE_REACTION, CMD_PULL_CHAT_CHATTERS, CMD_PULL_CHATS_BY_IDS,
-    CMD_PULL_CHATTERS_BY_IDS, CMD_PULL_FEED_CARDS, CMD_PULL_MESSAGES_BY_IDS,
-    CMD_PULL_MESSAGES_BY_POSITIONS, CMD_PUT_MERGE_FORWARD_MESSAGE, CMD_PUT_MESSAGE,
-    CMD_PUT_P2P_CHATS, CMD_PUT_REACTION, CMD_PUT_READ_MESSAGES, CMD_PUT_TRANSMIT_MESSAGE,
-    CMD_UNIVERSAL_SEARCH, call_gateway_packet,
+    CMD_DELETE_MESSAGE, CMD_DELETE_REACTION, CMD_PATCH_USER_MEMO, CMD_PULL_CHAT_CHATTERS,
+    CMD_PULL_CHATS_BY_IDS, CMD_PULL_CHATTERS_BY_IDS, CMD_PULL_CONTACTS, CMD_PULL_FEED_CARDS,
+    CMD_PULL_MESSAGES_BY_IDS, CMD_PULL_MESSAGES_BY_POSITIONS, CMD_PULL_USER_PROFILE,
+    CMD_PUT_MERGE_FORWARD_MESSAGE, CMD_PUT_MESSAGE, CMD_PUT_P2P_CHATS, CMD_PUT_REACTION,
+    CMD_PUT_READ_MESSAGES, CMD_PUT_TRANSMIT_MESSAGE, CMD_PUT_USER_ALIAS, CMD_UNIVERSAL_SEARCH,
+    call_gateway_packet,
 };
 use crate::media::{DEFAULT_UPLOAD_CHUNK_SIZE, MediaContext, download_media, upload_media};
 use crate::rate_limit::SendRateLimiter;
@@ -1122,6 +1125,153 @@ impl FeishuAccountClient for FeishuWebClient {
             default_chunk_size: self.upload_chunk_size,
         };
         download_media(&ctx, chat_id, msg_id, media_key).await
+    }
+
+    async fn pull_contacts(&self, limit: usize) -> Result<ContactsResponse> {
+        let max_items = limit.clamp(1, 2000);
+        let mut cursor: i64 = 0;
+        let mut has_more = false;
+        let mut seen_ids = HashSet::new();
+        let mut contacts = Vec::new();
+
+        for _page in 0..50 {
+            let remaining = max_items.saturating_sub(contacts.len());
+            if remaining == 0 {
+                break;
+            }
+            let req = im::PullContactsRequest {
+                count: i32::try_from(remaining.min(100)).unwrap_or(100),
+                cursor,
+                in_chat_id: String::new(),
+            };
+            let resp_pkt = call_gateway_packet(
+                &self.http_gateway,
+                &self.endpoints,
+                &self.credentials,
+                &self.account_id,
+                CMD_PULL_CONTACTS,
+                req.encode_to_vec(),
+                None,
+            )
+            .await?;
+            let resp =
+                im::PullContactsResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                    LarkPortError::Upstream {
+                        message: format!("解码 PullContactsResponse 失败：{err}"),
+                        retryable: false,
+                    }
+                })?;
+
+            let mut next_cursor = cursor;
+            for item in &resp.contacts {
+                if item.id > 0 {
+                    next_cursor = item.id;
+                }
+                if item.is_deleted {
+                    continue;
+                }
+                let Some(chatter) = item.chatter.as_ref() else {
+                    continue;
+                };
+                if chatter.id.trim().is_empty() || !seen_ids.insert(chatter.id.clone()) {
+                    continue;
+                }
+                contacts.push(normalize_contact_chatter(chatter));
+                if contacts.len() >= max_items {
+                    break;
+                }
+            }
+
+            has_more = resp.has_more;
+            if !has_more || resp.contacts.is_empty() || next_cursor == cursor {
+                break;
+            }
+            cursor = next_cursor;
+        }
+
+        Ok(ContactsResponse { contacts, has_more })
+    }
+
+    async fn pull_user_profile(&self, user_id: &str) -> Result<UserProfileDetail> {
+        let uid = user_id.trim();
+        let target_user_id = uid.parse::<i64>().map_err(|_| {
+            LarkPortError::InvalidArgument(format!("无效的 user_id '{uid}'：须为数字 ID"))
+        })?;
+        let req = im::PullUserProfileRequest {
+            target_user_id,
+            contact_token: String::new(),
+            is_self: uid == self.credentials.user_id,
+        };
+        let resp_pkt = call_gateway_packet(
+            &self.http_gateway,
+            &self.endpoints,
+            &self.credentials,
+            &self.account_id,
+            CMD_PULL_USER_PROFILE,
+            req.encode_to_vec(),
+            None,
+        )
+        .await?;
+        let resp =
+            im::PullUserProfileResponse::decode(resp_pkt.payload.as_slice()).map_err(|err| {
+                LarkPortError::Upstream {
+                    message: format!("解码 PullUserProfileResponse 失败：{err}"),
+                    retryable: false,
+                }
+            })?;
+        Ok(normalize_user_profile(uid, &resp))
+    }
+
+    async fn set_user_alias(
+        &self,
+        user_id: &str,
+        alias: &str,
+        memo_text: Option<&str>,
+        contact_token: Option<&str>,
+    ) -> Result<()> {
+        let uid = user_id.trim();
+        let target_id = uid.parse::<i64>().map_err(|_| {
+            LarkPortError::InvalidArgument(format!("无效的 user_id '{uid}'：须为数字 ID"))
+        })?;
+
+        if let Some(memo) = memo_text {
+            let req = im::PatchUserMemoRequest {
+                target_user_id: uid.to_owned(),
+                alias: Some(alias.to_owned()),
+                memo_text: Some(memo.to_owned()),
+                memo_picture_key: String::new(),
+                memo_text_v2: None,
+                memo_picture_key_v2: Vec::new(),
+            };
+            let _ = call_gateway_packet(
+                &self.http_gateway,
+                &self.endpoints,
+                &self.credentials,
+                &self.account_id,
+                CMD_PATCH_USER_MEMO,
+                req.encode_to_vec(),
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let req = im::PutUserAliasRequest {
+            target_id,
+            name: Some(alias.to_owned()),
+            target_token: contact_token.unwrap_or_default().trim().to_owned(),
+        };
+        let _ = call_gateway_packet(
+            &self.http_gateway,
+            &self.endpoints,
+            &self.credentials,
+            &self.account_id,
+            CMD_PUT_USER_ALIAS,
+            req.encode_to_vec(),
+            None,
+        )
+        .await?;
+        Ok(())
     }
 
     async fn raw_rpc(&self, command: &str, payload: serde_json::Value) -> Result<RawRpcResponse> {

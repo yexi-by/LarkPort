@@ -7,13 +7,15 @@ use bytes::Bytes;
 use chrono::Utc;
 use larkport_types::{
     AccountCredentials, AccountStatus, AccountSummary, ChatDetail, ChatListQuery, ChatListResponse,
-    ChatType, CookieImportRequest, CreateP2pRequest, CreateP2pResponse, ErrorCode, EventEnvelope,
-    EventReplayQuery, EventReplayResponse, FeishuClientFactory, ForwardRequest, ForwardResponse,
-    HistoryQuery, HistoryResponse, HistorySource, LarkPortEngine, LarkPortError, MarkReadRequest,
-    MediaDownloadData, MediaDownloadQuery, MediaUploadKind, MediaUploadResponse, NormalizedMessage,
-    QrLoginDriver, QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest,
-    RawRpcResponse, ReactionRequest, RecallRequest, Region, Result, SearchQuery, SearchResponse,
-    SendContent, SendMessageRequest, SendMessageResponse, ServerConfig, StatusResponse, VERSION,
+    ChatType, ContactsQuery, ContactsResponse, CookieImportRequest, CreateP2pRequest,
+    CreateP2pResponse, ErrorCode, EventEnvelope, EventReplayQuery, EventReplayResponse,
+    FeishuClientFactory, ForwardRequest, ForwardResponse, HistoryQuery, HistoryResponse,
+    HistorySource, LarkPortEngine, LarkPortError, MarkReadRequest, MediaDownloadData,
+    MediaDownloadQuery, MediaUploadKind, MediaUploadResponse, NormalizedMessage, QrLoginDriver,
+    QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest, RawRpcResponse,
+    ReactionRequest, RecallRequest, Region, Result, SearchQuery, SearchResponse, SendContent,
+    SendMessageRequest, SendMessageResponse, ServerConfig, StatusResponse, UpdateUserAliasRequest,
+    UpdateUserAliasResponse, UserProfileResponse, VERSION,
 };
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -1211,6 +1213,76 @@ impl LarkPortEngine for LarkPortCore {
         }
 
         Ok(data)
+    }
+
+    async fn list_contacts(&self, query: ContactsQuery) -> Result<ContactsResponse> {
+        let limit = query.limit.unwrap_or(200).clamp(1, 2000);
+        let account_filter = query
+            .account
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let account_id = self.resolve_required_account(account_filter).await?;
+        let handle = self.coordinator.get_active_client(&account_id)?;
+        self.handle_client_error(&handle, handle.client.pull_contacts(limit).await)
+            .await
+    }
+
+    async fn get_user_profile(
+        &self,
+        account_id: Option<&str>,
+        user_id: &str,
+    ) -> Result<UserProfileResponse> {
+        let uid = user_id.trim();
+        if uid.is_empty() {
+            return Err(LarkPortError::InvalidArgument(
+                "user_id 不能为空".to_owned(),
+            ));
+        }
+        let account_filter = account_id.map(str::trim).filter(|s| !s.is_empty());
+        let resolved_account = self.resolve_required_account(account_filter).await?;
+        let handle = self.coordinator.get_active_client(&resolved_account)?;
+        let profile = self
+            .handle_client_error(&handle, handle.client.pull_user_profile(uid).await)
+            .await?;
+        Ok(UserProfileResponse { profile })
+    }
+
+    async fn set_user_alias(
+        &self,
+        user_id: &str,
+        req: UpdateUserAliasRequest,
+    ) -> Result<UpdateUserAliasResponse> {
+        let uid = user_id.trim();
+        if uid.is_empty() {
+            return Err(LarkPortError::InvalidArgument(
+                "user_id 不能为空".to_owned(),
+            ));
+        }
+        if req.account_id.trim().is_empty() {
+            return Err(LarkPortError::InvalidArgument(
+                "account_id 不能为空".to_owned(),
+            ));
+        }
+        let handle = self.coordinator.get_active_client(&req.account_id)?;
+        self.handle_client_error(
+            &handle,
+            handle
+                .client
+                .set_user_alias(
+                    uid,
+                    &req.alias,
+                    req.memo_text.as_deref(),
+                    req.contact_token.as_deref(),
+                )
+                .await,
+        )
+        .await?;
+        Ok(UpdateUserAliasResponse {
+            ok: true,
+            user_id: uid.to_owned(),
+            alias: req.alias,
+        })
     }
 
     async fn raw_rpc(&self, req: RawRpcRequest) -> Result<RawRpcResponse> {

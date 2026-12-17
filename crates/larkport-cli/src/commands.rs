@@ -6,20 +6,21 @@ use std::time::Duration;
 
 use chrono::DateTime;
 use larkport_types::{
-    ChatListQuery, CliOverrides, CookieImportRequest, CreateP2pRequest, ENV_LARKPORT_ACCOUNT,
-    EventEnvelope, EventReplayQuery, EventReplayResponse, ForwardRequest, HistoryQuery,
-    MarkReadRequest, MediaDownloadQuery, MediaUploadKind, QrLoginStartRequest, QrLoginStatus,
-    RawRpcRequest, ReactionRequest, RecallRequest, Region, ReplayFormat, ReplyMode, ReplyTarget,
-    SearchQuery, SendContent, SendMention, SendMessageRequest, ThreadScope,
+    ChatListQuery, CliOverrides, ContactsQuery, CookieImportRequest, CreateP2pRequest,
+    ENV_LARKPORT_ACCOUNT, EventEnvelope, EventReplayQuery, EventReplayResponse, ForwardRequest,
+    HistoryQuery, MarkReadRequest, MediaDownloadQuery, MediaUploadKind, QrLoginStartRequest,
+    QrLoginStatus, RawRpcRequest, ReactionRequest, RecallRequest, Region, ReplayFormat, ReplyMode,
+    ReplyTarget, SearchQuery, SendContent, SendMention, SendMessageRequest, ThreadScope,
+    UpdateUserAliasRequest,
 };
 use reqwest::header::CONTENT_TYPE;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::cli::{
-    AccountsArgs, AccountsCommand, ChatsArgs, Cli, Commands, ConfigArgs, ConfigCommand,
-    DownloadArgs, ForwardArgs, HistoryArgs, LoginArgs, P2pArgs, RawRpcArgs, ReactArgs, ReadArgs,
-    RecallArgs, ReplayArgs, SearchArgs, SendArgs, WatchArgs,
+    AccountsArgs, AccountsCommand, AliasArgs, ChatsArgs, Cli, Commands, ConfigArgs, ConfigCommand,
+    ContactsArgs, DownloadArgs, ForwardArgs, HistoryArgs, LoginArgs, P2pArgs, ProfileArgs,
+    RawRpcArgs, ReactArgs, ReadArgs, RecallArgs, ReplayArgs, SearchArgs, SendArgs, WatchArgs,
 };
 use crate::client::LarkPortClient;
 use crate::config_store::{
@@ -29,10 +30,11 @@ use crate::config_store::{
 };
 use crate::error::{CliError, CliResult, exit_code};
 use crate::output::{
-    CliIo, DownloadOutput, map_stdout_io_err, print_account_summary, print_accounts, print_chats,
-    print_config_mutation, print_config_show, print_config_use, print_download, print_event_line,
-    print_forward_response, print_health, print_history, print_ok, print_p2p,
-    print_qr_login_result, print_raw_rpc, print_search, print_send_response, print_status,
+    CliIo, DownloadOutput, map_stdout_io_err, print_account_summary, print_accounts, print_alias,
+    print_chats, print_config_mutation, print_config_show, print_config_use, print_contacts,
+    print_download, print_event_line, print_forward_response, print_health, print_history,
+    print_ok, print_p2p, print_profile, print_qr_login_result, print_raw_rpc, print_search,
+    print_send_response, print_status,
 };
 use crate::qr::render_qr_terminal;
 use crate::serve_wiring;
@@ -218,6 +220,22 @@ pub async fn execute(cli: Cli, io: &mut CliIo, ctx: &CliContext) -> CliResult<()
                 build_authed_client(cli.cli_config.as_deref(), &overrides, ctx)?;
             let account_id = resolve_account_or_default(&resolved);
             handle_download(&client, args, account_id, json, io).await
+        }
+        Commands::Contacts(args) => {
+            let (client, resolved) =
+                build_authed_client(cli.cli_config.as_deref(), &overrides, ctx)?;
+            handle_contacts(&client, args, resolved.account, json, io).await
+        }
+        Commands::Profile(args) => {
+            let (client, resolved) =
+                build_authed_client(cli.cli_config.as_deref(), &overrides, ctx)?;
+            handle_profile(&client, args, resolved.account, json, io).await
+        }
+        Commands::Alias(args) => {
+            let (client, resolved) =
+                build_authed_client(cli.cli_config.as_deref(), &overrides, ctx)?;
+            let account_id = resolve_account_or_default(&resolved);
+            handle_alias(&client, args, account_id, json, io).await
         }
         Commands::RawRpc(args) => {
             let (client, resolved) =
@@ -1025,6 +1043,54 @@ async fn handle_download(
         media_key: args.key,
     };
     print_download(io, &out, json)
+}
+
+async fn handle_contacts(
+    client: &LarkPortClient,
+    args: ContactsArgs,
+    account: Option<String>,
+    json: bool,
+    io: &mut CliIo,
+) -> CliResult<()> {
+    let resp = client
+        .list_contacts(&ContactsQuery {
+            account,
+            limit: args.limit,
+        })
+        .await?;
+    print_contacts(io, &resp, json)
+}
+
+async fn handle_profile(
+    client: &LarkPortClient,
+    args: ProfileArgs,
+    account: Option<String>,
+    json: bool,
+    io: &mut CliIo,
+) -> CliResult<()> {
+    let resp = client.get_user_profile(&args.user_id, account).await?;
+    print_profile(io, &resp, json)
+}
+
+async fn handle_alias(
+    client: &LarkPortClient,
+    args: AliasArgs,
+    account_id: String,
+    json: bool,
+    io: &mut CliIo,
+) -> CliResult<()> {
+    let resp = client
+        .set_user_alias(
+            &args.user_id,
+            &UpdateUserAliasRequest {
+                account_id,
+                alias: args.alias,
+                memo_text: args.memo,
+                contact_token: args.contact_token,
+            },
+        )
+        .await?;
+    print_alias(io, &resp, json)
 }
 
 async fn handle_raw_rpc(

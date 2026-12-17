@@ -13,8 +13,9 @@ use crate::{
     DynamicRegistry, UnwrappedWsFrame, build_ack_frame, build_heartbeat_frame,
     decode_batch_copy_messages, decode_message_content, decode_push_messages, decode_push_sids,
     decode_rich_text, decode_rich_text_with_self, encode_send_message_request, frontier, im,
-    is_raw_message_recalled, normalize_chat, normalize_message, packet_effective_cmd,
-    raw_message_chat_id, unwrap_ws_frame, wrap_packet_frame, wrap_packet_frame_with_options,
+    is_raw_message_recalled, normalize_chat, normalize_contact_chatter, normalize_message,
+    normalize_user_profile, packet_effective_cmd, raw_message_chat_id, unwrap_ws_frame,
+    wrap_packet_frame, wrap_packet_frame_with_options,
 };
 
 #[test]
@@ -1132,4 +1133,75 @@ fn normalize_message_chat_and_encode_send_message_roundtrip() {
     let card_content = card_req.content.unwrap();
     assert_eq!(card_content.share_user_id, "7663347550153362389");
     assert!(card_content.is_notified);
+}
+
+#[test]
+fn contact_profile_and_alias_commands_roundtrip_and_normalize() {
+    let registry = DynamicRegistry::load_embedded().unwrap();
+    for (alias, expected_cmd) in [
+        ("chats.PullContactsRequest", 5008),
+        ("users.PullUserProfileRequest", 5017),
+        ("users.BatchPullUserProfileRequest", 5026),
+        ("users.PatchUserMemoRequest", 5036),
+        ("users.PutUserAliasRequest", 5400),
+    ] {
+        let spec = registry.resolve_command(alias).unwrap();
+        assert_eq!(spec.cmd, expected_cmd);
+    }
+
+    // 验证清空备注（空字符串）在 optional name 字段下仍会显式编码，不被 proto3 默认值省略。
+    let (cmd, clear_bytes) = registry
+        .encode_json_request(
+            "users.PutUserAliasRequest",
+            &serde_json::json!({"targetId": "7656700569477762022", "name": ""}),
+        )
+        .unwrap();
+    assert_eq!(cmd, 5400);
+    let decoded_clear = im::PutUserAliasRequest::decode(clear_bytes.as_slice()).unwrap();
+    assert_eq!(decoded_clear.target_id, 7656700569477762022);
+    assert_eq!(decoded_clear.name.as_deref(), Some(""));
+
+    let contact = normalize_contact_chatter(&im::Chatter {
+        id: "7001".to_owned(),
+        name: "夕夕-lindongdong".to_owned(),
+        en_us_name: "林冬冬".to_owned(),
+        alias: "夕夕（林冬冬）".to_owned(),
+        enterprise_email: "ldd@example.com".to_owned(),
+        tenant_id: "t1".to_owned(),
+        chatter_type: im::ChatterType::User as i32,
+        ..Default::default()
+    });
+    assert_eq!(contact.user_id, "7001");
+    assert_eq!(contact.en_name.as_deref(), Some("林冬冬"));
+    assert_eq!(contact.email.as_deref(), Some("ldd@example.com"));
+
+    let mut i18n_names = std::collections::HashMap::new();
+    i18n_names.insert("zh_cn".to_owned(), "林冬冬".to_owned());
+    let profile = normalize_user_profile(
+        "7001",
+        &im::PullUserProfileResponse {
+            target_user_id: 7001,
+            name: "夕夕-lindongdong".to_owned(),
+            en_name: "林冬冬".to_owned(),
+            tenant_i18n_name: Some(im::I18nVal {
+                default_val: "苏州信大卓宸".to_owned(),
+                ..Default::default()
+            }),
+            i18n_info: Some(im::UserProfileI18nInfo {
+                international_name: i18n_names,
+                ..Default::default()
+            }),
+            is_friend: true,
+            contact_token: "tok_abc".to_owned(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(profile.user_id, "7001");
+    assert_eq!(profile.tenant_name.as_deref(), Some("苏州信大卓宸"));
+    assert_eq!(
+        profile.international_name.get("zh_cn").map(String::as_str),
+        Some("林冬冬")
+    );
+    assert_eq!(profile.contact_token.as_deref(), Some("tok_abc"));
+    assert!(profile.is_friend);
 }

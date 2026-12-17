@@ -13,7 +13,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::Request;
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 pub use larkport_types::LarkPortEngine;
 use larkport_types::{LarkPortError, Result, ServerConfig};
 use tokio::net::TcpListener;
@@ -138,6 +138,16 @@ pub fn build_router_with_options(
         // 媒体中转
         .route("/api/v1/media/upload", media_upload_route)
         .route("/api/v1/media/download", get(routes::download_media))
+        // 联系人、用户资料与备注管理
+        .route("/api/v1/contacts", get(routes::list_contacts))
+        .route(
+            "/api/v1/users/{user_id}/profile",
+            get(routes::get_user_profile),
+        )
+        .route(
+            "/api/v1/users/{user_id}/alias",
+            put(routes::set_user_alias),
+        )
         // 动态原始 RPC 逃生通道
         .route("/api/v1/raw/rpc", post(routes::raw_rpc))
         .fallback(error::not_found_handler)

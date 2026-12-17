@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +96,64 @@ pub struct ChatterInfo {
     #[serde(default)]
     pub name: Option<String>,
     pub chatter_type: ChatterType,
+}
+
+/// 规范化后的联系人摘要（覆盖 `PullContacts` 与群成员/单聊实体）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactDetail {
+    pub user_id: String,
+    #[serde(default)]
+    pub chatter_type: ChatterType,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub en_name: Option<String>,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub another_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+}
+
+/// 通过 `PullUserProfileRequest` 解析的完整飞书用户资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserProfileDetail {
+    pub user_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub en_name: Option<String>,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub department_name: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub tenant_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
+    #[serde(default)]
+    pub employee_id: Option<String>,
+    #[serde(default)]
+    pub is_friend: bool,
+    #[serde(default)]
+    pub is_resigned: bool,
+    #[serde(default)]
+    pub contact_token: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub international_name: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_fields: BTreeMap<String, String>,
 }
 
 /// 嵌入在规范化消息中的发送者摘要。

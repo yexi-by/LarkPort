@@ -601,6 +601,68 @@ impl LarkPortEngine for MockEngine {
         })
     }
 
+    async fn list_contacts(
+        &self,
+        _query: larkport_types::ContactsQuery,
+    ) -> Result<larkport_types::ContactsResponse> {
+        self.take_error()?;
+        Ok(larkport_types::ContactsResponse {
+            contacts: vec![larkport_types::ContactDetail {
+                user_id: "u_ext_1".to_owned(),
+                chatter_type: ChatterType::User,
+                name: Some("星辰-wangwei".to_owned()),
+                en_name: Some("王伟".to_owned()),
+                alias: None,
+                another_name: None,
+                description: None,
+                email: None,
+                tenant_id: Some("t_ext".to_owned()),
+            }],
+            has_more: false,
+        })
+    }
+
+    async fn get_user_profile(
+        &self,
+        _account_id: Option<&str>,
+        user_id: &str,
+    ) -> Result<larkport_types::UserProfileResponse> {
+        self.take_error()?;
+        Ok(larkport_types::UserProfileResponse {
+            profile: larkport_types::UserProfileDetail {
+                user_id: user_id.to_owned(),
+                name: Some("星辰-wangwei".to_owned()),
+                en_name: Some("王伟".to_owned()),
+                alias: Some("王伟".to_owned()),
+                department_name: Some("研发部".to_owned()),
+                tenant_id: Some("t_ext".to_owned()),
+                tenant_name: Some("外部公司".to_owned()),
+                description: None,
+                email: Some("wangwei@example.com".to_owned()),
+                city: None,
+                employee_id: None,
+                is_friend: true,
+                is_resigned: false,
+                contact_token: Some("tok_1".to_owned()),
+                international_name: std::collections::BTreeMap::new(),
+                custom_fields: std::collections::BTreeMap::new(),
+            },
+        })
+    }
+
+    async fn set_user_alias(
+        &self,
+        user_id: &str,
+        req: larkport_types::UpdateUserAliasRequest,
+    ) -> Result<larkport_types::UpdateUserAliasResponse> {
+        self.take_error()?;
+        Ok(larkport_types::UpdateUserAliasResponse {
+            ok: true,
+            user_id: user_id.to_owned(),
+            alias: req.alias,
+        })
+    }
+
     async fn raw_rpc(&self, req: RawRpcRequest) -> Result<RawRpcResponse> {
         self.take_error()?;
         Ok(RawRpcResponse {
@@ -2353,4 +2415,68 @@ async fn run_server_rejects_missing_auth_token() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn contacts_profile_and_alias_endpoints_roundtrip() {
+    let engine = MockEngine::new(4);
+    let app = build_router(engine, TEST_TOKEN.to_owned());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/contacts?limit=50")
+                .header(AUTHORIZATION, auth_header())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = read_json(resp).await;
+    assert_eq!(body["contacts"][0]["user_id"], "u_ext_1");
+    assert_eq!(body["contacts"][0]["en_name"], "王伟");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/users/u_ext_1/profile?account=work")
+                .header(AUTHORIZATION, auth_header())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = read_json(resp).await;
+    assert_eq!(body["profile"]["user_id"], "u_ext_1");
+    assert_eq!(body["profile"]["contact_token"], "tok_1");
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/users/u_ext_1/alias")
+                .header(AUTHORIZATION, auth_header())
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "account_id": "work",
+                        "alias": "星辰（王伟）"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = read_json(resp).await;
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["user_id"], "u_ext_1");
+    assert_eq!(body["alias"], "星辰（王伟）");
 }

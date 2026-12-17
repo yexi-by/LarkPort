@@ -472,12 +472,33 @@ message Chatter {
   int32 status = 4;
   string avatar_url = 5;
   int64 update_time = 6;
+  string name_pinyin = 7;
   ChatterType chatter_type = 9;
   string description = 11;
+  string name_py = 13;
   string en_us_name = 14;
   string tenant_id = 15;
+  map<string, string> international_name = 18;
   string alias = 19;
+  string email = 25;
+  string enterprise_email = 35;
   string another_name = 38;
+}
+
+message Contact {
+  int64 id = 1;
+  Chatter chatter = 2;
+  bool is_deleted = 3;
+}
+
+message I18nVal {
+  string default_val = 1;
+  map<string, string> i18n_vals = 2;
+}
+
+message UserProfileI18nInfo {
+  map<string, string> international_name = 1;
+  map<string, string> i18n_descriptions = 2;
 }
 
 message Message {
@@ -851,3 +872,81 @@ message UniversalSearchResponse {
   SearchCommonResponseHeader header = 1;
   repeated SearchResultItem results = 2;
 }
+
+// cmd=5008: chats.PullContactsRequest / Response
+message PullContactsRequest {
+  int32 count = 1;
+  int64 cursor = 2;
+  string in_chat_id = 3;
+}
+
+message PullContactsResponse {
+  repeated Contact contacts = 1;
+  bool has_more = 2;
+  repeated string chatters_in_chat_id = 3;
+}
+
+// cmd=5017: users.PullUserProfileRequest / Response
+message PullUserProfileRequest {
+  int64 target_user_id = 1;
+  string contact_token = 2;
+  bool is_self = 3;
+}
+
+message PullUserProfileResponse {
+  string department_name = 1;
+  string tenant_name = 2;
+  string description = 3;
+  int32 description_flag = 4;
+  string email = 5;
+  string name = 7;
+  string city = 9;
+  string employee_id = 10;
+  string en_name = 11;
+  bool is_friend = 12;
+  bool request_user_apply = 13;
+  bool target_user_apply = 14;
+  string contact_token = 15;
+  int64 contact_application_id = 16;
+  string application_reason = 17;
+  int64 target_user_id = 18;
+  bool is_resigned = 20;
+  bool enable_add_contact = 21;
+  string tenant_id = 22;
+  string alias = 24;
+  UserProfileI18nInfo i18n_info = 26;
+  map<string, string> custom_fields = 28;
+  bool is_registered = 29;
+  I18nVal tenant_i18n_name = 38;
+  I18nVal city_i18n_name = 39;
+}
+
+// cmd=5026: users.BatchPullUserProfileRequest / Response
+message BatchPullUserProfileRequest {
+  repeated string target_user_ids = 1;
+}
+
+message BatchPullUserProfileResponse {
+  map<string, PullUserProfileResponse> user_profiles = 1;
+}
+
+// cmd=5036: users.PatchUserMemoRequest / Response
+message PatchUserMemoRequest {
+  string target_user_id = 1;
+  optional string alias = 2;
+  optional string memo_text = 3;
+  string memo_picture_key = 4;
+  RichText memo_text_v2 = 5;
+  repeated string memo_picture_key_v2 = 6;
+}
+
+message PatchUserMemoResponse {}
+
+// cmd=5400: users.PutUserAliasRequest / Response
+message PutUserAliasRequest {
+  int64 target_id = 1;
+  optional string name = 2;
+  string target_token = 3;
+}
+
+message PutUserAliasResponse {}

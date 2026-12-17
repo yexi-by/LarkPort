@@ -8,13 +8,14 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use larkport_types::{
     AccountScopeQuery, AccountSummary, AccountsResponse, ChatDetail, ChatListQuery,
-    ChatListResponse, CookieImportRequest, CreateP2pRequest, CreateP2pResponse, DeleteAccountQuery,
-    DeleteReactionQuery, EventReplayQuery, ForwardRequest, ForwardResponse, HealthResponse,
-    HistoryQuery, HistoryResponse, LarkPortError, MarkReadRequest, MediaDownloadQuery,
-    MediaUploadKind, MediaUploadResponse, NormalizedMessage, OkResponse, QrLoginPollQuery,
-    QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse, RawRpcRequest, RawRpcResponse,
-    ReactionRequest, RecallRequest, ReplayFormat, SearchQuery, SearchResponse, SendMessageRequest,
-    SendMessageResponse, StatusResponse, VERSION,
+    ChatListResponse, ContactsQuery, ContactsResponse, CookieImportRequest, CreateP2pRequest,
+    CreateP2pResponse, DeleteAccountQuery, DeleteReactionQuery, EventReplayQuery, ForwardRequest,
+    ForwardResponse, HealthResponse, HistoryQuery, HistoryResponse, LarkPortError, MarkReadRequest,
+    MediaDownloadQuery, MediaUploadKind, MediaUploadResponse, NormalizedMessage, OkResponse,
+    QrLoginPollQuery, QrLoginPollResponse, QrLoginStartRequest, QrLoginStartResponse,
+    RawRpcRequest, RawRpcResponse, ReactionRequest, RecallRequest, ReplayFormat, SearchQuery,
+    SearchResponse, SendMessageRequest, SendMessageResponse, StatusResponse,
+    UpdateUserAliasRequest, UpdateUserAliasResponse, UserProfileResponse, VERSION,
 };
 
 use crate::AppState;
@@ -518,7 +519,48 @@ fn percent_encode_rfc5987(input: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// G. 动态原始 RPC 逃生通道
+// G. 联系人、用户资料与备注管理
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/contacts`.
+pub(crate) async fn list_contacts(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<ContactsQuery>,
+) -> ApiResult<Json<ContactsResponse>> {
+    let resp = state.engine.list_contacts(query).await?;
+    Ok(Json(resp))
+}
+
+/// `GET /api/v1/users/{user_id}/profile`.
+pub(crate) async fn get_user_profile(
+    State(state): State<AppState>,
+    ApiPath(user_id): ApiPath<String>,
+    ApiQuery(query): ApiQuery<AccountScopeQuery>,
+) -> ApiResult<Json<UserProfileResponse>> {
+    let resp = state
+        .engine
+        .get_user_profile(query.account.as_deref(), &user_id)
+        .await?;
+    Ok(Json(resp))
+}
+
+/// `PUT /api/v1/users/{user_id}/alias`.
+pub(crate) async fn set_user_alias(
+    State(state): State<AppState>,
+    ApiPath(user_id): ApiPath<String>,
+    ApiJson(req): ApiJson<UpdateUserAliasRequest>,
+) -> ApiResult<Json<UpdateUserAliasResponse>> {
+    if req.account_id.trim().is_empty() {
+        return Err(AppError::new(LarkPortError::InvalidArgument(
+            "account_id 不能为空".to_owned(),
+        )));
+    }
+    let resp = state.engine.set_user_alias(&user_id, req).await?;
+    Ok(Json(resp))
+}
+
+// ---------------------------------------------------------------------------
+// H. 动态原始 RPC 逃生通道
 // ---------------------------------------------------------------------------
 
 /// `POST /api/v1/raw/rpc`.

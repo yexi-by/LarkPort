@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::account::AccountSummary;
 use crate::event::EventEnvelope;
-use crate::message::{ChatDetail, ChatterType, NormalizedMessage};
+use crate::message::{
+    ChatDetail, ChatterType, ContactDetail, NormalizedMessage, UserProfileDetail,
+};
 
 const fn default_true() -> bool {
     true
@@ -397,4 +399,46 @@ pub struct RawRpcResponse {
     pub command: String,
     pub status: u32,
     pub payload: serde_json::Value,
+}
+
+/// `GET /api/v1/contacts` 查询参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactsQuery {
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/v1/contacts` 响应体。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactsResponse {
+    pub contacts: Vec<ContactDetail>,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+/// `GET /api/v1/users/{user_id}/profile` 响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserProfileResponse {
+    pub profile: UserProfileDetail,
+}
+
+/// `PUT /api/v1/users/{user_id}/alias` 请求体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateUserAliasRequest {
+    pub account_id: String,
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_token: Option<String>,
+}
+
+/// `PUT /api/v1/users/{user_id}/alias` 响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateUserAliasResponse {
+    pub ok: bool,
+    pub user_id: String,
+    pub alias: String,
 }

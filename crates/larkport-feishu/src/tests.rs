@@ -1187,6 +1187,89 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
                 }
                 .encode_to_vec()
             }
+            // PullContacts（cmd 5008）：验证游标分页与过滤 is_deleted
+            5008 => {
+                let req = im::PullContactsRequest::decode(pkt.payload.as_slice()).unwrap();
+                if req.cursor == 0 {
+                    im::PullContactsResponse {
+                        contacts: vec![
+                            im::Contact {
+                                id: 101,
+                                is_deleted: false,
+                                chatter: Some(im::Chatter {
+                                    id: "70001".to_owned(),
+                                    name: "夕夕-lindongdong".to_owned(),
+                                    en_us_name: "林冬冬".to_owned(),
+                                    chatter_type: im::ChatterType::User as i32,
+                                    ..Default::default()
+                                }),
+                            },
+                            im::Contact {
+                                id: 102,
+                                is_deleted: true,
+                                chatter: Some(im::Chatter {
+                                    id: "70002".to_owned(),
+                                    name: "已删除联系人".to_owned(),
+                                    chatter_type: im::ChatterType::User as i32,
+                                    ..Default::default()
+                                }),
+                            },
+                        ],
+                        has_more: true,
+                        ..Default::default()
+                    }
+                    .encode_to_vec()
+                } else {
+                    assert_eq!(req.cursor, 102);
+                    im::PullContactsResponse {
+                        contacts: vec![im::Contact {
+                            id: 103,
+                            is_deleted: false,
+                            chatter: Some(im::Chatter {
+                                id: "70003".to_owned(),
+                                name: "pass".to_owned(),
+                                en_us_name: "邹冰鑫".to_owned(),
+                                chatter_type: im::ChatterType::User as i32,
+                                ..Default::default()
+                            }),
+                        }],
+                        has_more: false,
+                        ..Default::default()
+                    }
+                    .encode_to_vec()
+                }
+            }
+            // PullUserProfile（cmd 5017）
+            5017 => {
+                let req = im::PullUserProfileRequest::decode(pkt.payload.as_slice()).unwrap();
+                assert_eq!(req.target_user_id, 70001);
+                im::PullUserProfileResponse {
+                    target_user_id: 70001,
+                    name: "夕夕-lindongdong".to_owned(),
+                    en_name: "林冬冬".to_owned(),
+                    tenant_name: "苏州信大卓宸".to_owned(),
+                    is_friend: true,
+                    contact_token: "tok_70001".to_owned(),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            }
+            // PatchUserMemo（cmd 5036）
+            5036 => {
+                let req = im::PatchUserMemoRequest::decode(pkt.payload.as_slice()).unwrap();
+                assert_eq!(req.target_user_id, "70001");
+                assert_eq!(req.alias.as_deref(), Some("夕夕（林冬冬）"));
+                assert_eq!(req.memo_text.as_deref(), Some("运营主管"));
+                im::PatchUserMemoResponse {}.encode_to_vec()
+            }
+            // PutUserAlias（cmd 5400）
+            5400 => {
+                let req = im::PutUserAliasRequest::decode(pkt.payload.as_slice()).unwrap();
+                assert_eq!(req.target_id, 70001);
+                assert_eq!(req.name.as_deref(), Some("夕夕（林冬冬）"));
+                assert_eq!(req.target_token, "tok_70001");
+                im::PutUserAliasResponse {}.encode_to_vec()
+            }
             other => panic!("收到非预期命令 {other}"),
         };
 
@@ -1312,6 +1395,28 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
     assert_eq!(fwd_single.msg_ids, vec!["fwd-single-1"]);
     feishu_client
         .mark_read("chat-1", Some(10), &["m-10".to_owned()])
+        .await
+        .unwrap();
+
+    // 验证联系人分页拉取、用户资料页查询与备注名/备忘更新
+    let contacts = feishu_client.pull_contacts(50).await.unwrap();
+    assert!(!contacts.has_more);
+    assert_eq!(contacts.contacts.len(), 2);
+    assert_eq!(contacts.contacts[0].user_id, "70001");
+    assert_eq!(contacts.contacts[0].en_name.as_deref(), Some("林冬冬"));
+    assert_eq!(contacts.contacts[1].user_id, "70003");
+    assert_eq!(contacts.contacts[1].en_name.as_deref(), Some("邹冰鑫"));
+
+    let profile = feishu_client.pull_user_profile("70001").await.unwrap();
+    assert_eq!(profile.en_name.as_deref(), Some("林冬冬"));
+    assert_eq!(profile.contact_token.as_deref(), Some("tok_70001"));
+
+    feishu_client
+        .set_user_alias("70001", "夕夕（林冬冬）", None, Some("tok_70001"))
+        .await
+        .unwrap();
+    feishu_client
+        .set_user_alias("70001", "夕夕（林冬冬）", Some("运营主管"), None)
         .await
         .unwrap();
 
