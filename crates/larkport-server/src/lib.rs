@@ -4,6 +4,7 @@ mod auth;
 mod error;
 mod routes;
 mod sse;
+mod web_ui;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -18,6 +19,8 @@ pub use larkport_types::LarkPortEngine;
 use larkport_types::{LarkPortError, Result, ServerConfig};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
+
+pub use crate::web_ui::is_embedded as has_embedded_web_ui;
 
 /// 默认 SSE 心跳发送间隔（15 秒）。
 pub const DEFAULT_SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -79,83 +82,75 @@ pub fn build_router_with_options(
         )
     });
 
-    Router::new()
-        // 公开健康探针（GET /api/v1/health 在 require_bearer_auth 中豁免鉴权）
-        .route("/api/v1/health", get(routes::health))
-        // 系统状态
-        .route("/api/v1/status", get(routes::status))
-        // 账号管理与远程扫码登录
-        .route("/api/v1/accounts", get(routes::list_accounts))
+    let api_v1_router = Router::new()
+        // 公开健康探针与 Web 控制台会话管理（在 require_bearer_auth 中放行）
+        .route("/health", get(routes::health))
         .route(
-            "/api/v1/accounts/{account_id}/qr-login/start",
+            "/web/session",
+            get(routes::web_session_status)
+                .post(routes::web_session_login)
+                .delete(routes::web_session_logout),
+        )
+        // 系统状态
+        .route("/status", get(routes::status))
+        // 账号管理与远程扫码登录
+        .route("/accounts", get(routes::list_accounts))
+        .route(
+            "/accounts/{account_id}/qr-login/start",
             post(routes::start_qr_login),
         )
         .route(
-            "/api/v1/accounts/{account_id}/qr-login/{session_id}",
+            "/accounts/{account_id}/qr-login/{session_id}",
             get(routes::poll_qr_login),
         )
         .route(
-            "/api/v1/accounts/{account_id}/cookie-import",
+            "/accounts/{account_id}/cookie-import",
             post(routes::import_cookie),
         )
         .route(
-            "/api/v1/accounts/{account_id}/reconnect",
+            "/accounts/{account_id}/reconnect",
             post(routes::reconnect_account),
         )
-        .route(
-            "/api/v1/accounts/{account_id}",
-            delete(routes::delete_account),
-        )
+        .route("/accounts/{account_id}", delete(routes::delete_account))
         // 事件流（SSE）与历史回放
-        .route("/api/v1/events/stream", get(sse::stream_events))
-        .route("/api/v1/events/replay", get(routes::replay_events))
+        .route("/events/stream", get(sse::stream_events))
+        .route("/events/replay", get(routes::replay_events))
         // 会话、历史消息、单条消息查询、搜索与单聊
-        .route("/api/v1/chats", get(routes::list_chats))
-        .route("/api/v1/chats/p2p", post(routes::create_p2p))
-        .route("/api/v1/chats/{chat_id}", get(routes::get_chat))
-        .route(
-            "/api/v1/chats/{chat_id}/messages",
-            get(routes::get_chat_messages),
-        )
-        .route("/api/v1/messages/{msg_id}", get(routes::get_message))
-        .route("/api/v1/search", get(routes::search))
+        .route("/chats", get(routes::list_chats))
+        .route("/chats/p2p", post(routes::create_p2p))
+        .route("/chats/{chat_id}", get(routes::get_chat))
+        .route("/chats/{chat_id}/messages", get(routes::get_chat_messages))
+        .route("/messages/{msg_id}", get(routes::get_message))
+        .route("/search", get(routes::search))
         // 出站消息操作
-        .route("/api/v1/messages/send", post(routes::send_message))
+        .route("/messages/send", post(routes::send_message))
+        .route("/messages/{msg_id}/recall", post(routes::recall_message))
+        .route("/messages/{msg_id}/reactions", post(routes::add_reaction))
         .route(
-            "/api/v1/messages/{msg_id}/recall",
-            post(routes::recall_message),
-        )
-        .route(
-            "/api/v1/messages/{msg_id}/reactions",
-            post(routes::add_reaction),
-        )
-        .route(
-            "/api/v1/messages/{msg_id}/reactions/{reaction}",
+            "/messages/{msg_id}/reactions/{reaction}",
             delete(routes::remove_reaction),
         )
-        .route("/api/v1/messages/forward", post(routes::forward_messages))
-        .route("/api/v1/chats/{chat_id}/read", post(routes::mark_read))
+        .route("/messages/forward", post(routes::forward_messages))
+        .route("/chats/{chat_id}/read", post(routes::mark_read))
         // 媒体中转
-        .route("/api/v1/media/upload", media_upload_route)
-        .route("/api/v1/media/download", get(routes::download_media))
+        .route("/media/upload", media_upload_route)
+        .route("/media/download", get(routes::download_media))
         // 联系人、用户资料与备注管理
-        .route("/api/v1/contacts", get(routes::list_contacts))
-        .route(
-            "/api/v1/users/{user_id}/profile",
-            get(routes::get_user_profile),
-        )
-        .route(
-            "/api/v1/users/{user_id}/alias",
-            put(routes::set_user_alias),
-        )
+        .route("/contacts", get(routes::list_contacts))
+        .route("/users/{user_id}/profile", get(routes::get_user_profile))
+        .route("/users/{user_id}/alias", put(routes::set_user_alias))
         // 动态原始 RPC 逃生通道
-        .route("/api/v1/raw/rpc", post(routes::raw_rpc))
+        .route("/raw/rpc", post(routes::raw_rpc))
         .fallback(error::not_found_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_bearer_auth,
         ))
-        .with_state(state)
+        .with_state(state);
+
+    Router::new()
+        .nest("/api/v1", api_v1_router)
+        .fallback(web_ui::serve_web_asset)
         .layer(trace_layer)
 }
 
@@ -190,7 +185,8 @@ where
     tracing::info!(
         bind = %config.server.bind,
         local_addr = ?local_addr,
-        "LarkPort HTTP + SSE API v1 服务已开始监听"
+        web_ui_embedded = web_ui::is_embedded(),
+        "LarkPort HTTP + SSE API v1 与 Web 控制台服务已开始监听"
     );
 
     axum::serve(listener, router)

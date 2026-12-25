@@ -63,6 +63,17 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
+      - name: 安装 Node.js 与构建 Web 控制台
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: 安装 pnpm 并构建前端静态资产
+        run: |
+          npm install -g pnpm@12
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
 

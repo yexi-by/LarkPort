@@ -14,9 +14,11 @@ data
 *.enc
 *.seq
 
-# TypeScript 协议抽取工具依赖与构建产物
+# TypeScript 协议抽取工具与 Web 前端本地依赖/构建产物
 tools/proto-extractor/node_modules
 tools/proto-extractor/dist
+web/node_modules
+web/dist
 
 # Python 缓存
 **/__pycache__

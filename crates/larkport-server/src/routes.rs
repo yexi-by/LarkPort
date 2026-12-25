@@ -2,10 +2,13 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
 use axum::extract::multipart::{Multipart, MultipartRejection};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, HeaderName};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, SET_COOKIE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use chrono::Utc;
 use larkport_types::{
     AccountScopeQuery, AccountSummary, AccountsResponse, ChatDetail, ChatListQuery,
     ChatListResponse, ContactsQuery, ContactsResponse, CookieImportRequest, CreateP2pRequest,
@@ -16,9 +19,15 @@ use larkport_types::{
     RawRpcRequest, RawRpcResponse, ReactionRequest, RecallRequest, ReplayFormat, SearchQuery,
     SearchResponse, SendMessageRequest, SendMessageResponse, StatusResponse,
     UpdateUserAliasRequest, UpdateUserAliasResponse, UserProfileResponse, VERSION,
+    WebSessionLoginRequest, WebSessionResponse,
 };
+use serde::Deserialize;
 
 use crate::AppState;
+use crate::auth::{
+    WEB_SESSION_TTL_SECS, build_set_cookie_header, constant_time_eq, inspect_request_auth,
+    is_https_request, issue_session_cookie_value,
+};
 use crate::error::{ApiJson, ApiPath, ApiQuery, ApiResult, AppError, map_multipart_rejection};
 
 static X_LARKPORT_LATEST_SEQ_ID: HeaderName = HeaderName::from_static("x-larkport-latest-seq-id");
@@ -33,6 +42,78 @@ pub(crate) async fn health() -> Json<HealthResponse> {
         ok: true,
         version: VERSION.to_owned(),
     })
+}
+
+/// `GET /api/v1/web/session`（查询当前浏览器 Web 会话认证状态）。
+pub(crate) async fn web_session_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = inspect_request_auth(&headers, &state.auth_token, Utc::now());
+    let body = WebSessionResponse {
+        authenticated: auth.is_some(),
+        version: VERSION.to_owned(),
+        expires_at: auth.flatten(),
+    };
+    let mut resp = Json(body).into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// `POST /api/v1/web/session`（校验单密钥并签发 `HttpOnly` 会话 Cookie）。
+pub(crate) async fn web_session_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    ApiJson(req): ApiJson<WebSessionLoginRequest>,
+) -> ApiResult<Response> {
+    let expected = state.auth_token.as_bytes();
+    let provided = req.token.trim();
+    if expected.is_empty()
+        || provided.is_empty()
+        || !constant_time_eq(provided.as_bytes(), expected)
+    {
+        return Err(AppError::new(LarkPortError::Unauthorized(
+            "访问令牌无效，请检查 LARKPORT_TOKEN 配置".to_owned(),
+        )));
+    }
+
+    let now = Utc::now();
+    let (cookie_val, expires_at) =
+        issue_session_cookie_value(&state.auth_token, now).ok_or_else(|| {
+            AppError::new(LarkPortError::Internal("签发 Web 会话令牌失败".to_owned()))
+        })?;
+    let secure = is_https_request(&headers, uri.scheme_str());
+    let set_cookie = build_set_cookie_header(&cookie_val, WEB_SESSION_TTL_SECS, secure)
+        .ok_or_else(|| {
+            AppError::new(LarkPortError::Internal(
+                "构造 Web 会话 Cookie 响应头失败".to_owned(),
+            ))
+        })?;
+
+    let mut resp = Json(WebSessionResponse {
+        authenticated: true,
+        version: VERSION.to_owned(),
+        expires_at: Some(expires_at),
+    })
+    .into_response();
+    resp.headers_mut().insert(SET_COOKIE, set_cookie);
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
+}
+
+/// `DELETE /api/v1/web/session`（登出并清除 Web 会话 Cookie）。
+pub(crate) async fn web_session_logout(headers: HeaderMap, uri: Uri) -> Response {
+    let secure = is_https_request(&headers, uri.scheme_str());
+    let mut resp = Json(OkResponse::ok()).into_response();
+    if let Some(clear_cookie) = build_set_cookie_header("", 0, secure) {
+        resp.headers_mut().insert(SET_COOKIE, clear_cookie);
+    }
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 /// `GET /api/v1/status`.
@@ -420,12 +501,21 @@ fn map_multipart_error(err: axum::extract::multipart::MultipartError) -> AppErro
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct DownloadMediaHttpQuery {
+    #[serde(flatten)]
+    base: MediaDownloadQuery,
+    #[serde(default)]
+    inline: bool,
+}
+
 /// `GET /api/v1/media/download`.
 pub(crate) async fn download_media(
     State(state): State<AppState>,
-    ApiQuery(query): ApiQuery<MediaDownloadQuery>,
+    ApiQuery(query): ApiQuery<DownloadMediaHttpQuery>,
 ) -> ApiResult<Response> {
-    let media = state.engine.download_media(query).await?;
+    let inline = query.inline;
+    let media = state.engine.download_media(query.base).await?;
     let byte_len = media.bytes.len();
 
     let mut response = Response::new(Body::from(media.bytes));
@@ -440,7 +530,7 @@ pub(crate) async fn download_media(
     }
 
     if let Some(raw_filename) = media.filename.as_deref()
-        && let Some(disposition) = format_content_disposition(raw_filename)
+        && let Some(disposition) = format_content_disposition_with_mode(raw_filename, inline)
         && let Ok(val) = HeaderValue::from_str(&disposition)
     {
         response.headers_mut().insert(CONTENT_DISPOSITION, val);
@@ -452,7 +542,16 @@ pub(crate) async fn download_media(
 /// 构造符合 RFC 6266 / RFC 5987 规范的安全 `Content-Disposition` 响应头。
 ///
 /// 去除路径分隔成分与控制字符，防止响应头注入。
+#[cfg(test)]
 pub(crate) fn format_content_disposition(raw_filename: &str) -> Option<String> {
+    format_content_disposition_with_mode(raw_filename, false)
+}
+
+pub(crate) fn format_content_disposition_with_mode(
+    raw_filename: &str,
+    inline: bool,
+) -> Option<String> {
+    let disposition = if inline { "inline" } else { "attachment" };
     let basename = raw_filename
         .rsplit(['/', '\\'])
         .next()
@@ -473,7 +572,7 @@ pub(crate) fn format_content_disposition(raw_filename: &str) -> Option<String> {
         .all(|c| c.is_ascii() && !matches!(c, '"' | '\\'));
 
     if is_simple_ascii {
-        return Some(format!("attachment; filename=\"{clean}\""));
+        return Some(format!("{disposition}; filename=\"{clean}\""));
     }
 
     let ascii_fallback: String = clean
@@ -494,7 +593,7 @@ pub(crate) fn format_content_disposition(raw_filename: &str) -> Option<String> {
 
     let encoded = percent_encode_rfc5987(&clean);
     Some(format!(
-        "attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+        "{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
     ))
 }
 

@@ -404,12 +404,11 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 
 ### 7.1 公共约定
 
-- **基础路径**：`/api/v1`
-- **鉴权方式**：所有除 `GET /api/v1/health` 外的 `/api/v1/*` 端点均使用单一 Bearer API 密钥校验 HTTP Header：
-  ```http
-  Authorization: Bearer <token>
-  ```
-  *(密钥由 `server.auth_token` 或环境变量 `LARKPORT_TOKEN` 指定，不做多 Token / 多角色拆分；禁止在 URL Query 中传递密钥，防止反代日志泄露。)*
+- **基础路径**：`/api/v1`（非 `/api/*` 路径默认由 `larkport-server` 直接提供内嵌的 Web 控制台静态资产与 SPA 回退）
+- **鉴权方式**：所有除 `GET /api/v1/health` 与 `/api/v1/web/session` 外的 `/api/v1/*` 端点均支持两种等价鉴权方式：
+  - **CLI / 自动化客户端**：携带单一 Bearer API 密钥请求头 `Authorization: Bearer <token>`；
+  - **Web 控制台浏览器端**：通过 `POST /api/v1/web/session` 校验同一密钥换取无状态 HMAC-SHA256 签名的 `HttpOnly; SameSite=Strict` 会话 Cookie（Cookie 不含明文密钥，便于浏览器原生使用 SSE `EventSource` 与媒体内联预览）。
+  *(禁止在 URL Query 中传递密钥，防止反代日志泄露。)*
 - **幂等控制**：所有写接口支持可选 `Idempotency-Key: <uuid>` Header（服务端缓存 10 分钟），防止本地弱网重试导致消息重发。
 - **统一错误响应**：
   ```json
@@ -431,7 +430,10 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 | 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
 | `GET /api/v1/health` | 无 | 存活探针（供 Docker `HEALTHCHECK` 与负载均衡调用），返回 `{"ok":true,"version":"..."}` |
-| `GET /api/v1/status` | Bearer | 返回服务版本、运行时长、最新 `seq_id`、各账号在线摘要 |
+| `GET /api/v1/web/session` | 无 | 查询当前浏览器 Web 会话状态，返回 `{"authenticated":bool,"version":"...","expires_at":...}` |
+| `POST /api/v1/web/session` | 无 | 校验单密钥（`{"token":"..."}`）并签发无状态签名 `HttpOnly` 会话 Cookie |
+| `DELETE /api/v1/web/session` | 无 | 登出并清除浏览器 Web 会话 Cookie |
+| `GET /api/v1/status` | Bearer / Cookie | 返回服务版本、运行时长、最新 `seq_id`、各账号在线摘要 |
 
 #### B. 账号管理与远程扫码登录
 

@@ -14,12 +14,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
-    name: Rust 格式、Clippy 与单测
+  rust-and-web:
+    name: Web 控制台构建 + Rust 格式、Clippy 与单测
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+
+      - name: 安装 Node.js 与 pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: 安装 pnpm 12
+        run: npm install -g pnpm@12
+
+      - name: 安装并构建 Web 控制台
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable

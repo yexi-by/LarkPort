@@ -5,8 +5,8 @@
 `LarkPort` 采用 **远端 Docker 常驻 + 本地轻量 CLI + Agent Skill** 架构，通过纯飞书 / Lark Web 私有协议提供免开放平台审批的双向消息收发与实时事件流：
 
 - **免开发者应用审批**：扫码登录个人飞书（`feishu.cn`）或国际版 Lark（`larksuite.com`）账号即可接入该账号可见的私聊、群聊与话题群，不受官方机器人权限与外群限制。
-- **单二进制双模式**：同一个 Rust 编译产物 `larkport` 同时承担远端网关服务端（`larkport serve`）与本地薄客户端（`larkport <command>`），协议 Schema 与事件契约单一来源。
-- **单密钥极简鉴权**：全接口（`/api/v1/health` 除外）统一由单个共享 Bearer 密钥（`LARKPORT_TOKEN`）保护，零复杂权限配置负担。
+- **单二进制双模式 + 内嵌 Web 控制台**：同一个 Rust 编译产物 `larkport` 同时承担远端网关服务端（`larkport serve`，直接内嵌多账号管理与扫码登录中后台）与本地薄客户端（`larkport <command>`），零额外前端容器部署成本。
+- **单密钥极简鉴权**：CLI 与 API 接口使用单一共享 Bearer 密钥（`LARKPORT_TOKEN`），Web 控制台通过同一密钥换取无状态签名 `HttpOnly + SameSite=Strict` 会话 Cookie，原生支持浏览器 SSE 实时流与内联媒体预览。
 - **协议收敛，规则外置（Code-as-Rules）**：服务端与 CLI 负责断线重连、缺口补拉（Backfill）、富文本/多图归一化、防回环指纹与游标续传；本地监听过滤、防抖聚合与唤醒目标 Agent（Antigravity、Claude Code、Codex 或自定义脚本）完全交由轻量监听脚本自主控制。
 
 ---
@@ -83,7 +83,17 @@ docker compose ps
 curl -sS http://127.0.0.1:8787/api/v1/health
 ```
 
-返回 `{"ok":true,"version":"..."}` 即表示服务端就绪。
+返回 `{"ok":true,"version":"..."}` 即表示服务端就绪。随后即可在浏览器打开 `http://127.0.0.1:8787`（或你的内网 / HTTPS 反代域名），输入 `LARKPORT_TOKEN` 进入内嵌的多账号管理与扫码登录中后台。
+
+### Web 中后台控制台
+
+服务端默认在根路径 `/` 提供内嵌 Web 中后台（支持暗色 / 浅色双主题与 `Ctrl/Cmd + K` 快捷命令面板），覆盖以下核心工作流：
+
+- **多账号矩阵管理**：集中观测所有国内飞书（`feishu.cn`）与国际版 Lark（`larksuite.com`）账号的连接状态机、在线昵称、全局事件序号、错误告警，支持一键重连补拉与移除/清库。
+- **浏览器扫码登录向导**：直接生成高清矢量二维码，长轮询实时反馈“等待扫码 → 已扫描待确认 → 上线运行”全链路状态，并内置 Cookie 应急导入页签。
+- **实时事件流与历史回放**：基于原生 SSE 实时滚动监控入站消息与账号状态变更，支持按账号/事件类型/实时或补拉筛选，并在侧边抽屉查看结构化载荷与附件预览。
+- **会话与消息工作台**：浏览会话与上下文历史、预览图片/下载附件、快捷引用/话题回复、表情回应、撤回以及发送文本/Markdown/图片/文件。
+- **联系人与原始 RPC 调试**：查阅联系人资料、在线修改备注名、一键发起单聊，以及通过动态反射逃生舱调试任意飞书网关 RPC 命令。
 
 > 若将国内 `feishu.cn` 账号部署在海外服务器，可在 `.env` 中配置 `HTTP_PROXY` / `HTTPS_PROXY`（或在 `data/server.toml` 中配置 `feishu.proxy_url`）以保持稳定的合规出口 IP。
 
@@ -99,6 +109,10 @@ curl -sS http://127.0.0.1:8787/api/v1/health
 - **方式 B：从源码编译**
 
 ```bash
+# 如需一并内嵌 Web 控制台（推荐）
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+
 cargo build --release --bin larkport
 # 生成的二进制位于 target/release/larkport（Windows 为 target/release/larkport.exe），加入 PATH 即可
 ```
@@ -287,6 +301,7 @@ LarkPort/
 ├── config/
 │   └── server.example.toml     # 服务端配置模板
 ├── crates/                     # Rust Workspace（协议 / 飞书传输 / 核心存储 / 服务端 / CLI）
+├── web/                        # 内嵌多账号管理与扫码登录中后台（React 19 + Vite + Tailwind v4）
 ├── proto/                      # 核心 .proto 与抽取生成的二进制描述符
 ├── tools/proto-extractor/      # 独立实现的 TypeScript 协议与命令表抽取工具
 ├── skills/larkport/

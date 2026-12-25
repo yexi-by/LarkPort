@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, RETRY_AFTER,
+    SET_COOKIE, WWW_AUTHENTICATE,
 };
 use axum::http::{Method, Request, StatusCode};
 use bytes::Bytes;
@@ -2479,4 +2480,169 @@ async fn contacts_profile_and_alias_endpoints_roundtrip() {
     assert_eq!(body["ok"], true);
     assert_eq!(body["user_id"], "u_ext_1");
     assert_eq!(body["alias"], "星辰（王伟）");
+}
+
+#[tokio::test]
+async fn web_session_cookie_auth_and_ui_routes() {
+    let engine = MockEngine::new(8);
+    let app = build_router(engine, TEST_TOKEN.to_owned());
+
+    // 未登录查询 Web 会话返回 authenticated = false（不触发 401）。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/web/session")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = read_json(resp).await;
+    assert_eq!(body["authenticated"], false);
+
+    // 错误令牌登录返回 401。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/web/session")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"token":"wrong"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 正确令牌登录签发 HttpOnly + SameSite=Strict Cookie 且不包含明文令牌。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/web/session")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-proto", "https")
+                .body(Body::from(
+                    serde_json::json!({ "token": TEST_TOKEN }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let set_cookie = resp
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Secure"));
+    assert!(!set_cookie.contains(TEST_TOKEN));
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+    let body: serde_json::Value = read_json(resp).await;
+    assert_eq!(body["authenticated"], true);
+    assert!(body["expires_at"].is_string());
+
+    // 携带该 Cookie 可以访问受保护接口与内联媒体预览。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/status")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/media/download?account_id=work&chat_id=c1&msg_id=m1&media_key=k1&inline=true")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let disp = resp
+        .headers()
+        .get(CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(disp.starts_with("inline;"));
+
+    // 即便携带有效 Cookie，若同时携带错误的 Authorization 头也必须拒绝。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/status")
+                .header(COOKIE, &cookie_pair)
+                .header(AUTHORIZATION, "Bearer wrong")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 登出接口返回 Max-Age=0 清除 Cookie。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/api/v1/web/session")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let clear_cookie = resp.headers().get(SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(clear_cookie.contains("Max-Age=0"));
+
+    // 非 v1 的 /api/* 路径必须返回结构化 404 JSON，而不是回退到前端 HTML。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/unknown")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let err: ApiErrorResponse = read_json(resp).await;
+    assert_eq!(err.error.code, ErrorCode::NotFound);
+
+    // 访问根路径返回 HTML（已内嵌时 200，未构建前端时 503 提示页），不要求鉴权。
+    let resp = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(resp.status() == StatusCode::OK || resp.status() == StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        resp.headers()
+            .get(CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
 }

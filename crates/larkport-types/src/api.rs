@@ -1,3 +1,5 @@
+use std::fmt;
+
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,29 @@ const fn default_true() -> bool {
 pub struct HealthResponse {
     pub ok: bool,
     pub version: String,
+}
+
+/// `POST /api/v1/web/session` 登录请求体。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSessionLoginRequest {
+    pub token: String,
+}
+
+impl fmt::Debug for WebSessionLoginRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebSessionLoginRequest")
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// `GET/POST /api/v1/web/session` 响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSessionResponse {
+    pub authenticated: bool,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// `GET /api/v1/status` 响应体。

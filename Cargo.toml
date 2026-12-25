@@ -74,6 +74,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 # 压缩、校验和、加解密与编解码
 flate2 = "1"
 md-5 = "0.11"
+sha2 = "0.11"
+hmac = "0.13"
 crc32fast = "1"
 chacha20poly1305 = "0.11"
 hex = "0.4"
@@ -109,6 +111,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.md-5]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
 opt-level = 3
 
 [profile.dev.package.aws-lc-rs]
