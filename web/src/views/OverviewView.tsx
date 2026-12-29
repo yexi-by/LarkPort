@@ -83,6 +83,14 @@ export function OverviewView({
     onSuccess: (_data, { accountId, purge }) => {
       setDeleteTarget(null);
       setPurgeData(false);
+      queryClient.removeQueries({
+        predicate: ({ queryKey }) => queryKey[1] === accountId || queryKey[0] === "events-replay",
+      });
+      useAppStore.setState((state) => ({
+        selectedAccount: state.selectedAccount === accountId ? "all" : state.selectedAccount,
+        liveEvents: state.liveEvents.filter((event) => event.account_id !== accountId),
+        pendingChatTarget: state.pendingChatTarget?.accountId === accountId ? null : state.pendingChatTarget,
+      }));
       void queryClient.invalidateQueries({ queryKey: ["status"] });
       void queryClient.invalidateQueries({ queryKey: ["accounts"] });
       pushToast({

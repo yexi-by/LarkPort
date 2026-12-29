@@ -213,6 +213,31 @@ impl Store {
         .await
     }
 
+    /// 账号移除后保留归档归属，只有显式清库才能释放别名。
+    pub(crate) async fn bind_identity(
+        &self,
+        account_id: &str,
+        region: Region,
+        user_id: &str,
+    ) -> Result<()> {
+        let account = account_id.to_owned();
+        let user = user_id.to_owned();
+        self.exec(move |conn, _| {
+            let args = params![account, region.as_str(), user];
+            conn.execute("INSERT OR IGNORE INTO account_owners(account_id, region, user_id) VALUES (?1, ?2, ?3)", args)
+                .map_err(sqlite_err)?;
+            let matches: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM account_owners WHERE account_id=?1 AND region=?2 AND user_id=?3)",
+                args, |r| r.get(0)).map_err(sqlite_err)?;
+            if !matches {
+                return Err(LarkPortError::Conflict(format!(
+                    "账号别名 '{account}' 已有关联归档。请用原账号登录，或为新账号选择其他别名。"
+                )));
+            }
+            Ok(())
+        }).await
+    }
+
     /// 插入或更新账号记录。
     pub async fn upsert_account(&self, summary: &AccountSummary) -> Result<()> {
         let summary = summary.clone();
@@ -356,7 +381,7 @@ impl Store {
         let account_id = account_id.to_owned();
         self.exec(move |conn, _| {
             let tx = conn.transaction().map_err(sqlite_err)?;
-            let deleted = tx
+            let mut deleted = tx
                 .execute(
                     "DELETE FROM accounts WHERE account_id = ?1",
                     params![account_id],
@@ -364,6 +389,12 @@ impl Store {
                 .map_err(sqlite_err)?;
 
             if purge_data {
+                deleted += tx
+                    .execute(
+                        "DELETE FROM account_owners WHERE account_id=?1",
+                        params![account_id],
+                    )
+                    .map_err(sqlite_err)?;
                 tx.execute(
                     "DELETE FROM chats WHERE account_id = ?1",
                     params![account_id],
@@ -631,6 +662,12 @@ impl Store {
                 params![account_id, msg_id],
             )
             .map_err(sqlite_err)?;
+            tx.execute(
+                "UPDATE events SET envelope_json=json_set(envelope_json,'$.data.flags.sent_by_larkport',json('true'))
+                 WHERE account_id=?1 AND msg_id=?2 AND event_type='message.received'
+                 AND json_extract(envelope_json,'$.data.flags.sent_by_larkport') IS NOT 1",
+                params![account_id, msg_id],
+            ).map_err(sqlite_err)?;
             tx.commit().map_err(sqlite_err)?;
             Ok(())
         })
@@ -678,21 +715,12 @@ impl Store {
             let tx = conn.transaction().map_err(sqlite_err)?;
 
             let mut msg = msg;
-            let previous = merge_message(&tx, &account_id, &mut msg, now_ms)?;
-            // 消息快照可更新多次，只有首次收到时才唤醒。历史查询可能先于实时推送落库。
-            let publish = match previous {
-                None => true,
-                Some(ts) if mode == DeliveryMode::Realtime && now_ms.saturating_sub(ts) <= 86_400_000 => {
-                    tx.query_row(
-                        "SELECT NOT EXISTS(SELECT 1 FROM events
-                         WHERE account_id=?1 AND msg_id=?2 AND event_type='message.received')",
-                        params![account_id, msg.msg_id],
-                        |r| r.get::<_, bool>(0),
-                    ).map_err(sqlite_err)?
-                }
-                Some(_) => false,
-            };
-            if !publish || msg.flags.recalled {
+            merge_message(&tx, &account_id, &mut msg, now_ms)?;
+            // 归档与首次投递独立。标记随快照保留，事件清理后也不会再次唤醒。
+            if msg.flags.recalled || tx.execute(
+                "UPDATE messages SET published=1 WHERE account_id=?1 AND msg_id=?2 AND published=0",
+                params![account_id, msg.msg_id],
+            ).map_err(sqlite_err)? == 0 {
                 tx.commit().map_err(sqlite_err)?;
                 return Ok(None);
             }
@@ -1105,6 +1133,31 @@ fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection> {
     .map_err(sqlite_err)?;
 
     conn.execute_batch(SCHEMA_SQL).map_err(sqlite_err)?;
+    // 旧库中已删除账号的残留归档无法证明身份，保留占用直到显式清库。
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(sqlite_err)?;
+    if version < 1 {
+        let tx = conn.unchecked_transaction().map_err(sqlite_err)?;
+        tx.execute_batch(
+            "
+            CREATE TABLE account_owners (account_id TEXT PRIMARY KEY, region TEXT, user_id TEXT);
+            INSERT INTO account_owners SELECT account_id, region, user_id FROM accounts;
+            INSERT OR IGNORE INTO account_owners(account_id)
+                SELECT account_id FROM chats UNION SELECT account_id FROM messages
+                UNION SELECT account_id FROM events UNION SELECT account_id FROM chatters
+                UNION SELECT account_id FROM outbound_fingerprints;
+            ALTER TABLE messages ADD COLUMN published INTEGER NOT NULL DEFAULT 0;
+            UPDATE messages AS m SET published=1 WHERE EXISTS (
+                SELECT 1 FROM events e WHERE e.account_id=m.account_id AND e.msg_id=m.msg_id
+                AND e.event_type='message.received'
+            );
+            PRAGMA user_version=1;
+        ",
+        )
+        .map_err(sqlite_err)?;
+        tx.commit().map_err(sqlite_err)?;
+    }
     // 修复旧版本只落了撤回事件、消息归档仍为原文的记录。
     let mut query = conn.prepare(
         "SELECT e.account_id, e.msg_id FROM events e JOIN messages m
@@ -1145,35 +1198,30 @@ fn mark_recalled(conn: &Connection, account: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// 撤回是终态，出站归属与消息同寿命。保留首次归档时间用于实时事件去重。
+/// 撤回是终态，出站归属与消息同寿命。合并前先保留本次回显的发送标识。
 fn merge_message(
     conn: &Connection,
     account: &str,
     msg: &mut NormalizedMessage,
     now: i64,
-) -> Result<Option<i64>> {
+) -> Result<()> {
+    let cid = msg.cid.take();
     let mut lookup = conn
         .prepare_cached(
-            "SELECT payload_json, ingested_at, sent_by_larkport
+            "SELECT payload_json, sent_by_larkport
          FROM messages WHERE account_id=?1 AND msg_id=?2",
         )
         .map_err(sqlite_err)?;
     let old = lookup
         .query_row(params![account, msg.msg_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, bool>(2)?,
-            ))
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
         })
         .optional()
         .map_err(sqlite_err)?;
-    let mut previous = None;
     let mut sent = msg.flags.sent_by_larkport;
-    if let Some((payload, ingested, was_sent)) = old {
+    if let Some((payload, was_sent)) = old {
         let stored: NormalizedMessage =
             serde_json::from_str(&payload).map_err(message_json_error)?;
-        previous = Some(ingested);
         sent |= was_sent || stored.flags.sent_by_larkport;
         if stored.flags.recalled || (!msg.flags.recalled && stored.updated_at > msg.updated_at) {
             *msg = stored;
@@ -1198,10 +1246,10 @@ fn merge_message(
     }
     msg.flags.sent_by_larkport = sent || conn
         .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM outbound_fingerprints WHERE account_id=?1 AND msg_id=?2)",
+            "SELECT EXISTS(SELECT 1 FROM outbound_fingerprints WHERE account_id=?1 AND (msg_id=?2 OR cid=?3))",
         )
         .map_err(sqlite_err)?
-        .query_row(params![account, msg.msg_id], |r| r.get::<_, bool>(0))
+        .query_row(params![account, msg.msg_id, cid], |r| r.get::<_, bool>(0))
         .map_err(sqlite_err)?;
     let json = serde_json::to_string(msg).map_err(message_json_error)?;
     let mut save = conn.prepare_cached(
@@ -1235,7 +1283,7 @@ fn merge_message(
         now
     ])
     .map_err(sqlite_err)?;
-    Ok(previous)
+    Ok(())
 }
 
 fn insert_event_in_tx<F>(

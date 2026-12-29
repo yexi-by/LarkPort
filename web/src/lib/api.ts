@@ -1,3 +1,4 @@
+import { newId } from "@/lib/id";
 import type {
   AccountSummary,
   AccountsResponse,
@@ -226,7 +227,7 @@ export const api = {
     request<SendMessageResponse>("/api/v1/messages/send", {
       method: "POST",
       headers: {
-        "Idempotency-Key": crypto.randomUUID(),
+        "Idempotency-Key": newId(),
       },
       body: JSON.stringify(payload),
     }),

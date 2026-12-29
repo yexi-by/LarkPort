@@ -146,6 +146,7 @@ pub trait FeishuAccountClient: Send + Sync {
         msg_ids: &[String],
         to_chat_id: &str,
         merge: bool,
+        cid: &str,
     ) -> Result<ForwardResponse>;
 
     async fn mark_read(

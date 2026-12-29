@@ -7,7 +7,7 @@ use larkport_types::{
     AccountStatus, ChatType, ChatterType, DeliveryMode, ErrorCode, FeishuAccountClient,
     InboundFeishuEvent, MessageRecalledData, NormalizedMessage, Region, Result, ThreadScope,
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -18,7 +18,6 @@ const BACKFILL_RECENT_CHATS_LIMIT: usize = 50;
 const INITIAL_BACKFILL_WINDOW: i64 = 10;
 const INITIAL_BACKFILL_RECENCY_MINUTES: i64 = 15;
 const BACKFILL_CHUNK_SIZE: i64 = 100;
-const IN_FLIGHT_ECHO_WAIT: Duration = Duration::from_secs(2);
 
 /// 监管循环、补拉、扫码轮询与过期清理任务的定时参数。
 #[derive(Debug, Clone, Copy)]
@@ -43,40 +42,43 @@ impl CoreTiming {
     }
 }
 
-type InFlightKey = (String, String);
-type InFlightMap = HashMap<InFlightKey, (usize, Arc<Notify>)>;
+// 回显缺少 cid 时，等待它到达前同会话的在途请求结束。后续发送不会延长等待。
+type PendingSends = HashMap<(String, String), HashMap<String, watch::Sender<()>>>;
 
-/// 按 `(account_id, chat_id)` 跟踪在途发信，避免 WebSocket 自回显早于 HTTP 发信响应到达时
-/// 未能匹配已登记的 `msg_id` 指纹。
 #[derive(Clone, Default, Debug)]
 pub(crate) struct InFlightSends {
-    active: Arc<Mutex<InFlightMap>>,
+    active: Arc<Mutex<PendingSends>>,
 }
 
 impl InFlightSends {
-    pub(crate) fn begin(&self, account_id: &str, chat_id: &str) -> InFlightSendGuard {
-        let key = (account_id.to_owned(), chat_id.to_owned());
-        let mut guard = self.active.lock().expect("在途发送跟踪互斥锁已损坏");
-        let entry = guard
+    pub(crate) fn begin(&self, account_id: &str, chat_id: &str, cid: &str) -> InFlightSendGuard {
+        let key = (account_id.to_owned(), chat_id.trim().to_owned());
+        self.active
+            .lock()
+            .expect("在途发送锁已损坏")
             .entry(key.clone())
-            .or_insert_with(|| (0, Arc::new(Notify::new())));
-        entry.0 += 1;
+            .or_default()
+            .insert(cid.to_owned(), watch::channel(()).0);
         InFlightSendGuard {
             tracker: self.clone(),
             key,
+            cid: cid.to_owned(),
         }
     }
 
-    pub(crate) async fn wait_if_active(&self, account_id: &str, chat_id: &str) {
-        let notify = {
-            let guard = self.active.lock().expect("在途发送跟踪互斥锁已损坏");
-            guard
-                .get(&(account_id.to_owned(), chat_id.to_owned()))
-                .filter(|(count, _)| *count > 0)
-                .map(|(_, notify)| Arc::clone(notify))
+    async fn wait_if_active(&self, account_id: &str, chat_id: &str, cid: Option<&str>) {
+        let pending: Vec<_> = {
+            let active = self.active.lock().expect("在途发送锁已损坏");
+            let Some(sends) = active.get(&(account_id.to_owned(), chat_id.to_owned())) else {
+                return;
+            };
+            if cid.is_some_and(|id| sends.contains_key(id)) {
+                return;
+            }
+            sends.values().map(watch::Sender::subscribe).collect()
         };
-        if let Some(notify) = notify {
-            let _ = tokio::time::timeout(IN_FLIGHT_ECHO_WAIT, notify.notified()).await;
+        for mut done in pending {
+            let _ = done.changed().await;
         }
     }
 }
@@ -84,23 +86,17 @@ impl InFlightSends {
 pub(crate) struct InFlightSendGuard {
     tracker: InFlightSends,
     key: (String, String),
+    cid: String,
 }
 
 impl Drop for InFlightSendGuard {
     fn drop(&mut self) {
-        let mut guard = self
-            .tracker
-            .active
-            .lock()
-            .expect("在途发送跟踪互斥锁已损坏");
-        if let Some((count, notify)) = guard.get_mut(&self.key) {
-            *count = count.saturating_sub(1);
-            let notify = Arc::clone(notify);
-            if *count == 0 {
-                guard.remove(&self.key);
+        let mut active = self.tracker.active.lock().expect("在途发送锁已损坏");
+        if let Some(sends) = active.get_mut(&self.key) {
+            sends.remove(&self.cid);
+            if sends.is_empty() {
+                active.remove(&self.key);
             }
-            drop(guard);
-            notify.notify_waiters();
         }
     }
 }
@@ -647,7 +643,8 @@ async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
             continue;
         }
 
-        let start_pos = match existing {
+        // 飞书主时间线从 1 开始，0 表示仅缓存过元数据，尚未确认任何区间。
+        let start_pos = match existing.filter(|(_, chat)| chat.last_position > 0) {
             Some((_, local_chat)) => {
                 if remote_pos <= local_chat.last_position {
                     continue;
@@ -847,7 +844,7 @@ pub(crate) async fn enrich_and_ingest_message(
     // 自回显可能先于发送应答到达，等应答登记后由归档事务统一判定来源。
     if msg.sender.is_self && !msg.flags.sent_by_larkport {
         in_flight_sends
-            .wait_if_active(account_id, &msg.chat.chat_id)
+            .wait_if_active(account_id, &msg.chat.chat_id, msg.cid.as_deref())
             .await;
     }
 

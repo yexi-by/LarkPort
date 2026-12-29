@@ -660,6 +660,7 @@ impl FeishuAccountClient for MockClient {
         msg_ids: &[String],
         _to_chat_id: &str,
         _merge: bool,
+        _cid: &str,
     ) -> Result<ForwardResponse> {
         Ok(ForwardResponse {
             msg_ids: msg_ids.to_vec(),

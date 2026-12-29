@@ -1384,12 +1384,12 @@ async fn im_gateway_rpcs_and_dual_region_cookie_isolation() {
         .await
         .unwrap();
     let fwd_merge = feishu_client
-        .forward_messages(&["m-10".to_owned()], "chat-2", true)
+        .forward_messages(&["m-10".to_owned()], "chat-2", true, "test-cid")
         .await
         .unwrap();
     assert_eq!(fwd_merge.msg_ids, vec!["fwd-merge-1"]);
     let fwd_single = feishu_client
-        .forward_messages(&["m-10".to_owned()], "chat-2", false)
+        .forward_messages(&["m-10".to_owned()], "chat-2", false, "test-cid")
         .await
         .unwrap();
     assert_eq!(fwd_single.msg_ids, vec!["fwd-single-1"]);

@@ -44,7 +44,7 @@ export function App() {
     setUnauthorizedHandler(() => {
       queryClient.setQueryData(["web-session"], {
         authenticated: false,
-        version: sessionQuery.data?.version ?? "0.1.0",
+        version: sessionQuery.data?.version ?? "0.2.0",
       });
     });
     return () => setUnauthorizedHandler(null);
@@ -74,7 +74,7 @@ export function App() {
       queryClient.clear();
       queryClient.setQueryData(["web-session"], {
         authenticated: false,
-        version: sessionQuery.data?.version ?? "0.1.0",
+        version: sessionQuery.data?.version ?? "0.2.0",
       });
       pushToast({ tone: "info", title: "已退出当前控制面会话" });
     }
@@ -93,7 +93,7 @@ export function App() {
     return (
       <>
         <LoginGate
-          version={sessionQuery.data?.version ?? "0.1.0"}
+          version={sessionQuery.data?.version ?? "0.2.0"}
           onSuccess={() => {
             void queryClient.invalidateQueries({ queryKey: ["web-session"] });
           }}
@@ -104,7 +104,7 @@ export function App() {
   }
 
   const accounts = accountsQuery.data?.accounts ?? statusQuery.data?.accounts ?? [];
-  const version = statusQuery.data?.version ?? sessionQuery.data?.version ?? "0.1.0";
+  const version = statusQuery.data?.version ?? sessionQuery.data?.version ?? "0.2.0";
 
   return (
     <div className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">

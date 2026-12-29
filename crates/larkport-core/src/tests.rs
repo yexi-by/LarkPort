@@ -56,6 +56,7 @@ fn make_msg(
     text: &str,
 ) -> NormalizedMessage {
     NormalizedMessage {
+        cid: None,
         updated_at: None,
         msg_id: msg_id.to_owned(),
         position,
@@ -458,6 +459,7 @@ impl FeishuAccountClient for MockFeishuClient {
         msg_ids: &[String],
         _to_chat_id: &str,
         merge: bool,
+        _cid: &str,
     ) -> Result<ForwardResponse> {
         let out_ids = if merge {
             vec!["fwd-merged-1".to_owned()]
@@ -686,19 +688,19 @@ fn aead_credential_store_roundtrip_and_tamper_detection() {
 }
 
 #[tokio::test]
-async fn sqlite_wal_six_tables_monotonic_seq_replay_and_retention() {
+async fn sqlite_wal_monotonic_seq_replay_and_retention() {
     let dir = tempfile::tempdir().unwrap();
     let (bus, mut rx) = tokio::sync::broadcast::channel(64);
     let store = Store::open(dir.path().join("larkport.db"), bus)
         .await
         .unwrap();
 
-    // 验证 WAL 模式以及精确的 6 张表结构。
     assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
     let tables = store.table_names().await.unwrap();
     assert_eq!(
         tables,
         vec![
+            "account_owners",
             "accounts",
             "chats",
             "chatters",
@@ -991,6 +993,36 @@ async fn unique_region_user_lock_rejects_duplicate_alias_but_allows_other_region
     .unwrap();
     wait_for_account_status(&core, "work", AccountStatus::Running).await;
 
+    qr_driver.register_cookie("other", make_creds(Region::Feishu, "u-2", "另一人"));
+    let other = CookieImportRequest {
+        region: Region::Feishu,
+        cookie: "other".into(),
+    };
+    assert_eq!(
+        core.import_cookie("work", other.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        core.credential_store()
+            .load("work")
+            .unwrap()
+            .unwrap()
+            .user_id,
+        "u-1"
+    );
+    core.delete_account("work", false).await.unwrap();
+    assert_eq!(
+        core.import_cookie("work", other.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::Conflict
+    );
+    core.delete_account("work", true).await.unwrap();
+    core.import_cookie("work", other).await.unwrap();
     core.shutdown().await;
 }
 
@@ -1188,6 +1220,31 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
         10
     );
 
+    // 历史先归档了缺口内的消息，补拉仍需首次投递。
+    core.store()
+        .sync_messages(
+            "bf",
+            vec![make_msg("m11", "c-gap", Some(11), "u-other", "missed 11")],
+        )
+        .await
+        .unwrap();
+
+    // 列表已缓存大群元数据，首次补拉仍然从最近十个位置开始。
+    let mut fresh = chat.clone();
+    fresh.summary.chat_id = "large".into();
+    fresh.last_position = 1000;
+    core.store()
+        .upsert_chat_metadata("bf", &fresh)
+        .await
+        .unwrap();
+    state.recent_chats.lock().unwrap().insert(0, fresh);
+    state.messages_by_chat.lock().unwrap().insert(
+        "large".into(),
+        vec![
+            make_msg("old", "large", Some(990), "u-other", "过期"),
+            make_msg("new", "large", Some(991), "u-other", "近期"),
+        ],
+    );
     // 账号连接进入 Running 后立即触发补拉。
     core.import_cookie(
         "bf",
@@ -1219,6 +1276,21 @@ async fn backfill_engine_fills_position_gaps_and_deduplicates_realtime() {
             .unwrap()
             .last_position,
         13
+    );
+
+    assert!(
+        core.store()
+            .get_message(Some("bf"), "old")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        core.store()
+            .get_message(Some("bf"), "new")
+            .await
+            .unwrap()
+            .is_some()
     );
 
     // c-gap 的事件顺序应为 m13（实时）+ m11（补拉）+ m12（补拉），且不重复生成 m13。
@@ -1261,7 +1333,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
 
     let state = factory.state_for("work");
     *state.echo_during_send.lock().unwrap() = true;
-    *state.send_delay.lock().unwrap() = Some(Duration::from_millis(40));
+    *state.send_delay.lock().unwrap() = Some(Duration::from_millis(2100));
 
     state.chatters_by_id.lock().unwrap().insert(
         "u-bot".to_owned(),
@@ -1529,18 +1601,21 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
     let fwd = core
         .forward_messages(ForwardRequest {
             account_id: "work".to_owned(),
-            msg_ids: vec!["m-child".to_owned()],
+            msg_ids: vec!["m-child".to_owned(), "m-manual-self".to_owned()],
             to_chat_id: "c-norm".to_owned(),
             merge: false,
         })
         .await
         .unwrap();
-    assert!(
-        core.store()
-            .has_outbound_fingerprint("work", &fwd.msg_ids[0])
-            .await
-            .unwrap()
-    );
+    assert_eq!(fwd.msg_ids, ["fwd-m-child", "fwd-m-manual-self"]);
+    for id in fwd.msg_ids {
+        assert!(
+            core.store()
+                .has_outbound_fingerprint("work", &id)
+                .await
+                .unwrap()
+        );
+    }
     core.mark_read(
         "c-norm",
         MarkReadRequest {
@@ -1655,6 +1730,31 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
             .text,
         "更新后"
     );
+
+    state.chats_by_id.lock().unwrap().remove("c-norm");
+    let query = HistoryQuery {
+        account: Some("work".into()),
+        source: HistorySource::Remote,
+        ..Default::default()
+    };
+    assert_eq!(
+        core.get_chat_messages("c-norm", query.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::NotFound
+    );
+    let fallback = core
+        .get_chat_messages(
+            "c-norm",
+            HistoryQuery {
+                source: HistorySource::Auto,
+                ..query
+            },
+        )
+        .await
+        .unwrap();
+    assert!(fallback.messages.iter().any(|m| m.content.text == "更新后"));
 
     core.shutdown().await;
 }
@@ -2135,6 +2235,11 @@ async fn message_snapshot_preserves_edits_recall_and_outbound_origin() {
         .register_outbound_msg_id("work", "cid", "m")
         .await
         .unwrap();
+    let events = store
+        .query_events_after(Some("work"), 0, 10, true)
+        .await
+        .unwrap();
+    assert!(matches!(&events[0].data,EventData::MessageReceived(m) if m.flags.sent_by_larkport));
     store
         .prune_retention(
             7,
@@ -2201,4 +2306,78 @@ async fn message_snapshot_preserves_edits_recall_and_outbound_origin() {
         .await
         .unwrap();
     assert_eq!(other, vec![original]);
+}
+
+#[tokio::test]
+async fn cid_matches_before_ack_and_publication_survives_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, _) = tokio::sync::broadcast::channel(8);
+    let store = Store::open(dir.path().join("cid.db"), bus).await.unwrap();
+    store.register_outbound_cid("work", "pre").await.unwrap();
+    let mut echo = make_msg("out", "c", Some(1), "me", "回声");
+    echo.cid = Some("pre".into());
+    echo.sender.is_self = true;
+    let ev = store
+        .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Realtime, echo.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&ev.data,EventData::MessageReceived(m) if m.flags.sent_by_larkport));
+    let (events, _) = store
+        .prune_retention(1, (Utc::now() + ChronoDuration::days(2)).timestamp_millis())
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+    assert!(
+        store
+            .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Backfill, echo)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn legacy_archive_upgrade_preserves_owner_and_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("upgrade.db");
+    let (bus, _) = tokio::sync::broadcast::channel(8);
+    let sent = make_msg("sent", "c", Some(2), "u", "已投递");
+    let pending = make_msg("pending", "c", Some(3), "u", "仅归档");
+    {
+        let store = Store::open(path.clone(), bus.clone()).await.unwrap();
+        store
+            .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Realtime, sent.clone())
+            .await
+            .unwrap();
+        store
+            .sync_messages("work", vec![pending.clone()])
+            .await
+            .unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE account_owners;
+            ALTER TABLE messages DROP COLUMN published;
+            INSERT INTO accounts(account_id,region,user_id,status,updated_at) VALUES ('work','feishu','u','running',0);
+            PRAGMA user_version=0;").unwrap();
+    }
+    let store = Store::open(path, bus).await.unwrap();
+    store
+        .bind_identity("work", Region::Feishu, "u")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .bind_identity("work", Region::Lark, "u")
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::Conflict
+    );
+    for (msg, expected) in [(sent, false), (pending, true)] {
+        let event = store
+            .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Backfill, msg)
+            .await
+            .unwrap();
+        assert_eq!(event.is_some(), expected);
+    }
 }

@@ -58,14 +58,23 @@ impl AccountCoordinator {
         creds: AccountCredentials,
         persist_credentials: bool,
     ) -> Result<AccountSummary> {
+        let _guard = self.mutation_lock.lock().await;
+        self.activate_locked(account_id, creds, persist_credentials)
+            .await
+    }
+
+    async fn activate_locked(
+        &self,
+        account_id: &str,
+        creds: AccountCredentials,
+        persist_credentials: bool,
+    ) -> Result<AccountSummary> {
         validate_account_id(account_id)?;
         if creds.user_id.trim().is_empty() {
             return Err(LarkPortError::InvalidArgument(
                 "凭证缺少非空的 user_id".to_owned(),
             ));
         }
-
-        let _guard = self.mutation_lock.lock().await;
 
         // 强制校验 `(region, user_id)` 的进程内唯一性。
         {
@@ -85,6 +94,9 @@ impl AccountCoordinator {
             .client_factory
             .create_client(account_id.to_owned(), creds.clone())?;
 
+        self.store
+            .bind_identity(account_id, creds.region, &creds.user_id)
+            .await?;
         if persist_credentials {
             self.credentials.save(account_id, &creds)?;
         }
@@ -136,11 +148,12 @@ impl AccountCoordinator {
 
     async fn reconnect_account(&self, account_id: &str) -> Result<AccountSummary> {
         validate_account_id(account_id)?;
+        let _guard = self.mutation_lock.lock().await;
         let creds = self
             .credentials
             .load(account_id)?
             .ok_or_else(|| LarkPortError::AccountNotFound(account_id.to_owned()))?;
-        let summary = self.activate_credentials(account_id, creds, false).await?;
+        let summary = self.activate_locked(account_id, creds, false).await?;
         if let Some(handle) = self.get_handle(account_id) {
             handle.trigger_backfill();
         }
@@ -148,7 +161,6 @@ impl AccountCoordinator {
     }
 
     async fn stop_and_remove_account(&self, account_id: &str) -> bool {
-        let _guard = self.mutation_lock.lock().await;
         let removed = {
             let mut reg = self.registry.write().expect("账号注册表锁已损坏");
             let prev = reg.supervisors.remove(account_id);
@@ -347,6 +359,9 @@ impl LarkPortCore {
                     error = %err,
                     "启动时恢复已保存账号失败"
                 );
+                if err.code() == ErrorCode::Conflict {
+                    continue;
+                }
                 let _ = store
                     .upsert_account(&AccountSummary {
                         account_id,
@@ -536,32 +551,22 @@ impl LarkPortCore {
         let end_pos = if let Some(bp) = before_position {
             bp - 1
         } else {
-            let remote_pos = match handle.client.pull_chats_by_ids(&[chat_id.to_owned()]).await {
-                Ok(chats) => {
-                    let found = chats.into_iter().find(|c| c.summary.chat_id == chat_id);
-                    if let Some(ref detail) = found {
-                        let _ = self
-                            .store
-                            .upsert_chat_metadata(&handle.account_id, detail)
-                            .await;
-                    }
-                    found.map(|d| d.last_position).unwrap_or(0)
-                }
-                Err(err) if err.code() == ErrorCode::AccountAuthExpired => {
-                    return self.handle_client_error(handle, Err(err)).await;
-                }
-                Err(_) => 0,
-            };
-
-            if remote_pos > 0 {
-                remote_pos
-            } else {
-                self.store
-                    .get_chat(Some(&handle.account_id), chat_id)
-                    .await?
-                    .map(|(_, d)| d.last_position)
-                    .unwrap_or(0)
-            }
+            let chats = self
+                .handle_client_error(
+                    handle,
+                    handle.client.pull_chats_by_ids(&[chat_id.to_owned()]).await,
+                )
+                .await?;
+            let detail = chats
+                .into_iter()
+                .find(|c| c.summary.chat_id == chat_id)
+                .ok_or_else(|| {
+                    LarkPortError::NotFound(format!("飞书未返回会话 '{chat_id}' 的信息"))
+                })?;
+            self.store
+                .upsert_chat_metadata(&handle.account_id, &detail)
+                .await?;
+            detail.last_position
         };
 
         if end_pos < 1 {
@@ -667,6 +672,7 @@ impl LarkPortEngine for LarkPortCore {
 
     async fn delete_account(&self, account_id: &str, purge_data: bool) -> Result<()> {
         validate_account_id(account_id)?;
+        let _guard = self.coordinator.mutation_lock.lock().await;
         self.qr_manager.cancel_account_sessions(account_id);
         let stopped_supervisor = self.coordinator.stop_and_remove_account(account_id).await;
         let deleted_creds = self.coordinator.credentials.delete(account_id)?;
@@ -963,10 +969,10 @@ impl LarkPortEngine for LarkPortCore {
             .register_outbound_cid(&req.account_id, &cid)
             .await?;
 
-        let in_flight_guard = self
-            .coordinator
-            .in_flight_sends
-            .begin(&req.account_id, &req.chat_id);
+        let in_flight_guard =
+            self.coordinator
+                .in_flight_sends
+                .begin(&req.account_id, &req.chat_id, &cid);
 
         let resp = self
             .handle_client_error(
@@ -1047,30 +1053,38 @@ impl LarkPortEngine for LarkPortCore {
             ));
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
-        let in_flight_guard = self
-            .coordinator
-            .in_flight_sends
-            .begin(&req.account_id, &req.to_chat_id);
-
-        let resp = self
-            .handle_client_error(
-                &handle,
-                handle
-                    .client
-                    .forward_messages(&req.msg_ids, &req.to_chat_id, req.merge)
-                    .await,
-            )
-            .await?;
-
-        for msg_id in &resp.msg_ids {
-            let synth_cid = format!("fwd-{}", Uuid::now_v7());
+        let mut response = ForwardResponse {
+            msg_ids: Vec::new(),
+            sent_at: Utc::now(),
+        };
+        let batch_size = if req.merge { req.msg_ids.len() } else { 1 };
+        for batch in req.msg_ids.chunks(batch_size) {
+            let cid = Uuid::new_v4().to_string();
             self.store
-                .register_outbound_msg_id(&req.account_id, &synth_cid, msg_id)
+                .register_outbound_cid(&req.account_id, &cid)
                 .await?;
+            let _guard =
+                self.coordinator
+                    .in_flight_sends
+                    .begin(&req.account_id, &req.to_chat_id, &cid);
+            let sent = self
+                .handle_client_error(
+                    &handle,
+                    handle
+                        .client
+                        .forward_messages(batch, &req.to_chat_id, req.merge, &cid)
+                        .await,
+                )
+                .await?;
+            for msg_id in &sent.msg_ids {
+                self.store
+                    .register_outbound_msg_id(&req.account_id, &cid, msg_id)
+                    .await?;
+            }
+            response.msg_ids.extend(sent.msg_ids);
+            response.sent_at = sent.sent_at;
         }
-
-        drop(in_flight_guard);
-        Ok(resp)
+        Ok(response)
     }
 
     async fn mark_read(&self, chat_id: &str, req: MarkReadRequest) -> Result<()> {

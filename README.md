@@ -70,6 +70,8 @@ cp config/server.example.toml data/server.toml
 
 ### 2. 构建并启动容器
 
+Linux 首次启动时，Compose 的一次性初始化服务将挂载目录本身的属主设为 10001:10001，保留目录内现有文件的归属。请确保 data/server.toml 可由该用户读取。
+
 Dockerfile 采用多阶段纯 Rust 构建（协议编译基于纯 Rust `protox`，无需安装系统 `protoc`），运行时使用非 root `larkport` 用户、`read_only: true` 只读根文件系统，并将持久化数据挂载至 `/data`：
 
 ```bash
@@ -139,6 +141,8 @@ larkport login --account work --region feishu
 # 国际版 Lark
 larkport login --account intl --region lark
 ```
+
+同一别名绑定首次登录的区域和飞书用户。重新认证请使用原账号，更换用户请用新别名。移除账号时保留归档也会保留绑定，显式清库后可复用别名。
 
 检查服务与账号在线状态：
 

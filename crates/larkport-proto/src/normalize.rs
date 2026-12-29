@@ -180,6 +180,7 @@ pub fn normalize_message_with_entities(
     };
 
     NormalizedMessage {
+        cid: non_empty(&raw.cid),
         msg_id: raw.id.clone(),
         position: if raw.position > 0 {
             Some(i64::from(raw.position))

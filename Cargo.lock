@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "larkport-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "larkport-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "larkport-feishu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "larkport-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "larkport-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "larkport-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",

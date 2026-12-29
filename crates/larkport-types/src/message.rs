@@ -287,6 +287,9 @@ impl MessageContent {
 /// 在 `message.received` 事件、SQLite 归档、历史消息查询与搜索结果间复用的标准规范化消息结构。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedMessage {
+    /// 飞书回显中的客户端发送标识，供归档时核对出站指纹。
+    #[serde(skip)]
+    pub cid: Option<String>,
     pub msg_id: String,
     /// 上游消息版本，旧归档缺省时由下次回源补齐。
     #[serde(default, skip_serializing_if = "Option::is_none")]

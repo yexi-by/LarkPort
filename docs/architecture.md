@@ -210,6 +210,13 @@ CREATE TABLE accounts (
     updated_at      INTEGER NOT NULL
 );
 
+-- 归档所属身份随清库释放。旧版已移除账号的归档保留匿名占位。
+CREATE TABLE account_owners (
+    account_id TEXT PRIMARY KEY,
+    region TEXT,
+    user_id TEXT
+);
+
 -- 2. 会话元数据与缺口游标表
 CREATE TABLE chats (
     account_id      TEXT NOT NULL,
@@ -252,6 +259,7 @@ CREATE TABLE messages (
     payload_json      TEXT NOT NULL,           -- 完整归一化消息体 JSON（含 attachments / mentions / card）
     created_at        INTEGER NOT NULL,        -- 飞书原始毫秒时间戳
     ingested_at       INTEGER NOT NULL,
+    published         INTEGER NOT NULL DEFAULT 0, -- 首次投递后置 1，随消息保留
     PRIMARY KEY (account_id, msg_id)
 );
 CREATE INDEX idx_messages_chat_pos ON messages(account_id, chat_id, position DESC);

@@ -74,6 +74,7 @@ fn sample_message(
     topic_anchor: Option<&str>,
 ) -> NormalizedMessage {
     NormalizedMessage {
+        cid: None,
         updated_at: None,
         msg_id: msg_id.to_owned(),
         position: Some(42),

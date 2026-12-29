@@ -984,6 +984,7 @@ impl FeishuAccountClient for FeishuWebClient {
         msg_ids: &[String],
         to_chat_id: &str,
         merge: bool,
+        cid: &str,
     ) -> Result<ForwardResponse> {
         let target_chat = to_chat_id.trim();
         if msg_ids.is_empty() || target_chat.is_empty() {
@@ -992,10 +993,9 @@ impl FeishuAccountClient for FeishuWebClient {
             ));
         }
 
-        if merge {
-            self.rate_limiter.acquire().await;
-            let mut cids = HashMap::new();
-            cids.insert(target_chat.to_owned(), Uuid::new_v4().to_string());
+        self.rate_limiter.acquire().await;
+        let cids = HashMap::from([(target_chat.to_owned(), cid.to_owned())]);
+        let messages = if merge {
             let req = im::PutMergeForwardMessageRequest {
                 message_ids: msg_ids.to_vec(),
                 to_chat_ids: vec![target_chat.to_owned()],
@@ -1018,19 +1018,13 @@ impl FeishuAccountClient for FeishuWebClient {
                     message: format!("解码 PutMergeForwardMessageResponse 失败：{err}"),
                     retryable: false,
                 })?;
-            let out_ids = extract_forwarded_ids(&resp.messages);
-            return Ok(ForwardResponse {
-                msg_ids: out_ids,
-                sent_at: Utc::now(),
-            });
-        }
-
-        // 逐条转发（cmd=51 PutTransmitMessageRequest 每次接收单条 message_id）
-        let mut all_out_ids = Vec::with_capacity(msg_ids.len());
-        for mid in msg_ids {
-            self.rate_limiter.acquire().await;
-            let mut cids = HashMap::new();
-            cids.insert(target_chat.to_owned(), Uuid::new_v4().to_string());
+            resp.messages
+        } else {
+            let [mid] = msg_ids else {
+                return Err(LarkPortError::InvalidArgument(
+                    "逐条转发每次提交一条消息".into(),
+                ));
+            };
             let req = im::PutTransmitMessageRequest {
                 chat_ids: vec![target_chat.to_owned()],
                 message_id: mid.clone(),
@@ -1052,11 +1046,10 @@ impl FeishuAccountClient for FeishuWebClient {
                     message: format!("解码 PutTransmitMessageResponse 失败：{err}"),
                     retryable: false,
                 })?;
-            all_out_ids.extend(extract_forwarded_ids(&resp.messages));
-        }
-
+            resp.messages
+        };
         Ok(ForwardResponse {
-            msg_ids: all_out_ids,
+            msg_ids: extract_forwarded_ids(&messages),
             sent_at: Utc::now(),
         })
     }
@@ -1492,6 +1485,7 @@ fn parse_universal_search_response(
                 let is_self = !self_user_id.is_empty() && from_id == self_user_id;
 
                 messages.push(NormalizedMessage {
+                    cid: None,
                     updated_at: None,
                     msg_id: id.to_owned(),
                     position: pos,

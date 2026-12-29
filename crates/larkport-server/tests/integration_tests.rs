@@ -109,6 +109,7 @@ impl MockEngine {
 
     fn sample_message(msg_id: &str, chat_id: &str, text: &str) -> NormalizedMessage {
         NormalizedMessage {
+            cid: None,
             updated_at: None,
             msg_id: msg_id.to_owned(),
             position: Some(42),

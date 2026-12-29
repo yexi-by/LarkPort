@@ -1,3 +1,4 @@
+import { newId } from "@/lib/id";
 import { create } from "zustand";
 import type { EventEnvelope, Region } from "@/types/api";
 
@@ -214,7 +215,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearLiveEvents: () => set({ liveEvents: [] }),
 
   pushToast: (toast) => {
-    const id = crypto.randomUUID();
+    const id = newId();
     set((s) => ({ toasts: [...s.toasts.slice(-3), { ...toast, id }] }));
     window.setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));

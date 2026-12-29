@@ -1,5 +1,23 @@
 services:
+  data-init:
+    image: larkport:latest
+    pull_policy: never
+    user: "0:0"
+    entrypoint: ["chown", "10001:10001", "/data"]
+    volumes:
+      - ./data:/data
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    network_mode: none
+    healthcheck:
+      disable: true
+    security_opt:
+      - no-new-privileges:true
   larkport:
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     build:
       context: .
       dockerfile: Dockerfile
@@ -16,7 +34,7 @@ services:
       LARKPORT_MASTER_KEY: ${LARKPORT_MASTER_KEY:?请在 .env 中配置 LARKPORT_MASTER_KEY}
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+      NO_PROXY: localhost,127.0.0.1,::1,${NO_PROXY:-}
     volumes:
       - ./data:/data
     read_only: true
