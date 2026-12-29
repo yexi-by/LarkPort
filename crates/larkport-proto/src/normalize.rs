@@ -73,10 +73,7 @@ pub fn normalize_message_with_entities(
     let (msg_type, content) = if recalled {
         (
             map_message_type(raw.message_type),
-            MessageContent {
-                text: "[消息已撤回]".to_owned(),
-                ..Default::default()
-            },
+            MessageContent::recalled(),
         )
     } else {
         match decode_message_content_full(
@@ -190,11 +187,13 @@ pub fn normalize_message_with_entities(
             None
         },
         created_at: timestamp_to_utc(raw_message_created_ts(raw)),
+        updated_at: (raw_message_updated_ts(raw) > 0)
+            .then(|| timestamp_to_utc(raw_message_updated_ts(raw))),
         msg_type,
         chat,
         sender,
         flags: MessageFlags {
-            at_me: at_me_computed,
+            at_me: !recalled && at_me_computed,
             sent_by_larkport: false,
             recalled,
         },

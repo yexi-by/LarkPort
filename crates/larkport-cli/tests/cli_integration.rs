@@ -74,6 +74,7 @@ fn sample_message(
     topic_anchor: Option<&str>,
 ) -> NormalizedMessage {
     NormalizedMessage {
+        updated_at: None,
         msg_id: msg_id.to_owned(),
         position: Some(42),
         created_at: Utc::now(),
@@ -2078,13 +2079,14 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
     assert_eq!(err_json["error"]["code"], "ACCOUNT_AUTH_EXPIRED");
 
     // 第二部分：--from-now 收到 heartbeat(latest_seq_id=50) 后断连，重连时应携带
-    // since_seq=50（而非继续 from_now=true），且 --include-heartbeats 输出心跳但不污染游标文件。
+    // since_seq=50（而非继续 from_now=true），且首个心跳的初始水位在后续事件抵达前已经落盘。
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
     let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_clone = captured.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+    let seed_path = dir.path().join("from_now.seq");
     let server_task = tokio::spawn(async move {
         let (mut sock1, _) = listener2.accept().await.unwrap();
         let req1 = read_http_request_head(&mut sock1).await;
@@ -2101,6 +2103,7 @@ async fn watch_stops_on_account_auth_expired_and_supports_from_now_heartbeat_see
         let (mut sock2, _) = listener2.accept().await.unwrap();
         let req2 = read_http_request_head(&mut sock2).await;
         captured_clone.lock().unwrap().push(req2);
+        assert_eq!(std::fs::read_to_string(seed_path).unwrap().trim(), "50");
         let ev51 = serde_json::to_string(&sample_event(51, "心跳种子后续消息")).unwrap();
         let resp2 = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\

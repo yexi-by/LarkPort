@@ -168,7 +168,7 @@ pub struct AccountScopeQuery {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistorySource {
-    /// 优先查询本地 SQLite 缓存，不足时自动从上游回补。
+    /// 在线时同步上游消息版本，无法回源时使用本地归档。
     #[default]
     Auto,
     /// 仅查询本地 SQLite 归档记录。

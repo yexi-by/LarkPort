@@ -99,6 +99,12 @@ pub(crate) async fn stream_events(
 
     let sse = Sse::new(ReceiverStream::new(rx));
     let mut response = sse.into_response();
+    // 使用订阅开始时的水位，首条消息或心跳到达前重启也能从这里续收。
+    if skip_catchup {
+        response
+            .headers_mut()
+            .insert("x-larkport-cursor", HeaderValue::from(initial_cursor));
+    }
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));

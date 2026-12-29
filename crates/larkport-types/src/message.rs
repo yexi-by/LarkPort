@@ -274,10 +274,23 @@ pub struct MessageContent {
     pub merge_forward: Option<MergeForwardSummary>,
 }
 
+impl MessageContent {
+    /// 撤回后的快照只保留占位文本，清除附件、提及和卡片内容。
+    pub fn recalled() -> Self {
+        Self {
+            text: "[消息已撤回]".to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
 /// 在 `message.received` 事件、SQLite 归档、历史消息查询与搜索结果间复用的标准规范化消息结构。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedMessage {
     pub msg_id: String,
+    /// 上游消息版本，旧归档缺省时由下次回源补齐。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub position: Option<i64>,
     pub created_at: DateTime<Utc>,

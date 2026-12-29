@@ -680,6 +680,7 @@ async fn run_backfill_once(ctx: &SupervisorCtx) -> Result<usize> {
             for msg in msgs {
                 // 跳过断线期间发出并已撤回的历史消息，避免将其作为空白 `message.received` 投递给下游监听脚本。
                 if msg.flags.recalled {
+                    ctx.store.sync_messages(&ctx.account_id, vec![msg]).await?;
                     continue;
                 }
                 if enrich_and_ingest_message(
@@ -842,24 +843,12 @@ pub(crate) async fn enrich_and_ingest_message(
     mode: DeliveryMode,
     msg: NormalizedMessage,
 ) -> Result<Option<Arc<larkport_types::EventEnvelope>>> {
-    let mut msg = enrich_message_metadata(store, client, account_id, self_user_id, msg).await;
-
-    // 对照 `outbound_fingerprints` 执行防自环校验（配合在途发信同步等待）。
-    if !msg.flags.sent_by_larkport {
-        let mut matched = store
-            .has_outbound_fingerprint(account_id, &msg.msg_id)
-            .await?;
-        if !matched && msg.sender.is_self {
-            in_flight_sends
-                .wait_if_active(account_id, &msg.chat.chat_id)
-                .await;
-            matched = store
-                .has_outbound_fingerprint(account_id, &msg.msg_id)
-                .await?;
-        }
-        if matched {
-            msg.flags.sent_by_larkport = true;
-        }
+    let msg = enrich_message_metadata(store, client, account_id, self_user_id, msg).await;
+    // 自回显可能先于发送应答到达，等应答登记后由归档事务统一判定来源。
+    if msg.sender.is_self && !msg.flags.sent_by_larkport {
+        in_flight_sends
+            .wait_if_active(account_id, &msg.chat.chat_id)
+            .await;
     }
 
     store

@@ -185,6 +185,7 @@ export interface MessageContent {
 
 export interface NormalizedMessage {
   msg_id: string;
+  updated_at?: string | null;
   position?: number | null;
   created_at: string;
   msg_type: MessageType;

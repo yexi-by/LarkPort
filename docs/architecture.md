@@ -459,7 +459,7 @@ CREATE INDEX idx_outbound_msg_id ON outbound_fingerprints(account_id, msg_id);
 | :--- | :--- | :--- |
 | `GET /api/v1/chats` | Bearer | 查询已知/近期活跃会话列表。Query：`account`、`query`（名称模糊匹配）、`limit`、`refresh=true`（从飞书收件箱刷新最新列表） |
 | `GET /api/v1/chats/{chat_id}` | Bearer | 获取单个会话详情（含 `chat_mode`、群名、本地最大 `position`） |
-| `GET /api/v1/chats/{chat_id}/messages` | Bearer | 拉取会话上下文历史。Query：`account`、`limit`（默认 20）、`before_position`、`source=local\|remote`（默认优先本地，不足时自动向飞书补拉） |
+| `GET /api/v1/chats/{chat_id}/messages` | Bearer | 拉取会话历史。参数包括 `account`、`limit`（默认 20）、`before_position`、`source=auto\|local\|remote`。默认在线同步编辑和撤回，回源失败时使用已有归档。 |
 | `GET /api/v1/search` | Bearer | 调用飞书内部搜索接口检索联系人、群组与消息。Query：`account`、`q`、`scope=all\|users\|chats\|messages` |
 | `POST /api/v1/chats/p2p` | Bearer | 根据目标 `user_id` 创建或打开单聊并返回 `chat_id`。Body: `{"account_id","user_id"}` |
 

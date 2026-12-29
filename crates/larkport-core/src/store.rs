@@ -613,7 +613,8 @@ impl Store {
         let msg_id = msg_id.to_owned();
         self.exec(move |conn, _| {
             let now_ms = Utc::now().timestamp_millis();
-            conn.execute(
+            let tx = conn.transaction().map_err(sqlite_err)?;
+            tx.execute(
                 "INSERT INTO outbound_fingerprints (account_id, cid, msg_id, created_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(account_id, cid) DO UPDATE SET
@@ -622,6 +623,15 @@ impl Store {
                 params![account_id, cid, msg_id, now_ms],
             )
             .map_err(sqlite_err)?;
+            // 若消息回显先于发送回执归档，将出站来源同步到持久快照。
+            tx.execute(
+                "UPDATE messages SET sent_by_larkport=1,
+                 payload_json=json_set(payload_json,'$.flags.sent_by_larkport',json('true'))
+                 WHERE account_id=?1 AND msg_id=?2 AND sent_by_larkport=0",
+                params![account_id, msg_id],
+            )
+            .map_err(sqlite_err)?;
+            tx.commit().map_err(sqlite_err)?;
             Ok(())
         })
         .await
@@ -654,7 +664,7 @@ impl Store {
     /// 原子持久化规范化消息（按 `(account_id, msg_id)` 去重）、分配全局单调 `seq_id`、
     /// 写入 `events` 表并向广播总线发送 `EventEnvelope`。
     ///
-    /// 若 `(account_id, msg_id)` 已存在，则返回 `Ok(None)`。
+    /// 编辑和撤回更新归档，已推送的消息不重复广播。
     pub async fn ingest_message_and_emit(
         &self,
         account_id: &str,
@@ -667,105 +677,26 @@ impl Store {
             let now_ms = Utc::now().timestamp_millis();
             let tx = conn.transaction().map_err(sqlite_err)?;
 
-            let payload_json = serde_json::to_string(&msg).map_err(|err| {
-                LarkPortError::Internal(format!("序列化 NormalizedMessage 失败: {err}"))
-            })?;
-
-            let inserted = tx
-                .execute(
-                    "INSERT OR IGNORE INTO messages (
-                        account_id, msg_id, chat_id, position, sender_id, msg_type,
-                        scope, reply_anchor, root_id, parent_id,
-                        at_me, is_self, sent_by_larkport, text_summary, payload_json,
-                        created_at, ingested_at
-                     ) VALUES (
-                        ?1, ?2, ?3, ?4, ?5, ?6,
-                        ?7, ?8, ?9, ?10,
-                        ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17
-                     )",
-                    params![
-                        account_id,
-                        msg.msg_id,
-                        msg.chat.chat_id,
-                        msg.position,
-                        msg.sender.user_id,
-                        message_type_to_str(msg.msg_type),
-                        thread_scope_to_str(msg.thread.scope),
-                        msg.thread.reply_anchor,
-                        msg.thread.root_id,
-                        msg.thread.parent_id,
-                        i32::from(msg.flags.at_me),
-                        i32::from(msg.sender.is_self),
-                        i32::from(msg.flags.sent_by_larkport),
-                        msg.content.text,
-                        payload_json,
-                        msg.created_at.timestamp_millis(),
-                        now_ms,
-                    ],
-                )
-                .map_err(sqlite_err)?;
-
-            if inserted == 0 {
-                // 若该消息不久前仅因 `get_message` / `history` 按需归档入库，尚未发出
-                // `message.received` 事件，实时 WS 抵达时仍需补发事件并推进水位，避免竞态漏推。
-                let should_emit_realtime = if mode == DeliveryMode::Realtime {
-                    let already_emitted: Option<i64> = tx
-                        .query_row(
-                            "SELECT 1 FROM events
-                             WHERE account_id = ?1 AND msg_id = ?2 AND event_type = 'message.received'
-                             LIMIT 1",
-                            params![account_id, msg.msg_id],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .map_err(sqlite_err)?;
-                    if already_emitted.is_some() {
-                        false
-                    } else {
-                        let existing_ingested_ms: Option<i64> = tx
-                            .query_row(
-                                "SELECT ingested_at FROM messages
-                                 WHERE account_id = ?1 AND msg_id = ?2",
-                                params![account_id, msg.msg_id],
-                                |row| row.get(0),
-                            )
-                            .optional()
-                            .map_err(sqlite_err)?;
-                        existing_ingested_ms
-                            .is_some_and(|ts| now_ms.saturating_sub(ts) <= 24 * 60 * 60 * 1000)
-                    }
-                } else {
-                    false
-                };
-
-                if !should_emit_realtime {
-                    tx.commit().map_err(sqlite_err)?;
-                    return Ok(None);
+            let mut msg = msg;
+            let previous = merge_message(&tx, &account_id, &mut msg, now_ms)?;
+            // 消息快照可更新多次，只有首次收到时才唤醒。历史查询可能先于实时推送落库。
+            let publish = match previous {
+                None => true,
+                Some(ts) if mode == DeliveryMode::Realtime && now_ms.saturating_sub(ts) <= 86_400_000 => {
+                    tx.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM events
+                         WHERE account_id=?1 AND msg_id=?2 AND event_type='message.received')",
+                        params![account_id, msg.msg_id],
+                        |r| r.get::<_, bool>(0),
+                    ).map_err(sqlite_err)?
                 }
-
-                tx.execute(
-                    "UPDATE messages SET
-                        position = COALESCE(?3, position),
-                        at_me = MAX(at_me, ?4),
-                        sent_by_larkport = MAX(sent_by_larkport, ?5),
-                        text_summary = ?6,
-                        payload_json = ?7
-                     WHERE account_id = ?1 AND msg_id = ?2",
-                    params![
-                        account_id,
-                        msg.msg_id,
-                        msg.position,
-                        i32::from(msg.flags.at_me),
-                        i32::from(msg.flags.sent_by_larkport),
-                        msg.content.text,
-                        payload_json,
-                    ],
-                )
-                .map_err(sqlite_err)?;
+                Some(_) => false,
+            };
+            if !publish || msg.flags.recalled {
+                tx.commit().map_err(sqlite_err)?;
+                return Ok(None);
             }
 
-            // 更新会话记录，并在实时投递连续时推进 `last_position`。
             let existing_pos: Option<i64> = tx
                 .query_row(
                     "SELECT last_position FROM chats WHERE account_id = ?1 AND chat_id = ?2",
@@ -855,70 +786,31 @@ impl Store {
         .await
     }
 
-    /// 仅归档按需拉取的历史消息，不向实时 SSE 总线发送事件。
-    pub async fn archive_messages_only(
+    /// 同步按需拉取的消息并返回合并后的快照，保持实时订阅水位和事件序列不变。
+    pub async fn sync_messages(
         &self,
         account_id: &str,
-        messages: &[NormalizedMessage],
-    ) -> Result<usize> {
-        if messages.is_empty() {
-            return Ok(0);
-        }
+        mut messages: Vec<NormalizedMessage>,
+    ) -> Result<Vec<NormalizedMessage>> {
         let account_id = account_id.to_owned();
-        let messages = messages.to_vec();
         self.exec(move |conn, _| {
             let now_ms = Utc::now().timestamp_millis();
             let tx = conn.transaction().map_err(sqlite_err)?;
-            let mut inserted_total = 0usize;
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT OR IGNORE INTO messages (
-                            account_id, msg_id, chat_id, position, sender_id, msg_type,
-                            scope, reply_anchor, root_id, parent_id,
-                            at_me, is_self, sent_by_larkport, text_summary, payload_json,
-                            created_at, ingested_at
-                         ) VALUES (
-                            ?1, ?2, ?3, ?4, ?5, ?6,
-                            ?7, ?8, ?9, ?10,
-                            ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17
-                         )",
-                    )
-                    .map_err(sqlite_err)?;
-
-                for msg in &messages {
-                    let payload_json = serde_json::to_string(msg).map_err(|err| {
-                        LarkPortError::Internal(format!("序列化 NormalizedMessage 失败: {err}"))
-                    })?;
-                    let changed = stmt
-                        .execute(params![
-                            account_id,
-                            msg.msg_id,
-                            msg.chat.chat_id,
-                            msg.position,
-                            msg.sender.user_id,
-                            message_type_to_str(msg.msg_type),
-                            thread_scope_to_str(msg.thread.scope),
-                            msg.thread.reply_anchor,
-                            msg.thread.root_id,
-                            msg.thread.parent_id,
-                            i32::from(msg.flags.at_me),
-                            i32::from(msg.sender.is_self),
-                            i32::from(msg.flags.sent_by_larkport),
-                            msg.content.text,
-                            payload_json,
-                            msg.created_at.timestamp_millis(),
-                            now_ms,
-                        ])
-                        .map_err(sqlite_err)?;
-                    inserted_total += changed;
-                }
+            for msg in &mut messages {
+                merge_message(&tx, &account_id, msg, now_ms)?;
             }
             tx.commit().map_err(sqlite_err)?;
-            Ok(inserted_total)
+            Ok(messages)
         })
         .await
+    }
+
+    /// 主动撤回成功后立即更新本地快照，事件仍由飞书推送统一发布。
+    pub async fn mark_recalled(&self, account_id: &str, msg_id: &str) -> Result<()> {
+        let account_id = account_id.to_owned();
+        let msg_id = msg_id.to_owned();
+        self.exec(move |conn, _| mark_recalled(conn, &account_id, &msg_id))
+            .await
     }
 
     /// 持久化并广播 `message.recalled` 事件。
@@ -934,6 +826,7 @@ impl Store {
             let chat_id = recalled.chat_id.clone();
             let msg_id = recalled.msg_id.clone();
             let created_ms = recalled.recalled_at.timestamp_millis();
+            mark_recalled(&tx, &account_id, &msg_id)?;
 
             let envelope = insert_event_in_tx(
                 &tx,
@@ -1212,7 +1105,137 @@ fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection> {
     .map_err(sqlite_err)?;
 
     conn.execute_batch(SCHEMA_SQL).map_err(sqlite_err)?;
+    // 修复旧版本只落了撤回事件、消息归档仍为原文的记录。
+    let mut query = conn.prepare(
+        "SELECT e.account_id, e.msg_id FROM events e JOIN messages m
+         ON m.account_id=e.account_id AND m.msg_id=e.msg_id
+         WHERE e.event_type='message.recalled' AND json_extract(m.payload_json,'$.flags.recalled') IS NOT 1"
+    ).map_err(sqlite_err)?;
+    let pending = query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(sqlite_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_err)?;
+    drop(query);
+    if !pending.is_empty() {
+        let tx = conn.unchecked_transaction().map_err(sqlite_err)?;
+        for (account_id, msg_id) in pending {
+            mark_recalled(&tx, &account_id, &msg_id)?;
+        }
+        tx.commit().map_err(sqlite_err)?;
+    }
     Ok(conn)
+}
+
+fn message_json_error(err: serde_json::Error) -> LarkPortError {
+    LarkPortError::Internal(format!("读写消息快照失败：{err}"))
+}
+
+fn mark_recalled(conn: &Connection, account: &str, id: &str) -> Result<()> {
+    let content = serde_json::to_string(&larkport_types::MessageContent::recalled())
+        .map_err(message_json_error)?;
+    conn.execute(
+        "UPDATE messages SET at_me=0, text_summary='[消息已撤回]',
+         payload_json=json_set(payload_json,'$.flags.recalled',json('true'),
+             '$.flags.at_me',json('false'),'$.content',json(?3))
+         WHERE account_id=?1 AND msg_id=?2",
+        params![account, id, content],
+    )
+    .map_err(sqlite_err)?;
+    Ok(())
+}
+
+/// 撤回是终态，出站归属与消息同寿命。保留首次归档时间用于实时事件去重。
+fn merge_message(
+    conn: &Connection,
+    account: &str,
+    msg: &mut NormalizedMessage,
+    now: i64,
+) -> Result<Option<i64>> {
+    let mut lookup = conn
+        .prepare_cached(
+            "SELECT payload_json, ingested_at, sent_by_larkport
+         FROM messages WHERE account_id=?1 AND msg_id=?2",
+        )
+        .map_err(sqlite_err)?;
+    let old = lookup
+        .query_row(params![account, msg.msg_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
+        .optional()
+        .map_err(sqlite_err)?;
+    let mut previous = None;
+    let mut sent = msg.flags.sent_by_larkport;
+    if let Some((payload, ingested, was_sent)) = old {
+        let stored: NormalizedMessage =
+            serde_json::from_str(&payload).map_err(message_json_error)?;
+        previous = Some(ingested);
+        sent |= was_sent || stored.flags.sent_by_larkport;
+        if stored.flags.recalled || (!msg.flags.recalled && stored.updated_at > msg.updated_at) {
+            *msg = stored;
+        } else {
+            msg.position = msg.position.or(stored.position);
+        }
+    } else {
+        // 有时撤回推送先于原消息到达。
+        let mut recalled = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM events
+             WHERE account_id=?1 AND msg_id=?2 AND event_type='message.recalled')",
+            )
+            .map_err(sqlite_err)?;
+        msg.flags.recalled |= recalled
+            .query_row(params![account, msg.msg_id], |r| r.get::<_, bool>(0))
+            .map_err(sqlite_err)?;
+    }
+    if msg.flags.recalled {
+        msg.flags.at_me = false;
+        msg.content = larkport_types::MessageContent::recalled();
+    }
+    msg.flags.sent_by_larkport = sent || conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM outbound_fingerprints WHERE account_id=?1 AND msg_id=?2)",
+        )
+        .map_err(sqlite_err)?
+        .query_row(params![account, msg.msg_id], |r| r.get::<_, bool>(0))
+        .map_err(sqlite_err)?;
+    let json = serde_json::to_string(msg).map_err(message_json_error)?;
+    let mut save = conn.prepare_cached(
+        "INSERT INTO messages (account_id,msg_id,chat_id,position,sender_id,msg_type,scope,
+        reply_anchor,root_id,parent_id,at_me,is_self,sent_by_larkport,text_summary,payload_json,created_at,ingested_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+        ON CONFLICT(account_id,msg_id) DO UPDATE SET
+        position=excluded.position, sender_id=excluded.sender_id, msg_type=excluded.msg_type,
+        scope=excluded.scope, reply_anchor=excluded.reply_anchor, root_id=excluded.root_id,
+        parent_id=excluded.parent_id, at_me=excluded.at_me, is_self=excluded.is_self,
+        sent_by_larkport=excluded.sent_by_larkport, text_summary=excluded.text_summary,
+        payload_json=excluded.payload_json WHERE messages.payload_json<>excluded.payload_json"
+    ).map_err(sqlite_err)?;
+    save.execute(params![
+        account,
+        msg.msg_id,
+        msg.chat.chat_id,
+        msg.position,
+        msg.sender.user_id,
+        message_type_to_str(msg.msg_type),
+        thread_scope_to_str(msg.thread.scope),
+        msg.thread.reply_anchor,
+        msg.thread.root_id,
+        msg.thread.parent_id,
+        msg.flags.at_me,
+        msg.sender.is_self,
+        msg.flags.sent_by_larkport,
+        msg.content.text,
+        json,
+        msg.created_at.timestamp_millis(),
+        now
+    ])
+    .map_err(sqlite_err)?;
+    Ok(previous)
 }
 
 fn insert_event_in_tx<F>(

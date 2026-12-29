@@ -40,7 +40,7 @@ larkport login --region feishu --json                 # 终端二维码扫码登
 larkport chats --refresh --json                       # 强制从飞书刷新近期会话（首次查询或有新群时必加 --refresh）
 larkport chats --query "研发" --json                  # 按名称筛选本地缓存会话
 larkport p2p <user_id> --json                         # 打开或创建与指定 user_id 的单聊（传本人 user_id 可定位自聊 chat_id）
-larkport history <chat_id> --limit 20 --json          # 拉取会话历史（默认 source=auto，缺口自动回源）
+larkport history <chat_id> --limit 20 --json          # 默认在线同步，回源失败时使用已有归档
 larkport history <chat_id> --limit 20 --before <pos> --source remote --json
 larkport search "关键词" --scope all --json           # scope: all | users | chats | messages
 larkport contacts --limit 500 --json                  # 拉取当前账号的外部联系人列表

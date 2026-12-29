@@ -109,6 +109,7 @@ impl MockEngine {
 
     fn sample_message(msg_id: &str, chat_id: &str, text: &str) -> NormalizedMessage {
         NormalizedMessage {
+            updated_at: None,
             msg_id: msg_id.to_owned(),
             position: Some(42),
             created_at: DateTime::parse_from_rfc3339("2026-12-09T03:00:00Z")
@@ -1318,6 +1319,8 @@ async fn sse_last_event_id_from_now_and_filtering() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+
+    assert_eq!(resp.headers()["x-larkport-cursor"], "7");
 
     let eng_clone = Arc::clone(&engine);
     tokio::spawn(async move {

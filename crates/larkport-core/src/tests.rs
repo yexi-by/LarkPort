@@ -56,6 +56,7 @@ fn make_msg(
     text: &str,
 ) -> NormalizedMessage {
     NormalizedMessage {
+        updated_at: None,
         msg_id: msg_id.to_owned(),
         position,
         created_at: Utc::now(),
@@ -1592,7 +1593,7 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
         .unwrap();
     assert_eq!(rpc.status, 0);
 
-    // HistorySource::Auto 在本地不足时回源拉取缺失消息并归档到本地。
+    // 在线历史在缓存满页时也会同步编辑后的消息。
     state.messages_by_chat.lock().unwrap().insert(
         "c-norm".to_owned(),
         vec![
@@ -1621,6 +1622,38 @@ async fn inbound_enrichment_antiloop_idempotency_and_smart_reply_anchors() {
             .content
             .text,
         "h9"
+    );
+
+    state
+        .messages_by_chat
+        .lock()
+        .unwrap()
+        .get_mut("c-norm")
+        .unwrap()[2]
+        .content
+        .text = "更新后".into();
+    let fresh = core
+        .get_chat_messages(
+            "c-norm",
+            HistoryQuery {
+                account: Some("work".into()),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh.messages[0].content.text, "更新后");
+    assert_eq!(
+        core.store()
+            .get_message(Some("work"), "hist-10")
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .content
+            .text,
+        "更新后"
     );
 
     core.shutdown().await;
@@ -2020,7 +2053,7 @@ async fn concurrent_idempotency_key_coalesces_inflight_send() {
 }
 
 #[tokio::test]
-async fn realtime_ingest_still_emits_after_archive_messages_only_race() {
+async fn realtime_ingest_still_emits_after_sync_messages_race() {
     let dir = tempfile::tempdir().unwrap();
     let (bus_tx, mut bus_rx) = tokio::sync::broadcast::channel(16);
     let store = Store::open(dir.path().join("race.db"), bus_tx)
@@ -2049,10 +2082,10 @@ async fn realtime_ingest_still_emits_after_archive_messages_only_race() {
     let msg = make_msg("m-race-11", "c-race", Some(11), "u-other", "hello race");
     assert_eq!(
         store
-            .archive_messages_only("work", std::slice::from_ref(&msg))
+            .sync_messages("work", vec![msg.clone()])
             .await
             .unwrap(),
-        1
+        vec![msg.clone()]
     );
 
     // 紧接着实时 WS 帧抵达：必须正常发出 message.received 并推进 last_position 到 11
@@ -2060,7 +2093,7 @@ async fn realtime_ingest_still_emits_after_archive_messages_only_race() {
         .ingest_message_and_emit("work", Region::Feishu, DeliveryMode::Realtime, msg.clone())
         .await
         .unwrap();
-    let env = emitted.expect("实时 WS 推送不应被 archive_messages_only 竞态吞掉");
+    let env = emitted.expect("实时 WS 推送不应被 sync_messages 竞态吞掉");
     assert_eq!(env.event_type(), EventType::MessageReceived);
     assert_eq!(env.msg_id(), Some("m-race-11"));
     let live = bus_rx.recv().await.unwrap();
@@ -2079,4 +2112,93 @@ async fn realtime_ingest_still_emits_after_archive_messages_only_race() {
         .await
         .unwrap();
     assert!(dup.is_none(), "已发过事件的实时消息再次抵达必须去重");
+}
+
+#[tokio::test]
+async fn message_snapshot_preserves_edits_recall_and_outbound_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, _) = tokio::sync::broadcast::channel(8);
+    let store = Store::open(dir.path().join("state.db"), bus).await.unwrap();
+    let mut original = make_msg("m", "c", Some(1), "u", "旧内容");
+    original.flags.at_me = true;
+    original.updated_at = Some(original.created_at);
+    store
+        .ingest_message_and_emit(
+            "work",
+            Region::Feishu,
+            DeliveryMode::Realtime,
+            original.clone(),
+        )
+        .await
+        .unwrap();
+    store
+        .register_outbound_msg_id("work", "cid", "m")
+        .await
+        .unwrap();
+    store
+        .prune_retention(
+            7,
+            (Utc::now() + ChronoDuration::hours(25)).timestamp_millis(),
+        )
+        .await
+        .unwrap();
+    assert!(!store.has_outbound_fingerprint("work", "m").await.unwrap());
+
+    let mut edited = original.clone();
+    edited.updated_at = Some(original.created_at + ChronoDuration::seconds(1));
+    edited.flags.at_me = false;
+    edited.content.text = "新内容".into();
+    assert!(
+        store
+            .ingest_message_and_emit(
+                "work",
+                Region::Feishu,
+                DeliveryMode::Realtime,
+                edited.clone()
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let current = store
+        .sync_messages("work", vec![original.clone()])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(current.content.text, "新内容");
+    assert!(!current.flags.at_me);
+    assert!(current.flags.sent_by_larkport);
+    assert_eq!(store.latest_seq_id().await.unwrap(), 1);
+
+    store
+        .emit_message_recalled(
+            "work",
+            Region::Feishu,
+            MessageRecalledData {
+                chat_id: "c".into(),
+                msg_id: "m".into(),
+                operator_id: None,
+                recalled_at: Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    let local = store
+        .get_message(Some("work"), "m")
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(local.flags.recalled);
+    assert_eq!(local.content, MessageContent::recalled());
+    assert_eq!(
+        store.sync_messages("work", vec![edited]).await.unwrap()[0],
+        local
+    );
+    assert_eq!(store.latest_seq_id().await.unwrap(), 2);
+    let other = store
+        .sync_messages("other", vec![original.clone()])
+        .await
+        .unwrap();
+    assert_eq!(other, vec![original]);
 }

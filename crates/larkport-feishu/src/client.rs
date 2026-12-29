@@ -1492,6 +1492,7 @@ fn parse_universal_search_response(
                 let is_self = !self_user_id.is_empty() && from_id == self_user_id;
 
                 messages.push(NormalizedMessage {
+                    updated_at: None,
                     msg_id: id.to_owned(),
                     position: pos,
                     created_at: ts_to_utc(ts),

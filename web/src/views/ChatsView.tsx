@@ -184,7 +184,8 @@ export function ChatsView({ accounts }: { accounts: AccountSummary[] }) {
     for (const ev of liveEvents) {
       if (ev.account_id !== accountId) continue;
       if (ev.event_type === "message.received" && ev.data.chat.chat_id === activeChatId) {
-        pushMsg(ev.data);
+        // 历史同步可能已拿到编辑后的正文，早先的收件事件只补充缺失消息。
+        if (!map.has(ev.data.msg_id)) pushMsg(ev.data);
       } else if (ev.event_type === "message.recalled" && ev.data.chat_id === activeChatId) {
         recalledIds.add(ev.data.msg_id);
       }
@@ -528,7 +529,7 @@ export function ChatsView({ accounts }: { accounts: AccountSummary[] }) {
                   aria-label="历史消息数据源"
                   className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-secondary)] outline-none"
                 >
-                  <option value="auto">自动（本地优先）</option>
+                  <option value="auto">自动（在线同步）</option>
                   <option value="remote">直连飞书远端</option>
                   <option value="local">仅本地归档</option>
                 </select>

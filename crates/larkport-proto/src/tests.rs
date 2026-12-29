@@ -50,6 +50,25 @@ fn markdown_emphasis_preserves_text_with_native_feishu_styles() {
 }
 
 #[test]
+fn styled_mentions_keep_their_at_node_and_inline_order() {
+    let mention = SendMention {
+        user_id: "1234".to_owned(),
+        name: "小明".to_owned(),
+    };
+    for text in ["请 **@小明 查数**", "请 *@小明 查数*"] {
+        let rich = crate::markdown_to_rich_text(text, std::slice::from_ref(&mention));
+        let decoded = decode_rich_text_with_self(&rich, "1234");
+        assert_eq!(decoded.text, "请 @小明 查数");
+        assert_eq!(rich.at_ids.len(), 1);
+        assert_eq!(decoded.mentions.len(), 1);
+        assert!(decoded.mentions[0].is_me);
+        let node = &rich.elements.as_ref().unwrap().dictionary[&rich.at_ids[0]];
+        assert_eq!(node.tag(), im::RichTextElementTag::RichTextTagAt);
+        assert!(!node.style.is_empty());
+    }
+}
+
+#[test]
 fn core_proto_roundtrip_smoke() {
     let pkt = frontier::Packet {
         sid: "sid-1".to_owned(),

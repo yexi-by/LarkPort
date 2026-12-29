@@ -164,7 +164,6 @@ pub fn encode_send_message_request(
 #[must_use]
 pub fn build_plain_rich_text(text: &str, mentions: &[SendMention]) -> im::RichText {
     let mut builder = RichTextBuilder::new();
-    let mut used_mentions = HashSet::new();
 
     let lines: Vec<&str> = text.split('\n').collect();
     for (idx, line) in lines.iter().enumerate() {
@@ -175,11 +174,10 @@ pub fn build_plain_rich_text(text: &str, mentions: &[SendMention]) -> im::RichTe
                 if !text.contains(&needle) {
                     child_ids.push(builder.add_at(m));
                     child_ids.push(builder.add_text(" "));
-                    used_mentions.insert(m.user_id.clone());
                 }
             }
         }
-        builder.push_text_with_mentions(line, mentions, &mut used_mentions, &mut child_ids);
+        builder.push_text_with_mentions(line, mentions, &HashMap::new(), &mut child_ids);
         let p_id = builder.add_block(im::RichTextElementTag::RichTextTagP, child_ids);
         builder.root_ids.push(p_id);
     }
@@ -194,7 +192,6 @@ pub fn build_plain_rich_text(text: &str, mentions: &[SendMention]) -> im::RichTe
 #[must_use]
 pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::RichText {
     let mut builder = RichTextBuilder::new();
-    let mut used_mentions = HashSet::new();
 
     // 将未在 Markdown 中以 `@name` 原样出现的显式提及前置补充。
     let missing_mentions: Vec<&SendMention> = mentions
@@ -208,7 +205,6 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
                 mention_children.push(builder.add_text(" "));
             }
             mention_children.push(builder.add_at(m));
-            used_mentions.insert(m.user_id.clone());
         }
         let p_id = builder.add_block(im::RichTextElementTag::RichTextTagP, mention_children);
         builder.root_ids.push(p_id);
@@ -252,21 +248,21 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
 
         // 标题行
         if let Some(rest) = trimmed.strip_prefix("### ") {
-            let children = builder.parse_inline(rest, mentions, &mut used_mentions);
+            let children = builder.parse_inline(rest, mentions);
             let h_id = builder.add_block(im::RichTextElementTag::RichTextTagH3, children);
             builder.root_ids.push(h_id);
             idx += 1;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("## ") {
-            let children = builder.parse_inline(rest, mentions, &mut used_mentions);
+            let children = builder.parse_inline(rest, mentions);
             let h_id = builder.add_block(im::RichTextElementTag::RichTextTagH2, children);
             builder.root_ids.push(h_id);
             idx += 1;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("# ") {
-            let children = builder.parse_inline(rest, mentions, &mut used_mentions);
+            let children = builder.parse_inline(rest, mentions);
             let h_id = builder.add_block(im::RichTextElementTag::RichTextTagH1, children);
             builder.root_ids.push(h_id);
             idx += 1;
@@ -275,7 +271,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
 
         // 引用块
         if let Some(rest) = trimmed.strip_prefix("> ") {
-            let children = builder.parse_inline(rest, mentions, &mut used_mentions);
+            let children = builder.parse_inline(rest, mentions);
             let q_id = builder.add_block(im::RichTextElementTag::RichTextTagQuote, children);
             builder.root_ids.push(q_id);
             idx += 1;
@@ -287,7 +283,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             let mut list_items = Vec::new();
             while idx < lines.len() && is_unordered_list_item(lines[idx].trim()) {
                 let rest = &lines[idx].trim()[2..];
-                let children = builder.parse_inline(rest, mentions, &mut used_mentions);
+                let children = builder.parse_inline(rest, mentions);
                 list_items.push(builder.add_block(im::RichTextElementTag::RichTextTagLi, children));
                 idx += 1;
             }
@@ -302,7 +298,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
             while idx < lines.len()
                 && let Some(rest) = strip_ordered_list_prefix(lines[idx].trim())
             {
-                let children = builder.parse_inline(rest, mentions, &mut used_mentions);
+                let children = builder.parse_inline(rest, mentions);
                 list_items.push(builder.add_block(im::RichTextElementTag::RichTextTagLi, children));
                 idx += 1;
             }
@@ -312,7 +308,7 @@ pub fn markdown_to_rich_text(markdown: &str, mentions: &[SendMention]) -> im::Ri
         }
 
         // 普通段落行
-        let children = builder.parse_inline(line, mentions, &mut used_mentions);
+        let children = builder.parse_inline(line, mentions);
         let p_id = builder.add_block(im::RichTextElementTag::RichTextTagP, children);
         builder.root_ids.push(p_id);
         idx += 1;
@@ -374,6 +370,10 @@ impl RichTextBuilder {
     }
 
     fn add_at(&mut self, mention: &SendMention) -> String {
+        self.add_styled_at(mention, HashMap::new())
+    }
+
+    fn add_styled_at(&mut self, mention: &SendMention, style: HashMap<String, String>) -> String {
         let id = self.alloc_id();
         let at_content = if mention.name.starts_with('@') {
             mention.name.clone()
@@ -391,6 +391,7 @@ impl RichTextBuilder {
             id.clone(),
             im::RichTextElement {
                 tag: Some(im::RichTextElementTag::RichTextTagAt as i32),
+                style,
                 property: Some(prop_bytes),
                 ..Default::default()
             },
@@ -477,14 +478,14 @@ impl RichTextBuilder {
         &mut self,
         segment: &str,
         mentions: &[SendMention],
-        used_mentions: &mut HashSet<String>,
+        style: &HashMap<String, String>,
         out: &mut Vec<String>,
     ) {
         if segment.is_empty() {
             return;
         }
         if mentions.is_empty() {
-            out.push(self.add_text(segment));
+            out.push(self.add_styled_text(segment, style.clone()));
             return;
         }
 
@@ -510,25 +511,19 @@ impl RichTextBuilder {
             }
 
             let Some((pos, len, mention)) = best else {
-                out.push(self.add_text(remaining));
+                out.push(self.add_styled_text(remaining, style.clone()));
                 break;
             };
 
             if pos > 0 {
-                out.push(self.add_text(&remaining[..pos]));
+                out.push(self.add_styled_text(&remaining[..pos], style.clone()));
             }
-            out.push(self.add_at(mention));
-            used_mentions.insert(mention.user_id.clone());
+            out.push(self.add_styled_at(mention, style.clone()));
             remaining = &remaining[pos + len..];
         }
     }
 
-    fn parse_inline(
-        &mut self,
-        input: &str,
-        mentions: &[SendMention],
-        used_mentions: &mut HashSet<String>,
-    ) -> Vec<String> {
+    fn parse_inline(&mut self, input: &str, mentions: &[SendMention]) -> Vec<String> {
         let mut out = Vec::new();
         let mut rest = input;
 
@@ -536,12 +531,12 @@ impl RichTextBuilder {
             // 查找最早出现的行内 Markdown 标记：`code`、**bold**、*italic*、[label](href)
             let next_pos = find_next_inline_token(rest);
             let Some((pos, token)) = next_pos else {
-                self.push_text_with_mentions(rest, mentions, used_mentions, &mut out);
+                self.push_text_with_mentions(rest, mentions, &HashMap::new(), &mut out);
                 break;
             };
 
             if pos > 0 {
-                self.push_text_with_mentions(&rest[..pos], mentions, used_mentions, &mut out);
+                self.push_text_with_mentions(&rest[..pos], mentions, &HashMap::new(), &mut out);
             }
 
             match token {
@@ -551,12 +546,12 @@ impl RichTextBuilder {
                 }
                 InlineToken::Bold { content, total_len } => {
                     let style = HashMap::from([("fontWeight".to_owned(), "bold".to_owned())]);
-                    out.push(self.add_styled_text(content, style));
+                    self.push_text_with_mentions(content, mentions, &style, &mut out);
                     rest = &rest[pos + total_len..];
                 }
                 InlineToken::Italic { content, total_len } => {
                     let style = HashMap::from([("fontStyle".to_owned(), "italic".to_owned())]);
-                    out.push(self.add_styled_text(content, style));
+                    self.push_text_with_mentions(content, mentions, &style, &mut out);
                     rest = &rest[pos + total_len..];
                 }
                 InlineToken::Link {

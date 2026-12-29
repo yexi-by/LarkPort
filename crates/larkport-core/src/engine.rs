@@ -581,7 +581,7 @@ impl LarkPortCore {
 
         let mut enriched = Vec::with_capacity(raw_msgs.len());
         for msg in raw_msgs {
-            let mut m = enrich_message_metadata(
+            let m = enrich_message_metadata(
                 &self.store,
                 handle.client.as_ref(),
                 &handle.account_id,
@@ -589,20 +589,13 @@ impl LarkPortCore {
                 msg,
             )
             .await;
-            if !m.flags.sent_by_larkport
-                && self
-                    .store
-                    .has_outbound_fingerprint(&handle.account_id, &m.msg_id)
-                    .await?
-            {
-                m.flags.sent_by_larkport = true;
-            }
             enriched.push(m);
         }
 
         enriched.sort_by_key(|m| (m.position.unwrap_or(0), m.created_at.timestamp_millis()));
-        self.store
-            .archive_messages_only(&handle.account_id, &enriched)
+        let mut enriched = self
+            .store
+            .sync_messages(&handle.account_id, enriched)
             .await?;
 
         let has_more = start_pos > 1 || enriched.len() > limit;
@@ -810,99 +803,45 @@ impl LarkPortEngine for LarkPortCore {
                 }),
         };
 
-        match query.source {
-            HistorySource::Local => {
-                let (messages, has_more) = self
-                    .store
-                    .get_chat_messages(
-                        inferred_account.as_deref(),
-                        chat_id,
-                        query.before_position,
-                        limit,
-                    )
+        // 已缓存的页也可能发生编辑或撤回。在线查询优先同步，显式 remote 保留上游错误。
+        let local = || {
+            self.store.get_chat_messages(
+                inferred_account.as_deref(),
+                chat_id,
+                query.before_position,
+                limit,
+            )
+        };
+        let (messages, has_more) = if query.source == HistorySource::Local {
+            local().await?
+        } else {
+            let remote = async {
+                let aid = self
+                    .resolve_required_account(inferred_account.as_deref())
                     .await?;
-                Ok(HistoryResponse {
-                    chat_id: chat_id.to_owned(),
-                    messages,
-                    has_more,
-                })
-            }
-            HistorySource::Remote => {
-                let aid = match inferred_account {
-                    Some(id) => id,
-                    None => self.resolve_required_account(account_filter).await?,
-                };
                 let handle = self.coordinator.get_active_client(&aid)?;
-                let (messages, has_more) = self
-                    .pull_remote_history_range(&handle, chat_id, query.before_position, limit)
-                    .await?;
-                Ok(HistoryResponse {
-                    chat_id: chat_id.to_owned(),
-                    messages,
-                    has_more,
-                })
+                self.pull_remote_history_range(&handle, chat_id, query.before_position, limit)
+                    .await
             }
-            HistorySource::Auto => {
-                let (local_msgs, local_has_more) = self
-                    .store
-                    .get_chat_messages(
-                        inferred_account.as_deref(),
-                        chat_id,
-                        query.before_position,
-                        limit,
-                    )
-                    .await?;
-
-                if local_msgs.len() >= limit {
-                    return Ok(HistoryResponse {
-                        chat_id: chat_id.to_owned(),
-                        messages: local_msgs,
-                        has_more: local_has_more,
-                    });
-                }
-
-                // 本地历史不足：若存在活跃客户端，自动回源拉取远端历史消息。
-                if let Some(aid) = inferred_account.as_deref()
-                    && let Ok(handle) = self.coordinator.get_active_client(aid)
-                {
-                    match self
-                        .pull_remote_history_range(&handle, chat_id, query.before_position, limit)
-                        .await
-                    {
-                        Ok((_, remote_has_more)) => {
-                            let (merged, db_has_more) = self
-                                .store
-                                .get_chat_messages(Some(aid), chat_id, query.before_position, limit)
-                                .await?;
-                            return Ok(HistoryResponse {
-                                chat_id: chat_id.to_owned(),
-                                messages: merged,
-                                has_more: db_has_more || remote_has_more,
-                            });
-                        }
-                        Err(err) if err.code() == ErrorCode::AccountAuthExpired => {
-                            if local_msgs.is_empty() {
-                                return Err(err);
-                            }
-                        }
-                        Err(err) => {
-                            warn!(
-                                account_id = %aid,
-                                chat_id = %chat_id,
-                                error = %err,
-                                "自动拉取远端历史消息失败，回退返回本地消息"
-                            );
-                        }
+            .await;
+            match remote {
+                Ok(page) => page,
+                Err(err) if query.source == HistorySource::Remote => return Err(err),
+                Err(err) => {
+                    let page = local().await?;
+                    if page.0.is_empty() {
+                        return Err(err);
                     }
+                    warn!(chat_id, error=%err, "历史消息同步失败，使用本地归档");
+                    page
                 }
-
-                Ok(HistoryResponse {
-                    chat_id: chat_id.to_owned(),
-                    messages: local_msgs,
-                    has_more: local_has_more,
-                })
             }
-        }
+        };
+        Ok(HistoryResponse {
+            chat_id: chat_id.to_owned(),
+            messages,
+            has_more,
+        })
     }
 
     async fn get_message(
@@ -941,7 +880,7 @@ impl LarkPortEngine for LarkPortCore {
             .find(|m| m.msg_id == msg_id)
             .ok_or_else(|| LarkPortError::NotFound(format!("未找到消息 '{msg_id}'")))?;
 
-        let mut enriched = enrich_message_metadata(
+        let enriched = enrich_message_metadata(
             &self.store,
             handle.client.as_ref(),
             &resolved_account,
@@ -949,18 +888,11 @@ impl LarkPortEngine for LarkPortCore {
             raw,
         )
         .await;
-        if !enriched.flags.sent_by_larkport
-            && self
-                .store
-                .has_outbound_fingerprint(&resolved_account, &enriched.msg_id)
-                .await?
-        {
-            enriched.flags.sent_by_larkport = true;
-        }
         self.store
-            .archive_messages_only(&resolved_account, std::slice::from_ref(&enriched))
-            .await?;
-        Ok(enriched)
+            .sync_messages(&resolved_account, vec![enriched])
+            .await?
+            .pop()
+            .ok_or_else(|| LarkPortError::NotFound(format!("未找到消息 '{msg_id}'")))
     }
 
     async fn search(&self, query: SearchQuery) -> Result<SearchResponse> {
@@ -1076,7 +1008,8 @@ impl LarkPortEngine for LarkPortCore {
         }
         let handle = self.coordinator.get_active_client(&req.account_id)?;
         self.handle_client_error(&handle, handle.client.recall_message(msg_id).await)
-            .await
+            .await?;
+        self.store.mark_recalled(&req.account_id, msg_id).await
     }
 
     async fn add_reaction(&self, msg_id: &str, req: ReactionRequest) -> Result<()> {

@@ -264,6 +264,19 @@ pub async fn run_watch(
             }
         };
 
+        if query.from_now
+            && let Some(cursor) = resp
+                .headers()
+                .get("x-larkport-cursor")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            if let Some(path) = &opts.cursor_file {
+                save_cursor_file(path, cursor)?;
+            }
+            last_seq_id = Some(cursor);
+        }
+
         let mut parser = SseParser::new();
         let mut last_activity = Instant::now();
         let mut received_valid_frame = false;
@@ -365,8 +378,11 @@ fn handle_frame(
         if last_seq_id.is_none()
             && opts.from_now
             && let EventData::Heartbeat(hb) = &envelope.data
-            && hb.latest_seq_id > 0
         {
+            // 旧服务端没有初始水位响应头，首个心跳也要同步落盘。
+            if let Some(path) = &opts.cursor_file {
+                save_cursor_file(path, hb.latest_seq_id)?;
+            }
             *last_seq_id = Some(hb.latest_seq_id);
         }
         if opts.include_heartbeats
