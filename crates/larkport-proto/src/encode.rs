@@ -349,6 +349,11 @@ impl RichTextBuilder {
     }
 
     fn add_text(&mut self, text: &str) -> String {
+        self.add_styled_text(text, HashMap::new())
+    }
+
+    // 飞书客户端在 TEXT 节点上读取样式，独立的 B/I 节点会显示为版本不支持。
+    fn add_styled_text(&mut self, text: &str, style: HashMap<String, String>) -> String {
         let id = self.alloc_id();
         let prop = im::TextProperty {
             content: Some(text.to_owned()),
@@ -360,6 +365,7 @@ impl RichTextBuilder {
             id.clone(),
             im::RichTextElement {
                 tag: Some(im::RichTextElementTag::RichTextTagText as i32),
+                style,
                 property: Some(prop_bytes),
                 ..Default::default()
             },
@@ -425,25 +431,6 @@ impl RichTextBuilder {
             id.clone(),
             im::RichTextElement {
                 tag: Some(im::RichTextElementTag::RichTextTagCode as i32),
-                property: Some(prop_bytes),
-                ..Default::default()
-            },
-        );
-        id
-    }
-
-    fn add_styled_text(&mut self, tag: im::RichTextElementTag, text: &str) -> String {
-        let id = self.alloc_id();
-        let prop = im::TextProperty {
-            content: Some(text.to_owned()),
-            i18n_key: String::new(),
-        };
-        let prop_bytes = prop.encode_to_vec();
-        self.plain_parts.push(text.to_owned());
-        self.elements.insert(
-            id.clone(),
-            im::RichTextElement {
-                tag: Some(tag as i32),
                 property: Some(prop_bytes),
                 ..Default::default()
             },
@@ -563,11 +550,13 @@ impl RichTextBuilder {
                     rest = &rest[pos + total_len..];
                 }
                 InlineToken::Bold { content, total_len } => {
-                    out.push(self.add_styled_text(im::RichTextElementTag::RichTextTagB, content));
+                    let style = HashMap::from([("fontWeight".to_owned(), "bold".to_owned())]);
+                    out.push(self.add_styled_text(content, style));
                     rest = &rest[pos + total_len..];
                 }
                 InlineToken::Italic { content, total_len } => {
-                    out.push(self.add_styled_text(im::RichTextElementTag::RichTextTagI, content));
+                    let style = HashMap::from([("fontStyle".to_owned(), "italic".to_owned())]);
+                    out.push(self.add_styled_text(content, style));
                     rest = &rest[pos + total_len..];
                 }
                 InlineToken::Link {

@@ -19,6 +19,37 @@ use crate::{
 };
 
 #[test]
+fn markdown_emphasis_preserves_text_with_native_feishu_styles() {
+    let rich = crate::markdown_to_rich_text("访问 **14,926**，注册 **1,017**，*当日*", &[]);
+    let wire = im::RichText::decode(rich.encode_to_vec().as_slice()).unwrap();
+    let elements = wire.elements.as_ref().unwrap();
+    let paragraph = &elements.dictionary[&wire.element_ids[0]];
+    let mut styled = Vec::new();
+    for id in &paragraph.child_ids {
+        let el = &elements.dictionary[id];
+        assert_eq!(el.tag(), im::RichTextElementTag::RichTextTagText);
+        if !el.style.is_empty() {
+            let text = im::TextProperty::decode(el.property()).unwrap();
+            styled.push((text.content().to_owned(), el.style.clone()));
+        }
+    }
+    let bold = HashMap::from([("fontWeight".to_owned(), "bold".to_owned())]);
+    let italic = HashMap::from([("fontStyle".to_owned(), "italic".to_owned())]);
+    assert_eq!(
+        styled,
+        vec![
+            ("14,926".to_owned(), bold.clone()),
+            ("1,017".to_owned(), bold),
+            ("当日".to_owned(), italic),
+        ]
+    );
+    assert_eq!(
+        decode_rich_text(&wire).text,
+        "访问 14,926，注册 1,017，当日"
+    );
+}
+
+#[test]
 fn core_proto_roundtrip_smoke() {
     let pkt = frontier::Packet {
         sid: "sid-1".to_owned(),
